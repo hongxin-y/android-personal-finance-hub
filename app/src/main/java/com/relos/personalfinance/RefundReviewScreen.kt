@@ -1,0 +1,119 @@
+package com.relos.personalfinance
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.RefundSuggestion
+
+data class RefundReviewFeed(
+    val demoMode: Boolean = false,
+    val suggestions: List<RefundSuggestion> = emptyList(),
+    val loading: Boolean = true,
+    val busyKey: String? = null,
+    val error: String? = null,
+    val message: String? = null,
+)
+
+@Composable
+internal fun RefundReviewScreen(feed: RefundReviewFeed, onRefresh: () -> Unit, onConfirm: (RefundSuggestion) -> Unit, onManual: (EventWithProvenance) -> Unit) {
+    var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
+    LazyColumn(Modifier.fillMaxSize().testTag("refund-suggestions"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("退款匹配", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                TextButton(onClick = onRefresh, enabled = !feed.loading && feed.busyKey == null) { Text("刷新候选") }
+            }
+            Text("按店名、金额和时间寻找之前的付款，确认后抵扣净支出。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (feed.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        feed.error?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) } }
+        feed.message?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) } }
+        if (!feed.loading && feed.suggestions.isEmpty()) item {
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("暂未找到待确认的退款 / 付款对", style = MaterialTheme.typography.titleMedium)
+                    Text("需要同时导入退款和此前的付款记录。可以从账单里的任一条退款进入详情，手动核对其他候选；不同店名、币种或缺少可确认时间的记录不会强行配对。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        items(feed.suggestions, key = { "${it.payment.eventId}/${it.refund.eventId}" }) { suggestion ->
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(TransactionPresentation.refundMerchant(suggestion.refund).ifBlank { TransactionPresentation.title(suggestion.refund) }, style = MaterialTheme.typography.titleMedium)
+                    PairRow("原付款", suggestion.payment)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    PairRow("退款", suggestion.refund)
+                    Text(suggestion.reasons.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    if (suggestion.payment.quality == "NEEDS_REVIEW" || suggestion.refund.quality == "NEEDS_REVIEW") {
+                        Text("原记录有待复核标记。请核对原账单；本次确认只确认这组退款关系，保留原始标记。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { selected = suggestion }, enabled = feed.busyKey == null && !feed.loading, modifier = Modifier.weight(1f).testTag("refund-confirm:${suggestion.payment.eventId}/${suggestion.refund.eventId}")) { Text("核对并确认") }
+                        TextButton(onClick = { onManual(suggestion.refund) }, enabled = feed.busyKey == null && !feed.loading) { Text("查看其他候选") }
+                    }
+                }
+            }
+        }
+        item {
+            Text("同店同额可能有多笔，候选不会自动抵扣。确认后可在交易详情 → 交易整理中取消。这里展示有限数量的候选，完整历史仍在账单中。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("自己账户间转账：回到账单，点击每笔右侧的“标记自己转账”。", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+    selected?.let { suggestion ->
+        AlertDialog(onDismissRequest = { selected = null }, title = { Text("确认这笔退款对应原付款？") },
+            text = {
+                Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PairRow("原付款", suggestion.payment)
+                    PairRow("退款", suggestion.refund)
+                    Text("确认后从原消费抵扣退款，归原消费月份；同店同额并不能单独证明是同一订单。", style = MaterialTheme.typography.bodySmall)
+                    if (suggestion.payment.quality == "NEEDS_REVIEW" || suggestion.refund.quality == "NEEDS_REVIEW") Text("这组含待复核记录。请先核对原账单；本次确认只确认退款关系，不清除原始复核标记。", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { selected = null; onConfirm(suggestion) }) { Text("确认退款抵扣") } },
+            dismissButton = { TextButton(onClick = { selected = null }) { Text("返回核对") } },
+        )
+    }
+}
+
+@Composable
+private fun PairRow(label: String, event: EventWithProvenance) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Text(TransactionPresentation.amount(event), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+        }
+        Text("${providerText(event.providerId)} · ${event.occurredAtText}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("${event.status} · ${when (event.direction) { "OUT" -> "原始支出"; "IN" -> "原始入账"; else -> "原账单收支未注明" }}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(TransactionPresentation.title(event), style = MaterialTheme.typography.bodySmall)
+        if (event.paymentMethod.isNotBlank()) Text(event.paymentMethod, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}

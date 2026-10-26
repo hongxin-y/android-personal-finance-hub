@@ -1,0 +1,172 @@
+package com.relos.personalfinance.data
+
+/**
+ * 本金/账户间资金划转的识别（纯函数、无数据库/Android 依赖）。
+ *
+ * 为什么需要它：把「朝朝宝转入/转出」这类本金滚动当成收入/支出，会让两边同时虚增
+ * （真实反馈：收支都异常大）。这里按账单**结构化摘要**（交易类型/摘要 + 商品说明）识别
+ * 资金划转，供 [TransactionSummaryCalculator] 在 [SummaryMode.PERSONAL] 口径下放进 `capital` 桶。
+ *
+ * 硬约束（保守优先）：
+ * - **只看结构化摘要**：`transactionType`（银行摘要 / 微信交易类型 / 支付宝交易类型）与
+ *   `product`（商品说明/商品名称）。`note`（备注/附言/用途）与 `merchant`（交易对方）
+ *   **不参与判定**，否则「含手续费」「含收益」这类备注会把整笔本金反判成消费或收入；
+ * - **单独列示的费用摘要不排除**：摘要里出现「手续费/申赎费/赎回费/申购费/佣金/服务费/
+ *   管理费/托管费/交易费/费用」等明确费用措辞时，这笔是**真实支出**，即使同时含「基金赎回」
+ *   「朝朝宝转出」「信用卡还款」等本金动作词，也一律不当作本金；
+ * - **独立收益摘要不排除**：摘要里出现「收益/分红/利息/派息/结息/红利/股息」等收益措辞时，
+ *   这笔是**真实收入**，即使同时含资本动作词也不当作本金；
+ * - **括号/「含」「及」是补充说明，不是条目**：`余额宝转出（含手续费）`、
+ *   `基金赎回（含收益）`、`理财赎回本金及收益` 都是**整体赎回**（本金与收益/费用未拆分），
+ *   仍按本金单列，不能把整笔当收益或把整笔当费用；
+ * - **整体赎回仍单列**：本金与收益未拆分的整体赎回（如摘要「朝朝宝赎回」、备注「含收益」）
+ *   仍按本金划转单列，不能把整笔当收益；同理备注写「含手续费」也不改变本金性质；
+ * - 只认明确动作措辞（转入/转出/申购/赎回/还款…），**不认**「转账」「基金」「理财」
+ *   「投资」「提现」「充值」等通用词，所以普通转账给他人、支付方式写着招行、金额大、
+ *   分类为 INVESTMENT 都不会被排除；
+ * - 纯函数：不写库、不改原始字段，只在统计解释层使用。
+ */
+object CapitalTransferRules {
+    /**
+     * 返回「为什么按本金划转排除」的中文理由；不是本金划转时返回 null。
+     */
+    fun reason(event: EventWithProvenance): String? = reasonForSummary(
+        transactionType = event.transactionType,
+        product = event.product,
+        note = event.note,
+    )
+
+    fun reason(row: TransactionSummaryRow): String? = reasonForSummary(
+        transactionType = row.transactionType,
+        product = row.product,
+        note = row.note,
+    )
+
+    fun isCapitalTransfer(event: EventWithProvenance): Boolean = reason(event) != null
+
+    fun isCapitalTransfer(row: TransactionSummaryRow): Boolean = reason(row) != null
+
+    /**
+     * 结构化摘要入口（**唯一**判定实现）。
+     *
+     * @param transactionType 交易类型 / 银行摘要（结构化字段，参与判定）
+     * @param product 商品说明 / 商品名称（结构化字段，参与判定）
+     * @param note 备注 / 附言 / 用途：**不参与判定**，只为理由文本保留上下文
+     *   （「含手续费」「含收益」不能改变本金性质）。
+     */
+    fun reasonForSummary(
+        transactionType: String,
+        product: String,
+        note: String = "",
+    ): String? {
+        val structured = "${transactionType.trim()} ${product.trim()}".trim()
+        if (structured.isEmpty()) return null
+        // 整体申赎里“含收益/含手续费”并非独立费用或收益；不能把全额本金计入收支。
+        val independent = structured.replace(Regex("(?:包含|含有|含)(?:收益|利息|手续费|费用)|本金(?:及|与|和|、)(?:收益|利息|费用)|本息(?:合计|总额)"), "")
+        // 1) 明确费用摘要：真实支出，绝不因为含本金动作词而被排除。
+        FEE_WORDS.firstOrNull { independent.contains(it) }?.let { return null }
+        // 2) 独立明确收益摘要：真实收入，绝不因为含资本动作词而被排除。
+        INCOME_WORDS.firstOrNull { independent.contains(it) }?.let { return null }
+        // 3) 完整动作措辞（如「朝朝宝转入」「基金赎回」「信用卡还款」）。
+        for (rule in RULES) {
+            val phrase = rule.phrases.firstOrNull { structured.contains(it) } ?: continue
+            return reasonText(rule.label, phrase, note)
+        }
+        // 4) 拆分字段：商品是本金产品 + 交易类型/摘要是动作词（如商品「余额宝」+ 摘要「转入」）。
+        val productName = PRODUCT_NAMES.firstOrNull { product.contains(it) } ?: return null
+        val action = ACTION_WORDS.firstOrNull { structured.contains(it) } ?: return null
+        return reasonText("资金划转", "$productName$action", note)
+    }
+
+    /**
+     * 兼容旧调用的纯文本入口：参数一律按**结构化摘要**处理
+     * （不要把备注/交易对方当摘要传进来，否则会重现「含手续费被误排本金」的问题）。
+     */
+    fun reasonForText(vararg texts: String): String? =
+        reasonForSummary(transactionType = texts.joinToString(" "), product = "")
+
+    private fun reasonText(label: String, phrase: String, note: String = ""): String {
+        val base = "$label（账单摘要「$phrase」），个人口径不计入日常收入/支出"
+        val noteText = note.trim()
+        if (noteText.isEmpty()) return base
+        // 备注只用于**解释**：整体赎回的本金与收益/费用未拆分时，界面需要说清为什么仍按本金单列。
+        val mentionsUnsplit = FEE_WORDS.any { noteText.contains(it) } || INCOME_WORDS.any { noteText.contains(it) }
+        if (!mentionsUnsplit) return base
+        val shown = if (noteText.length > 24) noteText.take(24) + "…" else noteText
+        return "$base；备注「$shown」未拆分收益/费用，仍按本金单列"
+    }
+
+    private class Rule(val label: String, val phrases: List<String>)
+
+    /**
+     * 明确费用措辞：出现在结构化摘要里就是真实支出（手续费、申赎费、佣金…）。
+     *
+     * 之所以放在判定最前面：`基金赎回手续费`、`朝朝宝转出手续费`、`信用卡还款手续费`
+     * 都包含本金动作词，但它们**是费用**，排除会让支出凭空变小。
+     */
+    private val FEE_WORDS = listOf(
+        "手续费", "申赎费", "申购费", "赎回费", "认购费", "销售服务费",
+        "佣金", "服务费", "管理费", "托管费", "交易费", "转账费", "取现费",
+        "费用", "工本费", "违约金",
+    )
+
+    /** 独立明确收益措辞：出现在结构化摘要里就是真实收入（收益、分红、利息…）。 */
+    private val INCOME_WORDS = listOf(
+        "收益", "分红", "利息", "派息", "结息", "红利", "股息", "利得",
+    )
+
+    /** 本金产品名（只在「商品说明」里出现时才参与第 4 条拆分字段判定）。 */
+    private val PRODUCT_NAMES = listOf(
+        "朝朝宝", "余额宝", "零钱通", "基金", "理财", "证券", "存管",
+    )
+
+    /** 本金动作词（第 4 条拆分字段判定用；单出现不构成本金）。 */
+    private val ACTION_WORDS = listOf(
+        "转入", "转出", "申购", "赎回", "认购", "买入", "卖出", "取出", "存入", "转存",
+        "充值", "提现",
+    )
+
+    /**
+     * 明确措辞清单（保守）。
+     *
+     * 每条都必须带**动作**词（转入/转出/申购/赎回/还款…），避免把产品名本身
+     * （「朝朝宝」「余额宝」「基金」）当成本金：产品收益/分红/费用是真实收支，不能排除。
+     */
+    private val RULES = listOf(
+        Rule(
+            label = "本金划转",
+            phrases = listOf(
+                "朝朝宝转入", "转入朝朝宝", "朝朝宝转出", "转出朝朝宝",
+                "朝朝宝申购", "申购朝朝宝", "朝朝宝赎回", "赎回朝朝宝",
+                "朝朝宝购买", "购买朝朝宝",
+            ),
+        ),
+        Rule(
+            label = "资金划转",
+            phrases = listOf(
+                "余额宝转入", "转入余额宝", "余额宝转出", "转出余额宝",
+                "零钱通转入", "转入零钱通", "零钱通转出", "转出零钱通",
+            ),
+        ),
+        Rule(
+            label = "零钱/余额充值提现",
+            phrases = listOf("零钱提现", "零钱充值", "余额提现", "余额充值"),
+        ),
+        Rule(
+            label = "基金/理财本金申赎",
+            phrases = listOf(
+                "基金申购", "申购基金", "基金赎回", "赎回基金",
+                "理财申购", "申购理财", "理财赎回", "赎回理财",
+                "买入基金", "卖出基金", "基金认购", "认购基金",
+            ),
+        ),
+        Rule(
+            label = "银证转账",
+            phrases = listOf("银证转账", "银期转账", "证券转银行", "银行转证券", "三方存管转账"),
+        ),
+        Rule(
+            label = "信用卡还款",
+            phrases = listOf("信用卡还款", "预约还款", "自动还款"),
+        ),
+    )
+}

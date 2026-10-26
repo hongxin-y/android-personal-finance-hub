@@ -37,6 +37,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -50,6 +52,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -66,6 +73,9 @@ import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.TransactionSummary
 import com.relos.personalfinance.data.SelfTransferRules
+import com.relos.personalfinance.data.SummaryMode
+import com.relos.personalfinance.data.CapitalTransferRules
+import com.relos.personalfinance.data.RefundRecognition
 
 @Composable
 internal fun TransactionsScreen(
@@ -83,9 +93,36 @@ internal fun TransactionsScreen(
     excludeSelfTransfers: Boolean = true,
     onExcludeSelfTransfers: (Boolean) -> Unit = {},
     onSelfTransfer: (EventWithProvenance) -> Unit = {},
+    summaryMode: SummaryMode = SummaryMode.PERSONAL,
+    onSummaryMode: (SummaryMode) -> Unit = {},
+    onOrganize: () -> Unit = {},
+    fxPanel: FxPanelState? = null,
+    onFxOpen: () -> Unit = {},
+    onFxClear: () -> Unit = {},
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    var compact by rememberSaveable { mutableStateOf(false) }
+    var headerDrag by androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val threshold = with(LocalDensity.current) { 40.dp.toPx() }
+    val headerScroll = object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            if ((stats != null || statsLoading) && source == NestedScrollSource.UserInput && available.y < 0 && !compact) {
+                headerDrag += available.y
+                if (headerDrag < -threshold) { compact = true; headerDrag = 0f; return Offset(0f, available.y) }
+            }
+            return Offset.Zero
+        }
+        override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+            if (source == NestedScrollSource.UserInput && available.y > 0 && compact) {
+                headerDrag += available.y
+                if (headerDrag > threshold) { compact = false; headerDrag = 0f; return Offset(0f, available.y) }
+            }
+            return Offset.Zero
+        }
+    }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).nestedScroll(headerScroll)) {
+        AnimatedVisibility(!compact) {
+        Column {
         Row(
             Modifier.fillMaxWidth().padding(start = 22.dp, end = 14.dp, top = 18.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -95,7 +132,10 @@ internal fun TransactionsScreen(
                 Text("账单", style = MaterialTheme.typography.headlineSmall)
                 Text("看清每一笔交易", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = onImport) { Text("＋ 导入账单", fontWeight = FontWeight.SemiBold) }
+            Row {
+                TextButton(onClick = onOrganize) { Text("退款匹配") }
+                TextButton(onClick = onImport) { Text("＋ 导入账单", fontWeight = FontWeight.SemiBold) }
+            }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             FilterMenu(
@@ -142,6 +182,9 @@ internal fun TransactionsScreen(
                 filled = false,
             )
             Spacer(Modifier.weight(1f))
+            if (filters.month == null && feed.months.size > 1) {
+                TextButton(onClick = { onFilters(filters.copy(month = feed.months.first())) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("只看最新月", fontSize = 12.sp) }
+            }
             Text("${feed.matchingCount} 笔", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (filters != TransactionFilters()) {
                 TextButton(onClick = { onFilters(TransactionFilters()) }, contentPadding = PaddingValues(start = 10.dp)) { Text("重置", fontSize = 12.sp) }
@@ -155,8 +198,15 @@ internal fun TransactionsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        }
+        }
         if (stats != null || statsLoading) {
-            FlowSummaryCard(stats, statsLoading, excludeSelfTransfers, onExcludeSelfTransfers)
+            val scope = when {
+                filters.month != null -> "统计月份：${filters.month}"
+                feed.months.size > 1 -> "全部月份：${feed.months.last()} 至 ${feed.months.first()}"
+                else -> "当前筛选范围"
+            }
+            FlowSummaryCard(stats, statsLoading, excludeSelfTransfers, onExcludeSelfTransfers, summaryMode, onSummaryMode, scope, fxPanel, onFxOpen, onFxClear, compact, { compact = it; headerDrag = 0f })
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         when {
@@ -180,7 +230,7 @@ internal fun TransactionsScreen(
                     Text(if (filters == TransactionFilters()) "导入第一份账单" else "清除筛选")
                 }
             }
-            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            else -> LazyColumn(Modifier.fillMaxSize().testTag("transaction-list"), contentPadding = PaddingValues(bottom = 16.dp)) {
                 feed.events.groupBy { TransactionPresentation.dayKey(it.occurredAtText) }.forEach { (day, records) ->
                     item(key = "day-$day") {
                         Text(
@@ -191,7 +241,7 @@ internal fun TransactionsScreen(
                         )
                     }
                     items(records, key = { it.eventId }) { event ->
-                        TransactionRow(event = event, onClick = { onEvent(event) }, onCategory = { onCategory(event) }, onSelfTransfer = { onSelfTransfer(event) })
+                        TransactionRow(event = event, onClick = { onEvent(event) }, onCategory = { onCategory(event) }, onSelfTransfer = { onSelfTransfer(event) }, summaryMode = summaryMode)
                     }
                 }
                 if (feed.events.size < feed.matchingCount) {
@@ -229,7 +279,7 @@ private fun FilterMenu(label: String, options: List<Pair<String?, String>>, sele
 }
 
 @Composable
-private fun TransactionRow(event: EventWithProvenance, onClick: () -> Unit, onCategory: () -> Unit, onSelfTransfer: () -> Unit) {
+private fun TransactionRow(event: EventWithProvenance, onClick: () -> Unit, onCategory: () -> Unit, onSelfTransfer: () -> Unit, summaryMode: SummaryMode) {
     val category = TransactionCategory.fromId(event.effectiveCategory)
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
         Column {
@@ -241,7 +291,9 @@ private fun TransactionRow(event: EventWithProvenance, onClick: () -> Unit, onCa
                 Spacer(Modifier.width(13.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(TransactionPresentation.title(event), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(TransactionPresentation.subtitle(event), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val subtitle = TransactionPresentation.subtitle(event)
+                    val capital = summaryMode == SummaryMode.PERSONAL && !RefundRecognition.isRefund(event) && CapitalTransferRules.isCapitalTransfer(event)
+                    Text(if (capital) "资金划转 · $subtitle" else subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(TransactionPresentation.shortTime(event.occurredAtText), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
@@ -257,27 +309,31 @@ private fun TransactionRow(event: EventWithProvenance, onClick: () -> Unit, onCa
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.widthIn(max = 142.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        TransactionPresentation.displayAmount(event), fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                        if (summaryMode == SummaryMode.PERSONAL) TransactionPresentation.displayAmount(event) else TransactionPresentation.amount(event), fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
                         color = if (event.direction == "IN") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    TransactionPresentation.refundLabel(event)?.let { label ->
+                    TransactionPresentation.refundLabel(event, summaryMode)?.let { label ->
                         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 2)
                     }
                     val hasTransferBadge = event.selfTransferDecision == "SELF" || SelfTransferRules.suggestion(event) != null
-                    if (hasTransferBadge) {
-                        Text(
-                            if (event.selfTransferDecision == "SELF") "本人互转" else "疑似互转",
-                            Modifier.clickable(role = Role.Button, onClick = onSelfTransfer)
-                                .semantics { contentDescription = "修改本人互转标记：${TransactionPresentation.title(event)}" },
+                    Text(
+                            if (event.selfTransferDecision == "SELF") "本人互转 ✓" else if (hasTransferBadge) "疑似本人互转 ›" else "标记自己转账 ›",
+                            Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(7.dp))
+                                .clickable(role = Role.Button, onClickLabel = "设置自己账户间转账", onClick = onSelfTransfer)
+                                .semantics { contentDescription = "修改本人互转标记：${TransactionPresentation.title(event)}" }
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
                         )
-                    }
                     if (event.quality == DataQuality.NEEDS_REVIEW.name) {
-                        Text("待复核", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
-                    } else if (!hasTransferBadge) {
-                        Text(TransactionPresentation.sourceLabel(event), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val reviewLabel = when {
+                            event.direction == "UNKNOWN" && CapitalTransferRules.isCapitalTransfer(event) -> "资金划转 · 方向未注"
+                            event.direction != "OUT" && RefundRecognition.isRefund(event) -> if (event.refundParentEventId == null) "核对退款关系" else "退款关系已确认"
+                            else -> "待核对 · 点详情"
+                        }
+                        Text(reviewLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
                     }
+                    Text(TransactionPresentation.sourceLabel(event), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             HorizontalDivider(Modifier.padding(start = 77.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -307,17 +363,23 @@ internal fun CategoryAvatar(category: TransactionCategory, modifier: Modifier = 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TransactionDetailsSheet(event: EventWithProvenance, onDismiss: () -> Unit, onEditCategory: () -> Unit, onEditSelfTransfer: () -> Unit = {}, onReconcile: () -> Unit = {}) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
+internal fun TransactionDetailsSheet(event: EventWithProvenance, onDismiss: () -> Unit, onEditCategory: () -> Unit, onEditSelfTransfer: () -> Unit = {}, onReconcile: () -> Unit = {}, explanation: RecordExplanationState? = null) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             CategoryAvatar(TransactionCategory.fromId(event.effectiveCategory), Modifier.align(Alignment.CenterHorizontally))
             Text(TransactionPresentation.title(event), Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.titleLarge)
             Text(TransactionPresentation.amount(event), Modifier.align(Alignment.CenterHorizontally), fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
             Text(event.status, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = onEditSelfTransfer, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text(if (event.selfTransferDecision == "SELF") "修改自己转账标记" else "标记自己转账（本人互转）") }
             TransactionPresentation.refundLabel(event)?.let { Text(it, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
             event.netExpenseDecimal?.let { DetailLine("净支出", TransactionPresentation.currencyAmount(it, event.currency)) }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Button(onClick = onReconcile, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("交易整理 · 退款与跨平台关联") }
+            if (explanation?.eventId == event.eventId) {
+                Text(if (explanation.loading) "正在核对记录说明…" else explanation.value?.title ?: "记录说明", style = MaterialTheme.typography.titleSmall)
+                explanation.value?.reasons?.forEach { reason -> Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            CapitalTransferRules.reason(event)?.let { reason -> Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+            OutlinedButton(onClick = onReconcile, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("交易整理 · 退款与跨平台关联") }
             DetailLine("分类", TransactionCategory.fromId(event.effectiveCategory).label, onClick = onEditCategory)
             DetailLine("分类来源", when (event.effectiveCategoryOrigin) { "MANUAL" -> "手动设置"; "BILL" -> "账单提供"; "RULE" -> "本地规则建议，可修改"; else -> "尚未分类" })
             DetailLine("本人互转标记", when (event.selfTransferDecision) {
@@ -334,7 +396,7 @@ internal fun TransactionDetailsSheet(event: EventWithProvenance, onDismiss: () -
             if (event.transactionType.isNotBlank()) DetailLine("交易类型", event.transactionType)
             if (event.sourceCategory.isNotBlank()) DetailLine("账单分类", event.sourceCategory)
             if (event.quality == DataQuality.NEEDS_REVIEW.name) {
-                Text("这条记录需要核对。修改用途分类不会解除交易复核标记。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                Text("原始复核标记保留。若为退款，可先确认退款与付款关系；修改用途分类不会改变原始收支或自动删除记录。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
             }
             Button(onClick = onEditCategory, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("修改分类标签") }
         }
@@ -354,10 +416,13 @@ private fun DetailLine(label: String, value: String, onClick: (() -> Unit)? = nu
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun CategoryPickerSheet(event: EventWithProvenance, onDismiss: () -> Unit, onSelect: (TransactionCategory?) -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+internal fun CategoryPickerSheet(event: EventWithProvenance, onDismiss: () -> Unit, onSelfTransfer: (() -> Unit)? = null, onSelect: (TransactionCategory?) -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
             Text("修改分类", style = MaterialTheme.typography.titleLarge)
+            onSelfTransfer?.let { onMark ->
+                OutlinedButton(onClick = onMark, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) { Text("自己转账：设置统计标记") }
+            }
             Text(TransactionPresentation.title(event), Modifier.padding(top = 4.dp, bottom = 20.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(TransactionCategory.entries) { category ->
@@ -383,6 +448,7 @@ internal fun LedgerIcon(kind: String, color: Color, modifier: Modifier = Modifie
             "search" -> { drawCircle(color, radius = w * .28f, center = Offset(w * .42f, w * .42f), style = Stroke(w * .075f)); line(.63f, .63f, .87f, .87f) }
             "import" -> { line(.18f, .58f, .18f, .84f); line(.18f, .84f, .82f, .84f); line(.82f, .84f, .82f, .58f); line(.5f, .12f, .5f, .65f); line(.32f, .46f, .5f, .65f); line(.68f, .46f, .5f, .65f) }
             "history" -> { drawCircle(color, radius = w * .36f, style = Stroke(w * .075f)); line(.5f, .27f, .5f, .51f); line(.5f, .51f, .68f, .61f) }
+            "organize" -> { line(.15f, .28f, .8f, .28f); line(.62f, .1f, .8f, .28f); line(.8f, .28f, .62f, .46f); line(.85f, .72f, .2f, .72f); line(.2f, .72f, .38f, .54f); line(.2f, .72f, .38f, .9f) }
             else -> { line(.24f, .19f, .76f, .19f); line(.24f, .19f, .24f, .82f); line(.76f, .19f, .76f, .82f); line(.24f, .82f, .76f, .82f); line(.38f, .39f, .62f, .39f); line(.38f, .57f, .62f, .57f) }
         }
     }

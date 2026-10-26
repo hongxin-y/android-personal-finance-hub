@@ -15,6 +15,15 @@ import com.relos.personalfinance.data.SelfTransferDecision
 import com.relos.personalfinance.data.TransactionSummary
 import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.ReconciliationRepository
+import com.relos.personalfinance.data.RefundSuggestion
+import com.relos.personalfinance.data.SummaryMode
+import com.relos.personalfinance.data.TransactionSummaryRow
+import com.relos.personalfinance.data.RefundLinkRow
+import com.relos.personalfinance.data.TransactionSummaryCalculator
+import com.relos.personalfinance.data.EventTimeParser
+import com.relos.personalfinance.data.ReviewExplanation
+import com.relos.personalfinance.forex.FxContribution
+import com.relos.personalfinance.forex.HistoricalFxRepository
 import com.relos.personalfinance.demo.DemoRepository
 import com.relos.personalfinance.importer.CancelOutcome
 import com.relos.personalfinance.importer.ConfirmOutcome
@@ -27,6 +36,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -34,6 +44,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.map
@@ -41,9 +53,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 
 enum class FinanceTab(val label: String) {
     TRANSACTIONS("账单"),
+    ORGANIZE("整理"),
     IMPORT("导入"),
     HISTORY("记录"),
 }
@@ -86,9 +101,11 @@ data class SummarySnapshot(
     val excludeSelfTransfers: Boolean = true,
     val value: TransactionSummary? = null,
     val loading: Boolean = true,
+    val mode: SummaryMode = SummaryMode.PERSONAL,
 )
 
 data class DatabaseCounts(val events: Int = 0, val documents: Int = 0, val attempts: Int = 0)
+data class RecordExplanationState(val eventId: String, val value: ReviewExplanation? = null, val loading: Boolean = true)
 
 /** 给整个数据库快照加上模式，切换时不展示另一数据库缓存的数据。 */
 data class LedgerSnapshot(
@@ -111,6 +128,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _reconciliation = MutableStateFlow<ReconciliationUiState?>(null)
     val reconciliation: StateFlow<ReconciliationUiState?> = _reconciliation.asStateFlow()
     private var reconciliationJob: Job? = null
+    private val _refundReview = MutableStateFlow(RefundReviewFeed())
+    val refundReview: StateFlow<RefundReviewFeed> = _refundReview.asStateFlow()
+    private var refundReviewJob: Job? = null
+    private val forexRepository by lazy { HistoricalFxRepository(File(application.filesDir, "fx_rates")) }
+    private val _fxPanel = MutableStateFlow<FxPanelState?>(null)
+    val fxPanel: StateFlow<FxPanelState?> = _fxPanel.asStateFlow()
+    private var fxJob: Job? = null
+    private val fxSequence = AtomicLong()
+    private val _recordExplanation = MutableStateFlow<RecordExplanationState?>(null)
+    val recordExplanation: StateFlow<RecordExplanationState?> = _recordExplanation.asStateFlow()
+    private var explanationJob: Job? = null
     private val summaryPreferences = application.getSharedPreferences("summary_preferences", android.content.Context.MODE_PRIVATE)
     private var demoRepository: DemoRepository? = null
     private val enrichingModes = mutableSetOf<Boolean>()
@@ -124,9 +152,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val displayLimit = MutableStateFlow(200)
     private val _excludeSelfTransfers = MutableStateFlow(readSummaryExclusion(false))
     val excludeSelfTransfers: StateFlow<Boolean> = _excludeSelfTransfers.asStateFlow()
+    private val _summaryMode = MutableStateFlow(readSummaryMode(false))
+    val summaryMode: StateFlow<SummaryMode> = _summaryMode.asStateFlow()
 
     private fun exclusionPreferenceKey(mode: Boolean) = if (mode) "exclude_self_demo" else "exclude_self_main"
     private fun readSummaryExclusion(mode: Boolean) = summaryPreferences.getBoolean(exclusionPreferenceKey(mode), true)
+    private fun summaryModeKey(demo: Boolean) = if (demo) "summary_mode_demo" else "summary_mode_main"
+    private fun readSummaryMode(demo: Boolean) = SummaryMode.entries.firstOrNull { it.name == summaryPreferences.getString(summaryModeKey(demo), null) } ?: SummaryMode.PERSONAL
 
     private fun demo(): DemoRepository =
         demoRepository ?: DemoRepository(getApplication()).also { demoRepository = it }
@@ -151,12 +183,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .onStart { emit(TransactionFeed(demoMode = mode, filters = filter, limit = limit)) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionFeed())
 
-    val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _excludeSelfTransfers) { mode, filter, exclude ->
-        Triple(mode, filter, exclude)
-    }.flatMapLatest { (mode, filter, exclude) ->
-        transactionsFor(mode).observeSummary(filter.providerId, filter.categoryId, filter.month, filter.search.trim(), exclude)
-            .map { SummarySnapshot(mode, filter, exclude, it, false) }
-            .onStart { emit(SummarySnapshot(mode, filter, exclude)) }
+    val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _excludeSelfTransfers, _summaryMode) { demo, filter, exclude, mode ->
+        SummarySnapshot(demo, filter, exclude, mode = mode)
+    }.flatMapLatest { request ->
+        val filter = request.filters
+        transactionsFor(request.demoMode).observeSummary(filter.providerId, filter.categoryId, filter.month, filter.search.trim(), request.excludeSelfTransfers, mode = request.mode)
+            .map { request.copy(value = it, loading = false) }
+            .onStart { emit(request) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SummarySnapshot())
 
     init {
@@ -164,6 +197,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun changeFilters(filters: TransactionFilters) {
+        clearFxConversion()
         displayLimit.value = 200
         _filters.value = filters
     }
@@ -173,6 +207,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearNotice() { _state.value = _state.value.copy(notice = null) }
+
+    fun explainRecord(event: EventWithProvenance) {
+        explanationJob?.cancel()
+        val demo = demoMode.value
+        _recordExplanation.value = RecordExplanationState(event.eventId)
+        explanationJob = viewModelScope.launch {
+            val explanation = try { transactionsFor(demo).explainReview(event.eventId) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { ReviewExplanation("记录说明暂未加载", listOf("原始记录仍保留，可重新进入详情核对。")) }
+            if (demoMode.value == demo) _recordExplanation.value = RecordExplanationState(event.eventId, explanation, false)
+        }
+    }
+
+    fun setSummaryMode(mode: SummaryMode) {
+        clearFxConversion()
+        _summaryMode.value = mode
+        summaryPreferences.edit().putString(summaryModeKey(demoMode.value), mode.name).apply()
+    }
+
+    fun clearFxConversion() {
+        fxSequence.incrementAndGet()
+        fxJob?.cancel()
+        _fxPanel.value = null
+    }
+
+    private data class FxLedgerInput(val rows: List<TransactionSummaryRow>, val refunds: List<RefundLinkRow>)
+
+    fun convertCurrency(target: String = "CNY", forceRefresh: Boolean = false) {
+        clearFxConversion()
+        val sequence = fxSequence.get()
+        val demo = demoMode.value
+        val filters = _filters.value
+        val exclude = _excludeSelfTransfers.value
+        val mode = _summaryMode.value
+        val dao = daoFor(demo)
+        _fxPanel.value = FxPanelState(demoMode = demo, targetCurrency = target)
+        fxJob = viewModelScope.launch {
+            try {
+                var refreshRequested = forceRefresh
+                combine(dao.reconciledSummaryRowsFlow(filters.providerId, filters.categoryId, filters.month, filters.search.trim()), dao.refundLinkRowsFlow()) { rows, refunds -> FxLedgerInput(rows, refunds) }
+                    .distinctUntilChanged()
+                    .collectLatest { input ->
+                        if (fxSequence.get() == sequence) _fxPanel.value = FxPanelState(demo, target)
+                        val contributions = withContext(Dispatchers.Default) {
+                            val byParent = input.refunds.groupBy { it.primaryEventId }
+                            val bySecondary = input.refunds.groupBy { it.secondaryEventId }
+                            input.rows.mapIndexedNotNull { index, row ->
+                                if (index % 128 == 0) coroutineContext.ensureActive()
+                                val relevant = (byParent[row.eventId].orEmpty() + bySecondary[row.eventId].orEmpty()).distinct()
+                                val one = TransactionSummaryCalculator.calculate(listOf(row), exclude, refunds = relevant, mode = mode)
+                                if (one.includedCount == 0) null else one.currencies.firstOrNull()?.let { totals ->
+                                    FxContribution(row.eventId, EventTimeParser.parse(row.occurredAtText)?.date?.toString().orEmpty(), totals.currency, totals.incomeDecimal, totals.expenseDecimal)
+                                }
+                            }
+                        }
+                        val result = forexRepository.convert(contributions, target, refreshRequested) { progress ->
+                            if (fxSequence.get() == sequence) _fxPanel.value = _fxPanel.value?.copy(progress = progress)
+                        }
+                        refreshRequested = false
+                        if (fxSequence.get() == sequence) _fxPanel.value = FxPanelState(demo, target, loading = false, result = result)
+                    }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (fxSequence.get() == sequence) _fxPanel.value = FxPanelState(demo, target, loading = false, error = "折算未完成：${error.message ?: "请重试"}；仍保留各原币种统计")
+            }
+        }
+    }
+
+    fun refreshRefundSuggestions(message: String? = null) {
+        if (_refundReview.value.busyKey != null) return
+        refundReviewJob?.cancel()
+        val mode = demoMode.value
+        _refundReview.value = RefundReviewFeed(demoMode = mode, loading = true, message = message)
+        refundReviewJob = viewModelScope.launch {
+            try {
+                val suggestions = reconciliationFor(mode).refundSuggestions()
+                if (demoMode.value == mode) _refundReview.value = RefundReviewFeed(mode, suggestions, loading = false, message = message)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (demoMode.value == mode) _refundReview.value = RefundReviewFeed(mode, loading = false, error = error.message ?: "退款候选加载失败，请重试")
+            }
+        }
+    }
+
+    fun confirmRefundSuggestion(suggestion: RefundSuggestion) {
+        val feed = _refundReview.value
+        val mode = demoMode.value
+        if (feed.loading || feed.busyKey != null || feed.demoMode != mode || suggestion !in feed.suggestions) return
+        val key = "${suggestion.payment.eventId}/${suggestion.refund.eventId}"
+        _refundReview.value = feed.copy(busyKey = key, error = null, message = null)
+        viewModelScope.launch {
+            try {
+                reconciliationFor(mode).confirm(LinkKind.REFUND, suggestion.payment.eventId, suggestion.refund.eventId)
+                if (demoMode.value == mode) {
+                    _refundReview.value = _refundReview.value.copy(busyKey = null)
+                    refreshRefundSuggestions("已确认这组退款，消费收支已重新计算")
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (demoMode.value == mode) _refundReview.value = _refundReview.value.copy(busyKey = null, error = error.message ?: "关联未保存，请重试")
+            }
+        }
+    }
 
     fun openReconciliation(event: EventWithProvenance) {
         _reconciliation.value = ReconciliationUiState(demoMode.value, event)
@@ -247,6 +384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (demoMode.value == request.demoMode) {
                     _reconciliation.value = _reconciliation.value?.copy(busy = false, message = message)
                     reloadReconciliation()
+                    if (_state.value.tab == FinanceTab.ORGANIZE) refreshRefundSuggestions()
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
@@ -256,6 +394,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setExcludeSelfTransfers(enabled: Boolean) {
+        clearFxConversion()
         _excludeSelfTransfers.value = enabled
         summaryPreferences.edit().putBoolean(exclusionPreferenceKey(demoMode.value), enabled).apply()
     }
@@ -339,7 +478,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     fun selectTab(tab: FinanceTab) {
+        val changed = _state.value.tab != tab
         _state.value = _state.value.copy(tab = tab)
+        if (tab == FinanceTab.ORGANIZE && changed) refreshRefundSuggestions()
     }
 
     fun selectProvider(provider: ProviderKey) {
@@ -485,7 +626,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 仅 Debug 构建可见：进入完全隔离的虚构演示库。 */
     fun enterDemoMode() {
-        if (!BuildConfig.DEBUG || _state.value.busy || _state.value.preview != null) return
+        if (!BuildConfig.DEBUG || _state.value.busy || _state.value.preview != null || _refundReview.value.busyKey != null || _reconciliation.value?.busy == true) return
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, demoNotice = "正在准备演示数据…")
             try {
@@ -493,6 +634,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 closeReconciliation()
                 demoMode.value = true
                 _excludeSelfTransfers.value = readSummaryExclusion(true)
+                _summaryMode.value = readSummaryMode(true)
+                refundReviewJob?.cancel()
+                _refundReview.value = RefundReviewFeed(demoMode = true)
                 changeFilters(TransactionFilters())
                 _state.value = _state.value.copy(
                     busy = false,
@@ -517,10 +661,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exitDemoMode() {
-        if (_state.value.busy || _state.value.preview != null || _reconciliation.value?.busy == true) return
+        if (_state.value.busy || _state.value.preview != null || _reconciliation.value?.busy == true || _refundReview.value.busyKey != null) return
         closeReconciliation()
         demoMode.value = false
         _excludeSelfTransfers.value = readSummaryExclusion(false)
+        _summaryMode.value = readSummaryMode(false)
+        refundReviewJob?.cancel()
+        _refundReview.value = RefundReviewFeed()
         changeFilters(TransactionFilters())
         _state.value = _state.value.copy(
             demoMode = false,

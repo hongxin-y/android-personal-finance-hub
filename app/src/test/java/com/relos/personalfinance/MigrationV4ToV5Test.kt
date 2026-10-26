@@ -101,13 +101,17 @@ class MigrationV4ToV5Test {
             // 4) 统计口径与升级前一致：没有关联、没有退款抵扣、没有去重。
             val before = transactions.observeSummary(null, null, null, "", excludeSelfTransfers = false).first()
             assertEquals(5, before.matchingCount)
-            assertEquals(5, before.includedCount)
+            // v0.6：未匹配但明确退款线索的入账（50.00 退款成功）进 pendingRefund，不再当收入。
+            assertEquals(4, before.includedCount)
+            assertEquals(1, before.pendingRefundCount)
+            assertEquals(0, before.excludedCapitalTransferCount)
             assertEquals(0, before.excludedReconciledCount)
             assertEquals(0, before.deduplicatedSourceCount)
             assertEquals("0.00", before.currencies.single().refundOffsetDecimal)
-            // 100.00 + 100.00（本人互转标记仍然计入）+ 32.00 = 232.00 支出；50.00 + 20.00 收入。
+            // 100.00 + 100.00（本人互转标记仍然计入）+ 32.00 = 232.00 支出；20.00 收入。
             assertEquals("232.00", before.currencies.single().expenseDecimal)
-            assertEquals("70.00", before.currencies.single().incomeDecimal)
+            assertEquals("20.00", before.currencies.single().incomeDecimal)
+            assertEquals("50.00", before.currencies.single().pendingRefundDecimal)
             assertEquals(5, transactions.observeTransactions(null, null, null, "", 50).first().size)
             assertEquals(5, transactions.observeMatchingCount(null, null, null, "").first())
             assertTrue(

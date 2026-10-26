@@ -2,7 +2,7 @@
 
 本目录包含可行性研究、PoC 方案和 Android 本地账单工程。微信/支付宝支持 CSV/TSV/XLSX，招商银行另适配六列文字流水 PDF；账户 API 和完整账务对账仍未完成。
 
-当前版本 **0.5.0（versionCode 5 / Room 5）**：本人互转标记与统计排除开关、全额/部分退款抵扣、支付宝/微信与招行同笔来源关联，均由用户确认且可取消。金额与原始证据不改写。招行真实文字 PDF 样本 30 页/713 笔已在本机 Android 库上逐字段验证；不需要 OCR。**138 个本机测试通过**，APK 与签名验证通过，手机选择文件、覆盖升级及真实关联仍待验收。见 [v0.5 验收说明](docs/verification_v05.md)、[功能和手机步骤](docs/reconciliation_and_cmb_pdf_v05.md)。[v0.3](docs/verification_v03.md) 与 [v0.2](docs/verification_v02.md) 保留为历史记录。
+当前版本 **0.6.0（versionCode 6 / Room 5）**：默认消费收支单列朝朝宝/余额宝等本金划转，另可切换资金流水；识别“退款-店名”并在独立整理页核对付款/退款对，待匹配退款不算普通收入；自己转账入口常驻、详情说明具体核对原因。统计区可上拉收起，仅保留两个金额。新增按每笔交易日历史参考价统一折算为CNY等币种，汇率本机缓存，缺失时明确显示未折算部分。**225 个联合测试通过**（含真实招行30页713笔与可选联网汇率测试），手机真实格式和网络仍需验收。旧事件、分类、原始方向、指纹和关联不改写，Room schema未变。见 [v0.6说明](docs/fixes_and_historical_fx_v06.md)、[验收证据](docs/verification_v06.md)。[v0.5](docs/verification_v05.md)、[v0.3](docs/verification_v03.md) 和 [v0.2](docs/verification_v02.md) 保留为历史记录。
 
 ## 目录
 

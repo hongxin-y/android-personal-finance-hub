@@ -14,6 +14,9 @@ import java.io.File
 import java.math.BigDecimal
 import android.app.Application
 import com.relos.personalfinance.data.FinanceDatabase
+import com.relos.personalfinance.data.TransactionSummaryRow
+import com.relos.personalfinance.data.TransactionSummaryCalculator
+import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.importer.ImportRepository
 import com.relos.personalfinance.importer.StatementInput
 import com.relos.personalfinance.importer.PrepareOutcome
@@ -94,5 +97,34 @@ class CmbPdfStatementTest {
             assertEquals("summary row ${index + 1}", compact(row[4]), compact(event.product))
             assertEquals("counterparty row ${index + 1}", compact(row.getOrElse(5) { "" }), compact(event.merchant))
         }
+        val summaryRows = result.events.mapIndexed { index, event ->
+            TransactionSummaryRow("private-$index", "CMB", event.amountDecimal, event.currency, event.direction, event.status, event.eventType, event.quality.name,
+                occurredAtText = event.occurredAtText, merchant = event.merchant, product = event.product, note = event.note, transactionType = event.transactionType,
+                sourceCategory = event.sourceCategory, paymentMethod = event.paymentMethod)
+        }
+        val personal = TransactionSummaryCalculator.calculate(summaryRows, true, mode = SummaryMode.PERSONAL)
+        val cash = TransactionSummaryCalculator.calculate(summaryRows, true, mode = SummaryMode.CASH_FLOW)
+        val explicitlyNamedCapital = summaryRows.count { it.transactionType.contains("朝朝宝") && (it.transactionType.contains("转入") || it.transactionType.contains("转出")) }
+        assertTrue(explicitlyNamedCapital > 0)
+        assertTrue(personal.excludedCapitalTransferCount >= explicitlyNamedCapital)
+        assertEquals(0, cash.excludedCapitalTransferCount)
+        val personalCny = personal.currencies.first { it.currency == "CNY" }
+        val cashCny = cash.currencies.first { it.currency == "CNY" }
+        val cnyReference = reference.filter { it[1] == "CNY" }
+        val incoming = cnyReference.map { BigDecimal(it[2].replace(",", "")) }.filter { it.signum() > 0 }.fold(BigDecimal.ZERO, BigDecimal::add)
+        val outgoing = cnyReference.map { BigDecimal(it[2].replace(",", "")) }.filter { it.signum() < 0 }.fold(BigDecimal.ZERO, BigDecimal::add).abs()
+        val firstCny = cnyReference.first()
+        val opening = BigDecimal(firstCny[3].replace(",", "")).subtract(BigDecimal(firstCny[2].replace(",", "")))
+        val closing = BigDecimal(cnyReference.last()[3].replace(",", ""))
+        assertEquals(0, incoming.compareTo(BigDecimal(cashCny.incomeDecimal)))
+        assertEquals(0, outgoing.compareTo(BigDecimal(cashCny.expenseDecimal)))
+        assertEquals(0, incoming.subtract(outgoing).compareTo(closing.subtract(opening)))
+        assertEquals("这个样本人民币期初期末相同，因此资金流入流出确实相等，不应强行改成不同", 0, incoming.compareTo(outgoing))
+        assertTrue(BigDecimal(personalCny.incomeDecimal) < BigDecimal(cashCny.incomeDecimal))
+        assertTrue(BigDecimal(personalCny.expenseDecimal) < BigDecimal(cashCny.expenseDecimal))
+        val salary = summaryRows.first { it.transactionType.contains("代发工资") }
+        val salaryOnly = TransactionSummaryCalculator.calculate(listOf(salary), true, mode = SummaryMode.PERSONAL)
+        assertEquals(1, salaryOnly.includedCount)
+        assertEquals(0, salaryOnly.excludedCapitalTransferCount)
     }
 }

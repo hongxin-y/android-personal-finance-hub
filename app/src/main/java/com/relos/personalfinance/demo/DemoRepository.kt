@@ -55,9 +55,15 @@ class DemoRepository(context: Context) {
     suspend fun seedIfEmpty(): DemoSeedResult = withContext(Dispatchers.IO) {
         val existing = database.dao().eventCount()
         // 旧版本演示库补入本次虚构整理样例；真实账本从不调用这里。
-        val hasReconciliationExamples = existing > 0 && database.dao().eventsOnce(100_000).any { it.nativeId == "DEMO-RECON-P1" }
-        if (existing > 0 && hasReconciliationExamples) return@withContext DemoSeedResult(importedFiles = 0, events = existing, failures = emptyList())
-        val inputs = fixtureInputs().filter { existing == 0 || it.fileName.orEmpty().contains("_reconciliation.csv") }
+        val existingIds = if (existing > 0) database.dao().eventsOnce(100_000).mapNotNull { it.nativeId }.toSet() else emptySet()
+        val hasReconciliationExamples = "DEMO-RECON-P1" in existingIds
+        val hasPrefixExamples = "DEMO-PREFIX-P1" in existingIds
+        val hasCapitalExamples = "DEMO-CAPITAL-OUT" in existingIds
+        if (existing > 0 && hasReconciliationExamples && hasPrefixExamples && hasCapitalExamples) return@withContext DemoSeedResult(importedFiles = 0, events = existing, failures = emptyList())
+        val inputs = fixtureInputs().filter { existing == 0 ||
+            !hasReconciliationExamples && it.fileName.orEmpty().endsWith("_reconciliation.csv") ||
+            !hasPrefixExamples && it.fileName.orEmpty().endsWith("_refund_prefix.csv") ||
+            !hasCapitalExamples && it.fileName.orEmpty().endsWith("_capital.csv") }
         val failures = mutableListOf<String>()
         var importedFiles = 0
         inputs.forEach { input ->

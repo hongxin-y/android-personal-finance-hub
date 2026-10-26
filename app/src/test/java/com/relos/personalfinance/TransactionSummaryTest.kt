@@ -236,10 +236,12 @@ class TransactionSummaryTest {
             row("ok-8", "提现成功"),
             row("ok-9", "成功"),
             row("ok-10", "已完成"),
-            // 入账退款且状态明确成功：可以计入收入流水。
-            row("refund-in", "退款成功", direction = "IN", eventType = "REFUND"),
             // 招行无状态列 -> 「未知」，方向/金额有效：按已发生的银行流水计入（显式例外）。
             row("cmb-absent-status", "未知", provider = ProviderKey.CMB),
+        )
+        // v0.6：未匹配但明确退款线索的入账不再当普通收入，进 pendingRefund 桶。
+        val pendingRefundRows = listOf(
+            row("refund-in", "退款成功", direction = "IN", eventType = "REFUND"),
         )
         val uncertain = listOf(
             // 白名单之外「含成功」的措辞都不是资金已完成的证据。
@@ -273,21 +275,29 @@ class TransactionSummaryTest {
         )
 
         val summary = TransactionSummaryCalculator.calculate(
-            (counted + uncertain).shuffled(java.util.Random(7)),
+            (counted + pendingRefundRows + uncertain).shuffled(java.util.Random(7)),
             excludeSelfTransfers = true,
         )
 
-        assertEquals(counted.size + uncertain.size, summary.matchingCount)
+        assertEquals(counted.size + pendingRefundRows.size + uncertain.size, summary.matchingCount)
         assertEquals(counted.size, summary.includedCount)
         assertEquals(0, summary.excludedSelfTransferCount)
         assertEquals(uncertain.size, summary.excludedUncertainCount)
+        assertEquals(pendingRefundRows.size, summary.pendingRefundCount)
+        assertEquals(0, summary.excludedCapitalTransferCount)
         assertEquals(
             summary.matchingCount,
-            summary.includedCount + summary.excludedSelfTransferCount + summary.excludedUncertainCount,
+            summary.includedCount + summary.excludedSelfTransferCount + summary.excludedUncertainCount +
+                summary.excludedReconciledCount + summary.excludedCapitalTransferCount +
+                summary.pendingRefundCount,
         )
-        // 收入 4 x 10.00；支出 8 x 10.00（含招行「未知」那一笔）。
+        // 收入 3 x 10.00（退款入账不再算收入）；支出 8 x 10.00（含招行「未知」那一笔）；
+        // 未匹配退款 1 x 10.00 只出现在 pendingRefund 解释金额里。
         assertEquals(
-            listOf(currency("CNY", income = "40.00", expense = "80.00", count = counted.size)),
+            listOf(
+                currency("CNY", income = "30.00", expense = "80.00", count = counted.size)
+                    .copy(pendingRefundDecimal = "10.00"),
+            ),
             summary.currencies,
         )
     }
@@ -435,9 +445,11 @@ class TransactionSummaryTest {
 
     private fun assertReconciles(summary: TransactionSummary) {
         assertEquals(
-            "计数必须核对：matching = included + excludedSelf + excludedUncertain",
+            "计数必须核对：matching = included + self + uncertain + reconciled + capital + pendingRefund",
             summary.matchingCount,
-            summary.includedCount + summary.excludedSelfTransferCount + summary.excludedUncertainCount,
+            summary.includedCount + summary.excludedSelfTransferCount + summary.excludedUncertainCount +
+                summary.excludedReconciledCount + summary.excludedCapitalTransferCount +
+                summary.pendingRefundCount,
         )
     }
 

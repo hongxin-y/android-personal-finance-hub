@@ -3,13 +3,41 @@ package com.relos.personalfinance.data
 import java.math.BigDecimal
 
 /**
+ * 统计口径（v0.6）。
+ *
+ * - [PERSONAL]：**个人收支**（默认）。本金/账户间资金划转、已确认退款抵扣、
+ *   未匹配的退款线索都不计入日常收入/支出，而是各自进独立解释桶；
+ * - [CASH_FLOW]：**去重后的资金流水**。成功本金与退款都按**原始方向**流入/流出，
+ *   已关联退款也保留「消费 OUT 100 / 退款 IN 20」两条，不显示净 OUT 80；
+ *   月份仍分别归各自记录。
+ *
+ * 两种口径都只统计同一份原始事件（不改金额/方向/状态），区别只在解释层。
+ */
+enum class SummaryMode {
+    /** 个人收支：排除本金划转与退款抵扣，收入不再被退款/本金虚增。 */
+    PERSONAL,
+
+    /** 资金流水：去重后按原始方向展示全部资金移动（含本金与退款）。 */
+    CASH_FLOW,
+}
+
+/**
  * 单一币种的流水汇总。**不做汇率换算、不做跨币种合计**：
  * 每个币种单独一行，UI 只能逐币种展示。
  *
- * - [incomeDecimal] / [expenseDecimal]：该币种「计入统计」记录的精确十进制合计，
+ * - [incomeDecimal] / [expenseDecimal]：该币种**当前口径下**计入统计记录的精确十进制合计，
  *   由 [BigDecimal] 累加得出（**绝不用 Double/Float/SQLite SUM REAL**）；
  *   输出为普通十进制字符串，至少两位小数（例如 `"0.30"`、`"12.35"`、`"100.00"`）；
- * - [includedCount]：该币种计入统计的记录条数。
+ * - [includedCount]：该币种计入统计的记录条数；
+ * - [capitalInDecimal] / [capitalOutDecimal]：v0.6 **个人口径**下被排除的本金/资金划转金额
+ *   （按原始方向分入/出，不参与 [incomeDecimal] / [expenseDecimal]）；
+ * - [pendingRefundDecimal]：v0.6 **个人口径**下未匹配但明确退款线索的入账金额
+ *   （不计收入，等用户确认抵扣）；
+ * - [capitalUnknownDecimal]：v0.6 **个人口径**下「摘要明确是本金划转、但方向未注明」的金额
+ *   （不计收支、也不猜方向）。
+ *
+ * 现金口径下 [capitalInDecimal] / [capitalOutDecimal] / [pendingRefundDecimal] 恒为 `"0.00"`：
+ * 它们已经按原始方向计入 [incomeDecimal] / [expenseDecimal]，不再单独排除。
  */
 data class CurrencySummary(
     val currency: String,
@@ -18,9 +46,23 @@ data class CurrencySummary(
     val includedCount: Int,
     /**
      * v0.5：归本期**原消费所在月份**的退款抵扣额（已经从 [expenseDecimal] 里扣除，
-     * 这里只是给界面解释「已退多少」）。没有退款关联时为 `"0.00"`。
+     * 这里只是给界面解释「已退多少」）。没有退款关联时为 `"0.00"`；
+     * v0.6 现金口径不做抵扣，因此恒为 `"0.00"`。
      */
     val refundOffsetDecimal: String = "0.00",
+    /** v0.6 个人口径：被排除的本金/资金划转**入账**金额（解释用，不混币）。 */
+    val capitalInDecimal: String = "0.00",
+    /** v0.6 个人口径：被排除的本金/资金划转**出账**金额（解释用，不混币）。 */
+    val capitalOutDecimal: String = "0.00",
+    /** v0.6 个人口径：未匹配退款线索的入账金额（不计收入，解释用，不混币）。 */
+    val pendingRefundDecimal: String = "0.00",
+    /**
+     * v0.6 个人口径：摘要明确是本金/账户间资金划转、但账单**没有给出收支方向**的金额
+     * （解释用，不混币，**不猜测方向**）。这部分已经计入
+     * [TransactionSummary.excludedCapitalTransferCount]，不属于 [incomeDecimal] / [expenseDecimal]；
+     * 现金口径恒为 `"0.00"`（方向未知的流水不计入）。
+     */
+    val capitalUnknownDecimal: String = "0.00",
 )
 
 /**
@@ -29,9 +71,9 @@ data class CurrencySummary(
  * 这不是对账、不是净消费、也不是投资收益：它只按导入的账单记录统计收支流水，
  * 不假设两份平台账单可以互相配对去重。
  *
- * 计数恒等式（对任意筛选条件成立）：
+ * 计数恒等式（对任意筛选条件、任意口径成立）：
  * `matchingCount = includedCount + excludedSelfTransferCount + excludedUncertainCount +
- * excludedReconciledCount`
+ * excludedReconciledCount + excludedCapitalTransferCount + pendingRefundCount`
  *
  * - [matchingCount]：与交易列表**完全相同筛选条件**命中的全部记录数（不受列表展示条数
  *   / 200 或 2000 上限影响；已确认「同一笔交易」的银行影子不计入，它们只出现在
@@ -41,8 +83,16 @@ data class CurrencySummary(
  *   本人互转而排除的条数（未标记 / 仅提示的记录**永远**不进这个桶）；
  * - [excludedUncertainCount]：状态、方向、金额或币种不可信的记录数（见
  *   [StatementFlowEligibility]）；
- * - [excludedReconciledCount]：v0.5 已确认抵扣的退款记录数（不计收入、不计支出，
- *   抵扣额归原消费所在月份，见 [CurrencySummary.refundOffsetDecimal]）。
+ * - [excludedReconciledCount]：v0.5 已确认抵扣的退款记录数（个人口径下不计收入、不计支出，
+ *   抵扣额归原消费所在月份，见 [CurrencySummary.refundOffsetDecimal]）；
+ * - [excludedCapitalTransferCount]：v0.6 个人口径下被识别为本金/账户间资金划转的记录数
+ *   （见 [CapitalTransferRules]，金额见 [CurrencySummary.capitalInDecimal] /
+ *   [CurrencySummary.capitalOutDecimal] / [CurrencySummary.capitalUnknownDecimal]）；
+ *   其中「摘要明确是本金、但方向未注明」的记录也单列在这里，**不猜测方向**；
+ *   现金口径下恒为 0（方向未注明/本金都按原始方向或待复核处理，不做净额抵扣）；
+ * - [pendingRefundCount]：v0.6 个人口径下未匹配但**明确退款线索**的有效入账条数
+ *   （不计收入，金额见 [CurrencySummary.pendingRefundDecimal]）；现金口径下恒为 0
+ *   （退款按原始方向计入流水）。
  */
 data class TransactionSummary(
     val matchingCount: Int = 0,
@@ -50,16 +100,21 @@ data class TransactionSummary(
     val excludedSelfTransferCount: Int = 0,
     val excludedUncertainCount: Int = 0,
     val currencies: List<CurrencySummary> = emptyList(),
-    /** v0.5：已确认抵扣的退款记录数（不计收入）。 */
+    /** v0.5：已确认抵扣的退款记录数（个人口径下不计收入；现金口径为 0）。 */
     val excludedReconciledCount: Int = 0,
     /** v0.5：当前范围省去的资金来源（银行影子）记录数；独立参考计数，不进恒等式。 */
     val deduplicatedSourceCount: Int = 0,
+    /** v0.6 个人口径：被排除的本金/资金划转记录数（现金口径恒为 0）。 */
+    val excludedCapitalTransferCount: Int = 0,
+    /** v0.6 个人口径：未匹配退款线索的有效入账记录数（现金口径恒为 0）。 */
+    val pendingRefundCount: Int = 0,
 )
 
 /**
  * 汇总用的紧凑投影行：只取判定与金额累加需要的字段。
  *
  * 刻意不取完整 [EventWithProvenance]，避免为了汇总把商户/商品/证据等富字段全部读进内存。
+ * v0.6 追加展示元数据（默认空串），用于识别本金划转与退款店名；**不参与事件身份**。
  */
 data class TransactionSummaryRow(
     val eventId: String,
@@ -74,19 +129,41 @@ data class TransactionSummaryRow(
     val occurredAtText: String = "",
     /** 用户手动标记：`SELF` / `NOT_SELF` / null（未决定）。 */
     val selfTransferDecision: String? = null,
+    /** v0.6：账单展示元数据（默认空串，旧调用方无需改动）。 */
+    val merchant: String = "",
+    val product: String = "",
+    val note: String = "",
+    val transactionType: String = "",
+    val sourceCategory: String = "",
+    val paymentMethod: String = "",
 )
+
 
 /**
  * 流水汇总的纯计算器（无数据库、无 Android 依赖，便于逐条验证边界）。
  *
- * 分桶是**顺序**的，一条记录只进一个桶：
+ * 分桶是**顺序**的，一条记录只进一个桶（[SummaryMode.PERSONAL]）：
  * 1. 勾选排除 + 用户手动 [SelfTransferDecision.SELF] -> `excludedSelfTransferCount`；
  * 2. 已确认抵扣的退款（[RefundLinkRow.secondaryEventId]）-> `excludedReconciledCount`（不计收入）；
- * 3. 否则不可信（[StatementFlowEligibility] / [ReconciliationRules.refundParentAmount] 返回 null）
+ * 3. 明确退款线索的未匹配入账（[RefundRecognition]）-> `pendingRefundCount`（不计收入，
+ *    金额见 [CurrencySummary.pendingRefundDecimal]）；方向 UNKNOWN 的退款线索仍进
+ *    `excludedUncertainCount`（待复核，不能直接算收入或自动抵扣）；
+ * 4. 本金/账户间资金划转（[CapitalTransferRules]）：本身是可信流水 -> 按方向进
+ *    `capitalIn/capitalOut`；摘要明确是本金但方向 UNKNOWN、状态已完成、金额/币种/日期有效 ->
+ *    仍进 `excludedCapitalTransferCount`，金额记入 `capitalUnknownDecimal`（**不猜方向**）；
+ *    其余（失败/无效日期币种金额/方向不明且无明确本金摘要）仍按不可信处理；
+ * 5. 否则不可信（[StatementFlowEligibility] / [ReconciliationRules.refundParentAmount] 返回 null）
  *    -> `excludedUncertainCount`；
- * 4. 其余 -> `includedCount`，并按方向/币种精确累加。有退款抵扣的原消费按**净支出**
+ * 6. 其余 -> `includedCount`，并按方向/币种精确累加。有退款抵扣的原消费按**净支出**
  *    累加（全退 = 0，仍然计入 `includedCount`），抵扣额同时记入
  *    [CurrencySummary.refundOffsetDecimal]。
+ *
+ * [SummaryMode.CASH_FLOW] 是**去重后的资金流水**：不排除本金，已确认退款也按原始方向
+ * 分别计入（消费 OUT 100 + 退款 IN 20，而不是净 OUT 80），因此
+ * `excludedReconciledCount` / `excludedCapitalTransferCount` / `pendingRefundCount` 恒为 0，
+ * 三个解释金额也恒为 `"0.00"`；已确认退款的原消费按**原额**（不净额抵扣）计入，
+ * 只有它的状态歧义（如「已全额退款」）在**已确认关联**时才按已支付原额纳入。
+ * 「排除本人账户互转」勾选在两种口径下都仍然生效。
  *
  * v0.5 补充：退款抵扣额来自**全部**已确认退款（跨月也算），因此与当前列表可见范围无关；
  * 匹配到的退款行本身不再计收入。
@@ -94,8 +171,11 @@ data class TransactionSummaryRow(
 object TransactionSummaryCalculator {
     /**
      * @param refunds 全部已确认退款关联（[RefundLinkRow]，金额是原始十进制文本）；
-     *   退款行的抵扣额归原消费，未匹配退款不在这个列表里，仍按当前入账口径统计。
+     *   退款行的抵扣额归原消费，未匹配退款不在这个列表里。
      * @param deduplicatedSourceCount 当前范围被省去的银行影子记录数（独立参考计数）。
+     * @param mode v0.6 统计口径；默认 [SummaryMode.PERSONAL]（个人收支）。
+     *   放在取消钩子之前，保留既有 `calculate(rows, excludeSelfTransfers = false) { … }`
+     *   尾随 lambda 调用源码兼容。
      * @param checkCancellation 协作取消钩子：默认 no-op（纯函数/单测可直接调用）；
      *   [com.relos.personalfinance.data.TransactionRepository.observeSummary] 传入
      *   `currentCoroutineContext().ensureActive()`，每 [CANCELLATION_CHECK_INTERVAL] 行检查一次，
@@ -106,15 +186,19 @@ object TransactionSummaryCalculator {
         excludeSelfTransfers: Boolean,
         refunds: List<RefundLinkRow> = emptyList(),
         deduplicatedSourceCount: Int = 0,
+        mode: SummaryMode = SummaryMode.PERSONAL,
         checkCancellation: () -> Unit = {},
     ): TransactionSummary {
         var included = 0
         var excludedSelf = 0
         var uncertain = 0
         var reconciled = 0
+        var capital = 0
+        var pendingRefund = 0
         val byCurrency = sortedMapOf<String, CurrencyTotals>()
         val refundsByParent = refunds.groupBy { it.primaryEventId }
         val refundParentBySecondary = refunds.associate { it.secondaryEventId to it.primaryEventId }
+        val cashFlow = mode == SummaryMode.CASH_FLOW
 
         for (index in rows.indices) {
             if (index % CANCELLATION_CHECK_INTERVAL == 0) checkCancellation()
@@ -124,42 +208,120 @@ object TransactionSummaryCalculator {
                 excludedSelf++
                 continue
             }
-            if (refundParentBySecondary.containsKey(row.eventId)) {
-                // 已确认抵扣的退款：不计收入、不计支出，抵扣额已在原消费上扣除。
-                reconciled++
-                continue
-            }
+            val totals = { byCurrency.getOrPut(row.currency.trim()) { CurrencyTotals() } }
+            val isConfirmedRefund = refundParentBySecondary.containsKey(row.eventId)
             val parentRefunds = refundsByParent[row.eventId]
-            if (parentRefunds.isNullOrEmpty()) {
+
+            if (cashFlow) {
+                // 资金流水：本金与退款都按原始方向计入，不做净额抵扣。
+                if (isConfirmedRefund) {
+                    val amount = cashFlowRefundInflow(row)
+                    if (amount == null) {
+                        uncertain++
+                        continue
+                    }
+                    included++
+                    val currencyTotals = totals()
+                    currencyTotals.count++
+                    currencyTotals.income = currencyTotals.income.add(amount)
+                    continue
+                }
+                if (!parentRefunds.isNullOrEmpty()) {
+                    // 已确认退款的原消费：按已支付原额计入（不显示净 OUT）。
+                    val gross = ReconciliationRules.refundParentAmount(row, allowNeedsReview = true)
+                    if (gross == null) {
+                        uncertain++
+                        continue
+                    }
+                    included++
+                    val currencyTotals = totals()
+                    currencyTotals.count++
+                    currencyTotals.expense = currencyTotals.expense.add(gross)
+                    continue
+                }
                 val eligible = StatementFlowEligibility.evaluate(row)
                 if (eligible == null) {
                     uncertain++
                     continue
                 }
                 included++
-                val currency = row.currency.trim()
-                val totals = byCurrency.getOrPut(currency) { CurrencyTotals() }
-                totals.count++
+                val currencyTotals = totals()
+                currencyTotals.count++
                 when (eligible.direction) {
-                    FlowDirection.IN -> totals.income = totals.income.add(eligible.amount)
-                    FlowDirection.OUT -> totals.expense = totals.expense.add(eligible.amount)
+                    FlowDirection.IN -> currencyTotals.income = currencyTotals.income.add(eligible.amount)
+                    FlowDirection.OUT -> currencyTotals.expense = currencyTotals.expense.add(eligible.amount)
                 }
                 continue
             }
-            // 有确认退款的原消费：净支出 = 原支出 − 累计退款（退款额归本期原消费月份）。
-            val gross = ReconciliationRules.refundParentAmount(row)
-            if (gross == null) {
+
+            // 个人口径。
+            if (isConfirmedRefund) {
+                // 已确认抵扣的退款：不计收入、不计支出，抵扣额已在原消费上扣除。
+                reconciled++
+                continue
+            }
+            if (!parentRefunds.isNullOrEmpty()) {
+                // 有确认退款的原消费：净支出 = 原支出 − 累计退款（退款额归本期原消费月份）。
+                val gross = ReconciliationRules.refundParentAmount(row, allowNeedsReview = true)
+                if (gross == null) {
+                    uncertain++
+                    continue
+                }
+                val offset = refundOffsetOf(parentRefunds, row.currency).min(gross)
+                val net = gross.subtract(offset)
+                included++
+                val currencyTotals = totals()
+                currencyTotals.count++
+                currencyTotals.expense = currencyTotals.expense.add(net)
+                currencyTotals.refundOffset = currencyTotals.refundOffset.add(offset)
+                continue
+            }
+            val eligible = StatementFlowEligibility.evaluate(row)
+            if (RefundRecognition.isRefund(row)) {
+                // 未匹配但明确退款线索：有效入账放 pendingRefund（不再当普通收入）；
+                // 方向 UNKNOWN（支付宝把退款记为不计收支）仍按待复核处理。
+                if (eligible != null && eligible.direction == FlowDirection.IN) {
+                    pendingRefund++
+                    val currencyTotals = totals()
+                    currencyTotals.pendingRefund = currencyTotals.pendingRefund.add(eligible.amount)
+                    continue
+                }
                 uncertain++
                 continue
             }
-            val offset = refundOffsetOf(parentRefunds, row.currency).min(gross)
-            val net = gross.subtract(offset)
+            if (CapitalTransferRules.isCapitalTransfer(row)) {
+                if (eligible != null) {
+                    capital++
+                    val currencyTotals = totals()
+                    when (eligible.direction) {
+                        FlowDirection.IN -> currencyTotals.capitalIn = currencyTotals.capitalIn.add(eligible.amount)
+                        FlowDirection.OUT -> currencyTotals.capitalOut = currencyTotals.capitalOut.add(eligible.amount)
+                    }
+                    continue
+                }
+                // 摘要明确是本金划转，但账单没给方向：单列本金、金额单独解释，不猜方向。
+                // 原 NEEDS_REVIEW 质量与原因保留（本金桶只说明它不是个人消费）。
+                val unknownAmount = unknownDirectionCapitalAmount(row)
+                if (unknownAmount != null) {
+                    capital++
+                    val currencyTotals = totals()
+                    currencyTotals.capitalUnknown = currencyTotals.capitalUnknown.add(unknownAmount)
+                    continue
+                }
+                uncertain++
+                continue
+            }
+            if (eligible == null) {
+                uncertain++
+                continue
+            }
             included++
-            val currency = row.currency.trim()
-            val totals = byCurrency.getOrPut(currency) { CurrencyTotals() }
-            totals.count++
-            totals.expense = totals.expense.add(net)
-            totals.refundOffset = totals.refundOffset.add(offset)
+            val currencyTotals = totals()
+            currencyTotals.count++
+            when (eligible.direction) {
+                FlowDirection.IN -> currencyTotals.income = currencyTotals.income.add(eligible.amount)
+                FlowDirection.OUT -> currencyTotals.expense = currencyTotals.expense.add(eligible.amount)
+            }
         }
 
         return TransactionSummary(
@@ -169,6 +331,8 @@ object TransactionSummaryCalculator {
             excludedUncertainCount = uncertain,
             excludedReconciledCount = reconciled,
             deduplicatedSourceCount = deduplicatedSourceCount,
+            excludedCapitalTransferCount = capital,
+            pendingRefundCount = pendingRefund,
             currencies = byCurrency.map { (currency, totals) ->
                 CurrencySummary(
                     currency = currency,
@@ -176,9 +340,45 @@ object TransactionSummaryCalculator {
                     expenseDecimal = formatDecimal(totals.expense),
                     includedCount = totals.count,
                     refundOffsetDecimal = formatDecimal(totals.refundOffset),
+                    capitalInDecimal = formatDecimal(totals.capitalIn),
+                    capitalOutDecimal = formatDecimal(totals.capitalOut),
+                    pendingRefundDecimal = formatDecimal(totals.pendingRefund),
+                    capitalUnknownDecimal = formatDecimal(totals.capitalUnknown),
                 )
             },
         )
+    }
+
+    /**
+     * 现金口径下的已确认退款入账金额。
+     *
+     * 正常退款是方向 IN 的可信流水；支付宝把退款记成「不计收支」时会留下
+     * 方向 UNKNOWN + 待复核的记录——用户**确认关联**后角色解释为退款入账
+     * （只解释角色，**不改**原始方向/质量），因此这里按退款入账计入资金流入。
+     */
+    private fun cashFlowRefundInflow(row: TransactionSummaryRow): BigDecimal? {
+        StatementFlowEligibility.evaluate(row)?.let { eligible ->
+            return if (eligible.direction == FlowDirection.IN) eligible.amount else null
+        }
+        return ReconciliationRules.refundSecondaryAmount(row, allowReviewException = true)
+    }
+
+    /**
+     * v0.6：「摘要明确是本金/账户间资金划转，但方向未注明」的金额。
+     *
+     * 只有同时满足以下条件才单列（**绝不猜方向**，也不放行坏数据）：
+     * 方向 `UNKNOWN`、状态是明确完成措辞（白名单，失败/处理中/关闭一律拒绝）、
+     * 金额可解析且 > 0、币种非空、日期可确认；摘要必须由 [CapitalTransferRules] 明确命中。
+     * `quality = NEEDS_REVIEW` 不阻止这条**解释性**分桶，但原质量与原因完全保留。
+     */
+    private fun unknownDirectionCapitalAmount(row: TransactionSummaryRow): BigDecimal? {
+        if (row.direction != "UNKNOWN") return null
+        if (!StatementFlowEligibility.isExplicitlyCompleted(row.status)) return null
+        val amount = StatementFlowEligibility.parseAmount(row.amountDecimal) ?: return null
+        if (amount.signum() <= 0) return null
+        if (row.currency.isBlank()) return null
+        if (ReconciliationRules.instant(row.occurredAtText) == null) return null
+        return amount
     }
 
     /** 同一币种的退款合计（币种不同的关联会被 confirm 拒绝，这里再防御一次）。 */
@@ -204,6 +404,10 @@ object TransactionSummaryCalculator {
         var income: BigDecimal = BigDecimal.ZERO
         var expense: BigDecimal = BigDecimal.ZERO
         var refundOffset: BigDecimal = BigDecimal.ZERO
+        var capitalIn: BigDecimal = BigDecimal.ZERO
+        var capitalOut: BigDecimal = BigDecimal.ZERO
+        var capitalUnknown: BigDecimal = BigDecimal.ZERO
+        var pendingRefund: BigDecimal = BigDecimal.ZERO
         var count: Int = 0
     }
 }
@@ -232,8 +436,10 @@ data class EligibleFlow(val direction: FlowDirection, val amount: BigDecimal)
  *   未完成 / 未到账 / 冻结 / 异常 / 部分）作为纵深防御再拦一次；
  * - 招商银行 CSV 常没有状态列，解析器写成「未知」：**仅** `providerId = CMB` 且方向、
  *   金额、币种都有效时，按「银行流水已发生的资金移动」计入（本例外在测试与报告中显式记录）；
- * - 退款语义：入账方向且状态明确成功的退款计入收入流水；**出账**方向若状态提到退款、
- *   或 `eventType = REFUND` 却没有可靠的入账语义，一律不计（不把原支出重新解释成收入）。
+ * - 退款语义：入账方向且状态明确成功的退款**本身是可信流水**（v0.6 起由
+ *   [TransactionSummaryCalculator] 在个人口径下放进 `pendingRefund` 桶，而不是当普通收入）；
+ *   **出账**方向若状态提到退款、或 `eventType = REFUND` 却没有可靠的入账语义，一律不计
+ *   （不把原支出重新解释成收入）。
  */
 object StatementFlowEligibility {
     private val COMPLETED_EXACT = setOf(

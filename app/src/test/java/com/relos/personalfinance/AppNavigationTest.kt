@@ -9,12 +9,16 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.relos.personalfinance.data.FinanceDatabase
 import com.relos.personalfinance.data.LinkKind
+import com.relos.personalfinance.data.SummaryMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -85,8 +89,7 @@ class AppNavigationTest {
     @Test
     fun selfTransferMarkPersistsAndCheckboxExcludesOnlyTheMarkedFlow() {
         val vm = enterDemo()
-        compose.onNodeWithText("演示商户F（虚构）").performScrollTo().performClick()
-        compose.onNodeWithText("本人互转标记").performClick()
+        compose.onNodeWithContentDescription("修改本人互转标记：演示商户F（虚构）").performScrollTo().performClick()
         compose.onNodeWithText("确认为本人账户互转").performClick()
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
@@ -164,6 +167,83 @@ class AppNavigationTest {
         }
         assertEquals(0, runBlocking { FinanceDatabase.get(compose.activity.applicationContext).dao().eventCount() })
         compose.runOnIdle { vm.closeReconciliation() }
+        exitDemo(vm)
+    }
+
+    @Test
+    fun refundReviewTabFindsPrefixRefundAndConfirmsWithoutChangingItsOriginalDirection() {
+        val vm = enterDemo()
+        compose.onNodeWithText("退款匹配").performClick()
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasText("退款匹配")).fetchSemanticsNodes()
+            !vm.refundReview.value.loading && vm.refundReview.value.suggestions.any { it.refund.nativeId == "DEMO-PREFIX-R1" }
+        }
+        val suggestion = vm.refundReview.value.suggestions.first { it.refund.nativeId == "DEMO-PREFIX-R1" }
+        assertEquals("UNKNOWN", suggestion.refund.direction)
+        // 点击该建议卡片的确认按钮，避免用手工构造的数据库关系绕过真实UI流程。
+        val tag = "refund-confirm:${suggestion.payment.eventId}/${suggestion.refund.eventId}"
+        compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag(tag))
+        compose.onNodeWithTag(tag).performClick()
+        compose.onNodeWithText("确认退款抵扣").performClick()
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasText("退款匹配")).fetchSemanticsNodes()
+            !vm.refundReview.value.loading && vm.refundReview.value.busyKey == null &&
+                vm.transactions.value.events.any { it.nativeId == "DEMO-PREFIX-P1" && it.netExpenseDecimal == "0.00" }
+        }
+        val originalRefund = vm.transactions.value.events.single { it.nativeId == "DEMO-PREFIX-R1" }
+        assertEquals("UNKNOWN", originalRefund.direction)
+        assertEquals("NEEDS_REVIEW", originalRefund.quality)
+        assertEquals(suggestion.payment.eventId, originalRefund.refundParentEventId)
+        assertEquals(0, runBlocking { FinanceDatabase.get(compose.activity.applicationContext).dao().eventCount() })
+        compose.onNodeWithText("账单").performClick()
+        exitDemo(vm)
+    }
+
+    @Test
+    fun summaryModeSeparatesCapitalFromPersonalIncomeAndPersistsSeparatelyFromDemo() {
+        val vm = enterDemo()
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
+            !vm.summary.value.loading && vm.summary.value.mode == SummaryMode.PERSONAL
+        }
+        val personal = checkNotNull(vm.summary.value.value).currencies.first { it.currency == "CNY" }
+        compose.onNodeWithText("消费收支 ⌄").performClick()
+        compose.onNodeWithText("资金流水：查看原始进出").performClick()
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
+            !vm.summary.value.loading && vm.summary.value.mode == SummaryMode.CASH_FLOW
+        }
+        val cash = checkNotNull(vm.summary.value.value).currencies.first { it.currency == "CNY" }
+        assertTrue(BigDecimal(cash.incomeDecimal).subtract(BigDecimal(personal.incomeDecimal)) >= BigDecimal("10000.00"))
+        assertTrue(BigDecimal(cash.expenseDecimal).subtract(BigDecimal(personal.expenseDecimal)) >= BigDecimal("10000.00"))
+        exitDemo(vm)
+        assertEquals(SummaryMode.PERSONAL, vm.summaryMode.value)
+    }
+
+    @Test
+    fun historicalCurrencyButtonConvertsCurrentScopeAndFilterChangesClearItsResult() {
+        val vm = enterDemo()
+        compose.runOnIdle { vm.changeFilters(TransactionFilters(search = "演示商户F")) }
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
+            !vm.transactions.value.loading && vm.transactions.value.events.size == 1 && !vm.summary.value.loading
+        }
+        compose.onNodeWithText("统一币种（历史汇率）").performClick()
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasText("按交易日统一折算")).fetchSemanticsNodes()
+            vm.fxPanel.value?.error?.let { throw AssertionError(it) }
+            vm.fxPanel.value?.loading == false && vm.fxPanel.value?.result != null
+        }
+        val result = checkNotNull(vm.fxPanel.value?.result)
+        assertEquals("CNY", result.targetCurrency)
+        assertEquals(1, result.convertedCount)
+        assertEquals(0, result.missingCount)
+        assertEquals("88.80", result.expenseDecimal)
+        assertTrue(result.rates.isEmpty()) // 本币1:1，不发汇率请求。
+        compose.onNodeWithText("完成，查看统一收支").performScrollTo().performClick()
+        compose.onNodeWithText("已折算为人民币 CNY · 按交易日参考价").assertExists()
+        compose.runOnIdle { vm.changeFilters(TransactionFilters()) }
+        assertEquals(null, vm.fxPanel.value)
         exitDemo(vm)
     }
 }

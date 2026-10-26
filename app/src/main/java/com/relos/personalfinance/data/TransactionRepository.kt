@@ -136,6 +136,9 @@ class TransactionRepository(
      * - 紧凑投影行在 Room 查询线程读取，聚合在 [Dispatchers.Default] 上执行，并每
      *   [TransactionSummaryCalculator.CANCELLATION_CHECK_INTERVAL] 行检查一次协程取消；
      * - 手动标记变化会通过 Room 的失效通知让本 Flow 与列表 Flow 一起重算。
+     *
+     * @param mode v0.6 统计口径（默认 [SummaryMode.PERSONAL] 个人收支；
+     *   [SummaryMode.CASH_FLOW] 为去重后的资金流水）。
      */
     fun observeSummary(
         providerId: String?,
@@ -143,6 +146,7 @@ class TransactionRepository(
         month: String?,
         search: String,
         excludeSelfTransfers: Boolean,
+        mode: SummaryMode = SummaryMode.PERSONAL,
     ): Flow<TransactionSummary> {
         val dao = database.dao()
         val trimmed = search.trim()
@@ -160,6 +164,7 @@ class TransactionRepository(
                     excludeSelfTransfers = excludeSelfTransfers,
                     refunds = input.refunds,
                     deduplicatedSourceCount = input.deduplicatedSources,
+                    mode = mode,
                     checkCancellation = { callerContext.ensureActive() },
                 )
             }
@@ -202,6 +207,15 @@ class TransactionRepository(
         database.dao()
             .reconciledMatchingCountFlow(providerId, categoryId, month, search.trim())
             .flowOn(Dispatchers.IO)
+
+    /**
+     * v0.6：解释一条记录为什么需要核对 / 为什么不计入日常收支（**只读**）。
+     *
+     * 只读诊断，不写任何表，不清除 `NEEDS_REVIEW`，不改方向/金额/状态/指纹；
+     * 原因全部来自本机数据库字段（见 [ReviewExplainer]）。找不到记录时返回说明而不是抛错。
+     */
+    suspend fun explainReview(eventId: String): ReviewExplanation =
+        ReviewExplainer.explain(database, eventId)
 
     /**
      * 用 [java.math.BigDecimal] 给展示行补算退款投影（SQL 里绝不做 REAL 求和）。

@@ -222,7 +222,10 @@ interface FinanceDao {
                e.amountDecimal AS amountDecimal, e.currency AS currency,
                e.direction AS direction, e.status AS status, e.eventType AS eventType,
                e.quality AS quality, e.occurredAtText AS occurredAtText,
-               t.decision AS selfTransferDecision
+               t.decision AS selfTransferDecision,
+               e.merchant AS merchant, e.product AS product, e.note AS note,
+               e.transactionType AS transactionType, e.sourceCategory AS sourceCategory,
+               e.paymentMethod AS paymentMethod
         FROM normalized_events e
         LEFT JOIN raw_records r ON r.rawId = e.rawId
         LEFT JOIN source_documents d ON d.documentId = COALESCE(e.documentId, r.documentId)
@@ -420,7 +423,10 @@ interface FinanceDao {
                e.amountDecimal AS amountDecimal, e.currency AS currency,
                e.direction AS direction, e.status AS status, e.eventType AS eventType,
                e.quality AS quality, e.occurredAtText AS occurredAtText,
-               t.decision AS selfTransferDecision
+               t.decision AS selfTransferDecision,
+               e.merchant AS merchant, e.product AS product, e.note AS note,
+               e.transactionType AS transactionType, e.sourceCategory AS sourceCategory,
+               e.paymentMethod AS paymentMethod
         FROM normalized_events e
         LEFT JOIN raw_records r ON r.rawId = e.rawId
         LEFT JOIN source_documents d ON d.documentId = COALESCE(e.documentId, r.documentId)
@@ -851,6 +857,10 @@ interface FinanceDao {
     /**
      * 候选扫描：只按币种/方向/平台/搜索做粗过滤，金额与时间在仓库里用 BigDecimal +
      * 保守日期解析判定（避免 SQL 把 TEXT 金额转成 REAL）。[scanLimit] 只是内存保护上限。
+     *
+     * v0.6：方向改为**列表**，这样寻找退款时可以把方向 UNKNOWN（支付宝把退款记为
+     * 「不计收支」）一并扫出来，再由 [com.relos.personalfinance.data.RefundRecognition]
+     * 严格过滤；其他 UNKNOWN 记录不会因此放行。
      */
     @Query(
         """
@@ -858,11 +868,12 @@ interface FinanceDao {
                e.amountDecimal AS amountDecimal, e.currency AS currency, e.status AS status,
                e.eventType AS eventType, e.quality AS quality, e.occurredAtText AS occurredAtText,
                e.nativeId AS nativeId, e.merchant AS merchant, e.product AS product, e.note AS note,
-               e.paymentMethod AS paymentMethod, t.decision AS selfTransferDecision
+               e.paymentMethod AS paymentMethod, t.decision AS selfTransferDecision,
+               e.transactionType AS transactionType, e.sourceCategory AS sourceCategory
         FROM normalized_events e
         LEFT JOIN event_transfers t ON t.eventId = e.eventId
         WHERE (:currency = '' OR e.currency = :currency)
-          AND (:direction = '' OR e.direction = :direction)
+          AND (:directionsEmpty = 1 OR e.direction IN (:directions))
           AND (:providerId = '' OR e.providerId = :providerId)
           AND (:excludeProviderId = '' OR e.providerId <> :excludeProviderId)
           AND (:search = '' OR instr(
@@ -874,12 +885,35 @@ interface FinanceDao {
     )
     suspend fun candidateRows(
         currency: String,
-        direction: String,
+        directions: List<String>,
+        directionsEmpty: Int,
         providerId: String,
         excludeProviderId: String,
         search: String,
         scanLimit: Int,
     ): List<LinkCandidateRow>
+
+    /**
+     * v0.6 全局退款建议用的**一次**紧凑扫描（不带平台/方向过滤，最多 [scanLimit] 行）。
+     *
+     * 只读判定需要的列（含展示元数据），富投影只为最终返回的建议读取，
+     * 避免「每个退款锚点 × 5000 行富投影」的放大。
+     */
+    @Query(
+        """
+        SELECT e.eventId AS eventId, e.providerId AS providerId, e.direction AS direction,
+               e.amountDecimal AS amountDecimal, e.currency AS currency, e.status AS status,
+               e.eventType AS eventType, e.quality AS quality, e.occurredAtText AS occurredAtText,
+               e.nativeId AS nativeId, e.merchant AS merchant, e.product AS product, e.note AS note,
+               e.paymentMethod AS paymentMethod, t.decision AS selfTransferDecision,
+               e.transactionType AS transactionType, e.sourceCategory AS sourceCategory
+        FROM normalized_events e
+        LEFT JOIN event_transfers t ON t.eventId = e.eventId
+        ORDER BY e.occurredAtText DESC, e.eventId ASC
+        LIMIT :scanLimit
+        """,
+    )
+    suspend fun compactRows(scanLimit: Int): List<LinkCandidateRow>
 }
 
 @Database(

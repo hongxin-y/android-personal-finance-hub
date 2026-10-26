@@ -1,6 +1,8 @@
 package com.relos.personalfinance
 
 import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.RefundRecognition
+import com.relos.personalfinance.data.SummaryMode
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -11,6 +13,10 @@ internal object TransactionPresentation {
     fun title(event: EventWithProvenance): String {
         val merchant = meaningful(event.merchant)
         val type = meaningful(event.transactionType)
+        if (RefundRecognition.isRefund(event) && event.direction != "OUT") {
+            val shop = refundMerchant(event)
+            if (shop.isNotBlank()) return "退款 · $shop"
+        }
         if (type.contains("转账") && merchant.isNotEmpty()) {
             return when (event.direction) {
                 "OUT" -> "转账给 $merchant"
@@ -21,6 +27,9 @@ internal object TransactionPresentation {
         return merchant.ifBlank { meaningful(event.product) }
             .ifBlank { type }.ifBlank { "未提供交易说明" }
     }
+
+    fun refundMerchant(event: EventWithProvenance): String = listOf(event.merchant, event.product, event.note)
+        .map { RefundRecognition.stripRefundLabel(meaningful(it)) }.firstOrNull { it.isNotBlank() }.orEmpty()
 
     fun subtitle(event: EventWithProvenance): String {
         val title = title(event)
@@ -44,11 +53,14 @@ internal object TransactionPresentation {
         providerText(event.providerId), event.fundingProviderId?.let(::providerText),
     ).distinct().joinToString(" · ")
 
-    fun refundLabel(event: EventWithProvenance): String? = when {
+    fun refundLabel(event: EventWithProvenance, mode: SummaryMode = SummaryMode.PERSONAL): String? = when {
+        mode == SummaryMode.CASH_FLOW && (event.refundParentEventId != null || event.netExpenseDecimal != null) -> "退款已关联 · 按原额显示"
         event.refundParentEventId != null -> "已抵扣原消费 · 不计收入"
         event.netExpenseDecimal != null && runCatching { BigDecimal(event.netExpenseDecimal).signum() == 0 }.getOrDefault(false) -> "全额退款"
         event.netExpenseDecimal != null -> "已退 ${currencyAmount(event.refundTotalDecimal, event.currency)} · 显示净支出"
-        event.direction == "IN" && (event.eventType == "REFUND" || event.transactionType.contains("退款") || event.status.contains("退款")) -> "退款待匹配"
+        event.direction != "OUT" && RefundRecognition.isRefund(event) && listOf("失败", "关闭", "取消", "处理中").any { event.status.contains(it) } -> "退款未完成或失败"
+        event.direction != "OUT" && RefundRecognition.isRefund(event) -> "退款待匹配"
+        event.direction == "OUT" && event.status.contains("退款") -> "原单有退款状态 · 待核对"
         else -> null
     }
 

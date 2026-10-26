@@ -6,6 +6,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -130,7 +131,25 @@ data class LinkCandidateRow(
     val note: String,
     val paymentMethod: String,
     val selfTransferDecision: String?,
+    /** v0.6：退款识别与店名归一化需要的展示元数据（默认空串，旧调用方无需改动）。 */
+    val transactionType: String = "",
+    val sourceCategory: String = "",
 )
+
+/**
+ * v0.6 全局退款建议：一笔**明确退款线索**的入账（或方向未知的待确认退款）与它之前的付款。
+ *
+ * - [payment] = 原消费（OUT），[refund] = 退款入账（IN 或方向 UNKNOWN 的待确认退款）；
+ * - [reasons] 只复述真实存在的线索（标准店名、金额、日期、状态原文、复核提示），
+ *   不给概率、不说「很可能」；
+ * - 同店同额可能有多笔：这里只**展示候选**，绝不自动确认或自动抵扣。
+ */
+data class RefundSuggestion(
+    val payment: EventWithProvenance,
+    val refund: EventWithProvenance,
+    val reasons: List<String>,
+)
+
 
 /**
  * 账单时间的**保守**解析：能确认才返回，不能确认一律 null（不猜日期）。
@@ -243,9 +262,16 @@ object ReconciliationRules {
             quality = event.quality,
             occurredAtText = event.occurredAtText,
             selfTransferDecision = selfTransferDecision,
+            merchant = event.merchant,
+            product = event.product,
+            note = event.note,
+            transactionType = event.transactionType,
+            sourceCategory = event.sourceCategory,
+            paymentMethod = event.paymentMethod,
         )
 
-    fun rowOf(row: LinkCandidateRow): TransactionSummaryRow = TransactionSummaryRow(        eventId = row.eventId,
+    fun rowOf(row: LinkCandidateRow): TransactionSummaryRow = TransactionSummaryRow(
+        eventId = row.eventId,
         providerId = row.providerId,
         amountDecimal = row.amountDecimal,
         currency = row.currency,
@@ -255,6 +281,12 @@ object ReconciliationRules {
         quality = row.quality,
         occurredAtText = row.occurredAtText,
         selfTransferDecision = row.selfTransferDecision,
+        merchant = row.merchant,
+        product = row.product,
+        note = row.note,
+        transactionType = row.transactionType,
+        sourceCategory = row.sourceCategory,
+        paymentMethod = row.paymentMethod,
     )
 
     /** 事件实体 -> 候选紧凑行（候选比较用，不读原始证据富字段）。 */
@@ -277,18 +309,25 @@ object ReconciliationRules {
         note = event.note,
         paymentMethod = event.paymentMethod,
         selfTransferDecision = selfTransferDecision,
+        transactionType = event.transactionType,
+        sourceCategory = event.sourceCategory,
     )
+
 
     /**
      * 退款关联的**原消费**是否有效：返回可抵扣的原消费金额，null = 不可信（拒绝关联）。
      *
      * 与 [StatementFlowEligibility.evaluate] 的区别只有一处：方向 OUT 但状态写着退款
-     * （`已退款` / `退款成功`）或 `eventType = REFUND` 的记录，在**用户手动确认**后
-     * 被视为有效原消费（净支出 = 原支出 − 退款）。矛盾词（失败/取消/关闭/待/处理中/
-     * 未成功/部分…）与 `NEEDS_REVIEW` 仍然一律拒绝。
+     * （`已退款` / `退款成功` / `已全额退款` / `已部分退款`）或 `eventType = REFUND` 的记录，
+     * 在**用户手动确认**后被视为有效原消费（净支出 = 原支出 − 退款）。矛盾词（失败/取消/
+     * 关闭/待/处理中/未成功…）与未获授权的 `NEEDS_REVIEW` 仍然一律拒绝。
+     *
+     * @param allowNeedsReview v0.6：仅在**明确退款线索**匹配（退款前缀 + 标准店名相同 +
+     *   同平台 + 已完成退款措辞）时才允许 `NEEDS_REVIEW` 的原单参与净额/关联；
+     *   失败/处理中/关闭等状态依旧拒绝，且**不抹去**原记录的 `NEEDS_REVIEW`。
      */
-    fun refundParentAmount(row: TransactionSummaryRow): BigDecimal? {
-        if (row.quality == DataQuality.NEEDS_REVIEW.name) return null
+    fun refundParentAmount(row: TransactionSummaryRow, allowNeedsReview: Boolean = false): BigDecimal? {
+        if (row.quality == DataQuality.NEEDS_REVIEW.name && !allowNeedsReview) return null
         if (row.direction != "OUT") return null
         val amount = amount(row.amountDecimal) ?: return null
         if (amount.signum() <= 0) return null
@@ -297,18 +336,44 @@ object ReconciliationRules {
         val completed = StatementFlowEligibility.isExplicitlyCompleted(status)
         val bankAbsentStatus = status == StatementFlowEligibility.CMB_ABSENT_STATUS &&
             row.providerId == ProviderKey.CMB.name
-        val refundWording = status.contains("退款") || row.eventType == "REFUND"
+        val refundWording = status.contains("退款") || row.eventType == RefundRecognition.REFUND_TYPE
+        // 「已部分退款」含通用矛盾词「部分」，因此先按整词的已完成退款措辞放行，
+        // 其余仍走「有退款字样 + 无矛盾词」的保守判断。
         val allowedByRefundWording = refundWording && status.isNotEmpty() &&
-            !StatementFlowEligibility.containsContradictoryWording(status)
+            (RefundRecognition.isCompletedRefundStatus(status) ||
+                !StatementFlowEligibility.containsContradictoryWording(status))
         if (!completed && !bankAbsentStatus && !allowedByRefundWording) return null
         return amount
     }
 
-    /** 退款入账是否有效：必须成功入账、金额 > 0、方向 IN、币种非空。 */
-    fun refundSecondaryAmount(row: TransactionSummaryRow): BigDecimal? {
-        val eligible = StatementFlowEligibility.evaluate(row) ?: return null
-        return if (eligible.direction == FlowDirection.IN) eligible.amount else null
+    /**
+     * v0.6 退款入账（含待确认的「不计收支」退款）金额。
+     *
+     * 严格口径：方向 IN + [StatementFlowEligibility] 可信（含质量/金额/币种/状态白名单）。
+     *
+     * @param allowReviewException 允许支付宝「不计收支」留下的 方向 UNKNOWN + 待复核 记录
+     *   作为**待确认退款**候选：必须同时满足「明确退款线索（[RefundRecognition]）+
+     *   已完成退款状态 + 金额 > 0 + 币种非空」。这里**只解释角色**为退款入账，
+     *   绝不修改原始方向/质量；用户确认关联后才会真正参与统计。
+     */
+    fun refundSecondaryAmount(
+        row: TransactionSummaryRow,
+        allowReviewException: Boolean = false,
+    ): BigDecimal? {
+        val eligible = StatementFlowEligibility.evaluate(row)
+        if (eligible != null) {
+            return if (eligible.direction == FlowDirection.IN) eligible.amount else null
+        }
+        if (!allowReviewException) return null
+        if (!RefundRecognition.isRefund(row)) return null
+        if (row.direction != "UNKNOWN" && row.direction != "IN") return null
+        if (!RefundRecognition.isCompletedRefundStatus(row.status)) return null
+        val amount = amount(row.amountDecimal) ?: return null
+        if (amount.signum() <= 0) return null
+        if (row.currency.isBlank()) return null
+        return amount
     }
+
 
     /** 同一笔交易（钱包 ↔ 银行）两侧都要求：方向明确、金额 > 0、状态有效、质量可信。 */
     fun sameTransactionAmount(row: TransactionSummaryRow): BigDecimal? =
@@ -316,12 +381,16 @@ object ReconciliationRules {
 
     /** 状态文本里是否出现退款字样（用于候选理由，不做任何推断）。 */
     fun mentionsRefund(row: TransactionSummaryRow): Boolean =
-        row.status.contains("退款") || row.eventType == "REFUND" || row.direction == "IN" &&
-            row.status.contains("退")
+        row.status.contains("退款") || row.eventType == RefundRecognition.REFUND_TYPE ||
+            row.direction == "IN" && row.status.contains("退")
 }
 
 /**
  * v0.5 关联仓库：候选建议、手动确认、取消关联、详情读取。
+ *
+ * v0.6 追加：`refundSuggestions()` 全局退款候选（店名 + 金额 + 同平台），以及
+ * 「明确退款线索」下的待复核例外（见 [ReconciliationRules.refundParentAmount] /
+ * [ReconciliationRules.refundSecondaryAmount] 的 `allow*` 参数）。
  *
  * 硬约束：
  * - **绝不自动确认**：金额/时间相近只产生候选，用户不确认就完全不改变列表与统计；
@@ -383,7 +452,7 @@ class ReconciliationRepository(
         // 银行影子不能参与任何关联：既不能当退款的原消费/退款，也不能再配一次。
         if (anchorEventId in shadowIds) return@withContext emptyList()
 
-        val targetDirection: String
+        val targetDirections: List<String>
         val targetProviderId: String
         val excludedProviderId: String
         var refundRemaining: BigDecimal? = null
@@ -391,8 +460,8 @@ class ReconciliationRepository(
         when (kind) {
             LinkKind.REFUND -> {
                 if (anchorRow.direction == "OUT") {
-                    // anchor 是原消费，找退款入账。
-                    val parent = ReconciliationRules.refundParentAmount(anchorRow)
+                    // anchor 是原消费（含待复核原单，见 refundParentAmount 的授权例外），找退款入账。
+                    val parent = ReconciliationRules.refundParentAmount(anchorRow, allowNeedsReview = true)
                         ?: return@withContext emptyList()
                     val used = refundedAmount(
                         refundRows.filter { it.primaryEventId == anchorEventId },
@@ -401,15 +470,19 @@ class ReconciliationRepository(
                     val remaining = parent.subtract(used)
                     if (remaining.signum() <= 0) return@withContext emptyList()
                     refundRemaining = remaining
-                    targetDirection = "IN"
-                } else if (anchorRow.direction == "IN") {
-                    // anchor 是退款入账，找原消费。
-                    anchorRefundAmount = ReconciliationRules.refundSecondaryAmount(anchorRow)
-                        ?: return@withContext emptyList()
+                    // 支付宝把退款记为「不计收支」时会留下方向 UNKNOWN 的记录：
+                    // 作为**待确认退款候选**一并列出，后续严格按 RefundRecognition 过滤。
+                    targetDirections = listOf("IN", "UNKNOWN")
+                } else if (anchorRow.direction == "IN" || anchorRow.direction == "UNKNOWN") {
+                    // anchor 是退款入账（或待确认的退款线索），找原消费。
+                    anchorRefundAmount =
+                        ReconciliationRules.refundSecondaryAmount(anchorRow, allowReviewException = true)
+                            ?: return@withContext emptyList()
                     if (anchorEventId in refundSecondaryIds) return@withContext emptyList()
-                    targetDirection = "OUT"
+                    targetDirections = listOf("OUT")
                 } else {
                     return@withContext emptyList()
+
                 }
                 targetProviderId = ""
                 excludedProviderId = ""
@@ -424,13 +497,13 @@ class ReconciliationRepository(
                     ReconciliationRules.isBankProvider(anchor.providerId) -> {
                         // 银行流水不能同时参与退款关联。
                         if (anchorEventId in refundParticipants) return@withContext emptyList()
-                        targetDirection = anchorRow.direction
+                        targetDirections = listOf(anchorRow.direction)
                         targetProviderId = ""
                         excludedProviderId = ProviderKey.CMB.name
                     }
 
                     ReconciliationRules.isWalletProvider(anchor.providerId) -> {
-                        targetDirection = anchorRow.direction
+                        targetDirections = listOf(anchorRow.direction)
                         targetProviderId = ProviderKey.CMB.name
                         excludedProviderId = ""
                     }
@@ -442,13 +515,15 @@ class ReconciliationRepository(
 
         val rows = dao.candidateRows(
             currency = anchorRow.currency.trim(),
-            direction = targetDirection,
+            directions = targetDirections,
+            directionsEmpty = if (targetDirections.isEmpty()) 1 else 0,
             providerId = targetProviderId,
             excludeProviderId = excludedProviderId,
             search = search.trim(),
             scanLimit = CANDIDATE_SCAN_LIMIT,
         )
 
+        val anchorStore = RefundRecognition.normalizedMerchant(anchorCandidateRow)
         val scored = ArrayList<ScoredCandidate>()
         for (row in rows) {
             if (row.eventId == anchorEventId) continue
@@ -462,13 +537,24 @@ class ReconciliationRepository(
             when (kind) {
                 LinkKind.REFUND -> {
                     if (anchorRow.direction == "OUT") {
-                        if (ReconciliationRules.refundSecondaryAmount(candidateRow) == null) continue
+                        val refundAmount =
+                            ReconciliationRules.refundSecondaryAmount(candidateRow, allowReviewException = true)
+                                ?: continue
                         if (row.eventId in refundSecondaryIds) continue
                         if (!candidateInstant.notEarlierThan(anchorInstant)) continue
                         if (!candidateInstant.withinDays(anchorInstant, ReconciliationRules.REFUND_WINDOW_DAYS)) continue
-                        if (amount > refundRemaining!!) continue
+                        if (refundAmount > refundRemaining!!) continue
+                        if (candidateRow.direction == "UNKNOWN") {
+                            // 方向未知的退款线索只有在店名与平台都一致时才可能被确认，
+                            // 因此候选里也只列这种可确认的组合（其余不放行）。
+                            val candidateStore = RefundRecognition.normalizedMerchant(candidateRow)
+                            if (candidateStore.isEmpty() || candidateStore != anchorStore) continue
+                            if (candidateRow.providerId != anchorRow.providerId) continue
+                        }
                     } else {
-                        if (ReconciliationRules.refundParentAmount(candidateRow) == null) continue
+                        if (ReconciliationRules.refundParentAmount(candidateRow, allowNeedsReview = true) == null) {
+                            continue
+                        }
                         if (!anchorInstant.notEarlierThan(candidateInstant)) continue
                         if (!anchorInstant.withinDays(candidateInstant, ReconciliationRules.REFUND_WINDOW_DAYS)) continue
                         val used = refundedAmount(
@@ -510,6 +596,175 @@ class ReconciliationRepository(
             }
         }
     }
+
+    /**
+     * v0.6 **全局退款候选**：给「明确退款线索的入账」找它之前的付款，供「退款匹配」入口展示。
+     *
+     * 语义与 [candidates] 一致（只读、不自动确认、不改统计），区别是**不需要先选锚点**：
+     * 1. 在紧凑投影里找出退款锚点（方向 IN/UNKNOWN + 明确退款线索 + 已完成退款状态 +
+     *    金额/币种/日期有效，且未被占用、不是本人互转、不是银行影子）；
+     * 2. 只在**同平台、同币种、标准店名相同**的付款里找：金额完全一致优先，
+     *    原消费金额更大时作为**部分退款**候选并说明；付款必须不晚于退款、
+     *    在 [ReconciliationRules.REFUND_WINDOW_DAYS] 天内，且剩余可抵扣额度足够；
+     * 3. 普通工资/收入等没有退款线索的入账**永远不会**成为锚点，因此不会被建议成退款；
+     * 4. 同店同额可能有多笔：全部作为可选候选展示，绝不自动确认。
+     *
+     * 性能：只读一次紧凑投影（上限 [COMPACT_SCAN_LIMIT] 行）和一次关联表，
+     * 富投影只给最终返回的建议（≤ [limit] × 2 条）读取；运行在 IO 上，保留取消。
+     *
+     * @param limit 返回的建议上限（默认 30），按证据强度 + 时间接近排序。
+     */
+    suspend fun refundSuggestions(limit: Int = 30): List<RefundSuggestion> = withContext(Dispatchers.IO) {
+        if (limit <= 0) return@withContext emptyList()
+        ensureActive()
+        val dao = database.dao()
+        val links = dao.allEventLinks()
+        val sameLinks = links.filter { it.kind == LinkKind.SAME_TRANSACTION.name }
+        val refundLinks = links.filter { it.kind == LinkKind.REFUND.name }
+        val shadowIds = sameLinks.map { it.secondaryEventId }.toSet()
+        val refundSecondaryIds = refundLinks.map { it.secondaryEventId }.toSet()
+        val refundRows = dao.refundLinkRows()
+        val refundedByParent = refundRows.groupBy { it.primaryEventId }
+
+        val compact = dao.compactRows(COMPACT_SCAN_LIMIT)
+        ensureActive()
+
+        // 退款锚点：明确退款线索 + 有效金额/币种/日期 + 未占用。
+        val anchors = compact
+            .asSequence()
+            .filter { it.direction == "IN" || it.direction == "UNKNOWN" }
+            .filter { it.eventId !in shadowIds && it.eventId !in refundSecondaryIds }
+            .filter { SelfTransferDecision.fromIdOrNull(it.selfTransferDecision) != SelfTransferDecision.SELF }
+            .filter { RefundRecognition.isRefund(it) }
+            .filter { ReconciliationRules.refundSecondaryAmount(ReconciliationRules.rowOf(it), allowReviewException = true) != null }
+            .filter { ReconciliationRules.instant(it.occurredAtText) != null }
+            .sortedByDescending { it.occurredAtText }
+            .take(MAX_REFUND_ANCHORS)
+            .toList()
+
+        if (anchors.isEmpty()) return@withContext emptyList()
+
+        // 付款候选：方向 OUT、状态可信（含待复核原单的授权例外），同平台同币种同标准店名。
+        val payments = compact
+            .asSequence()
+            .filter { it.direction == "OUT" }
+            .filter { it.eventId !in shadowIds }
+            .filter { SelfTransferDecision.fromIdOrNull(it.selfTransferDecision) != SelfTransferDecision.SELF }
+            .filter {
+                ReconciliationRules.refundParentAmount(ReconciliationRules.rowOf(it), allowNeedsReview = true) != null
+            }
+            .mapNotNull { row ->
+                val store = RefundRecognition.normalizedMerchant(row)
+                if (store.isEmpty()) null else PaymentKey(row.providerId, row.currency.trim().uppercase(), store) to row
+            }
+            .groupBy({ it.first }, { it.second })
+
+        val scored = ArrayList<ScoredSuggestion>()
+        for (anchor in anchors) {
+            ensureActive()
+            val anchorRow = ReconciliationRules.rowOf(anchor)
+            val anchorAmount = ReconciliationRules.refundSecondaryAmount(anchorRow, allowReviewException = true)
+                ?: continue
+            val anchorInstant = ReconciliationRules.instant(anchor.occurredAtText) ?: continue
+            val anchorStore = RefundRecognition.normalizedMerchant(anchor)
+            if (anchorStore.isEmpty()) continue
+            val key = PaymentKey(anchor.providerId, anchor.currency.trim().uppercase(), anchorStore)
+            val candidates = payments[key] ?: continue
+            val perAnchor = ArrayList<ScoredSuggestion>()
+            for (payment in candidates) {
+                if (payment.eventId == anchor.eventId) continue
+                val paymentAmount = ReconciliationRules.refundParentAmount(
+                    ReconciliationRules.rowOf(payment),
+                    allowNeedsReview = true,
+                ) ?: continue
+                val paymentInstant = ReconciliationRules.instant(payment.occurredAtText) ?: continue
+                if (!anchorInstant.notEarlierThan(paymentInstant)) continue
+                if (!anchorInstant.withinDays(paymentInstant, ReconciliationRules.REFUND_WINDOW_DAYS)) continue
+                val used = refundedAmount(refundedByParent[payment.eventId].orEmpty(), payment.currency)
+                val remaining = paymentAmount.subtract(used)
+                if (remaining.signum() <= 0) continue
+                if (anchorAmount > remaining) continue
+                val reasons = suggestionReasons(payment, anchor, paymentAmount, remaining, anchorAmount)
+                var score = 0
+                if (anchorAmount.compareTo(paymentAmount) == 0) score += 100
+                if (anchorInstant.date == paymentInstant.date) score += 20
+                if (RefundRecognition.isRefund(anchor)) score += 5
+                perAnchor += ScoredSuggestion(payment, anchor, reasons, score, anchorInstant, paymentInstant)
+            }
+            scored += perAnchor
+                .sortedWith(
+                    compareByDescending<ScoredSuggestion> { it.score }
+                        .thenBy { abs(it.anchorInstant.epochMillis - it.paymentInstant.epochMillis) }
+                        .thenBy { it.payment.occurredAtText },
+                )
+                .take(SUGGESTIONS_PER_ANCHOR)
+        }
+
+        val chosen = scored
+            .sortedWith(
+                compareByDescending<ScoredSuggestion> { it.score }
+                    .thenByDescending { it.anchor.occurredAtText }
+                    .thenBy { it.payment.eventId },
+            )
+            .take(limit)
+        if (chosen.isEmpty()) return@withContext emptyList()
+
+        val ids = (chosen.map { it.payment.eventId } + chosen.map { it.anchor.eventId }).distinct()
+        val projections = ArrayList<EventWithProvenance>()
+        for (batch in ids.chunked(REFUND_LOOKUP_BATCH)) {
+            projections += dao.eventsWithProvenanceByIds(batch)
+        }
+        val byId = projections.associateBy { it.eventId }
+        chosen.mapNotNull { suggestion ->
+            val payment = byId[suggestion.payment.eventId] ?: return@mapNotNull null
+            val refund = byId[suggestion.anchor.eventId] ?: return@mapNotNull null
+            RefundSuggestion(payment, refund, suggestion.reasons)
+        }
+    }
+
+    /** 全局建议的理由：只复述真实存在的线索（标准店名/金额/日期/状态/复核提示）。 */
+    private fun suggestionReasons(
+        payment: LinkCandidateRow,
+        refund: LinkCandidateRow,
+        paymentAmount: BigDecimal,
+        remaining: BigDecimal,
+        refundAmount: BigDecimal,
+    ): List<String> {
+        val reasons = ArrayList<String>()
+        val store = RefundRecognition.stripRefundLabel(payment.merchant.ifBlank { payment.product })
+        if (store.isNotBlank()) reasons += "标准店名相同：$store"
+        reasons += "币种相同：${payment.currency.trim().uppercase()}"
+        if (refundAmount.compareTo(paymentAmount) == 0) {
+            reasons += "退款金额与原消费相同：${ReconciliationRules.formatAmount(refundAmount)} ${payment.currency.trim()}"
+        } else {
+            reasons += "部分退款：退款 ${ReconciliationRules.formatAmount(refundAmount)}，" +
+                "原消费 ${ReconciliationRules.formatAmount(paymentAmount)} ${payment.currency.trim()}"
+        }
+        if (remaining.compareTo(paymentAmount) != 0) {
+            reasons += "原消费已抵扣 ${ReconciliationRules.formatAmount(paymentAmount.subtract(remaining))}，" +
+                "剩余 ${ReconciliationRules.formatAmount(remaining)}"
+        }
+        reasons += "日期：退款 ${refund.occurredAtText}，原消费 ${payment.occurredAtText}"
+        if (refund.direction == "UNKNOWN") {
+            reasons += "账单把退款记为不计收支（方向未知），确认后仅按退款入账解释，原始方向/质量不变"
+        }
+        if (payment.quality == DataQuality.NEEDS_REVIEW.name || refund.quality == DataQuality.NEEDS_REVIEW.name) {
+            reasons += "其中一笔记录待复核，本次确认只确认退款关系"
+        }
+        reasons += "原消费状态原文：${payment.status.ifBlank { "空" }}；退款状态原文：${refund.status.ifBlank { "空" }}"
+        return reasons
+    }
+
+    private data class PaymentKey(val providerId: String, val currency: String, val store: String)
+
+    private class ScoredSuggestion(
+        val payment: LinkCandidateRow,
+        val anchor: LinkCandidateRow,
+        val reasons: List<String>,
+        val score: Int,
+        val anchorInstant: EventInstant,
+        val paymentInstant: EventInstant,
+    )
 
     /**
      * 手动确认一条关联，返回 `linkId`。
@@ -603,7 +858,7 @@ class ReconciliationRepository(
                 "退款关联的原消费必须是支出记录，当前方向是${directionLabel(primary.direction)}",
             )
         }
-        if (secondary.direction != "IN") {
+        if (secondary.direction != "IN" && secondary.direction != "UNKNOWN") {
             throw ReconciliationException(
                 "退款关联的另一侧必须是入账记录，当前方向是${directionLabel(secondary.direction)}",
             )
@@ -616,15 +871,51 @@ class ReconciliationRepository(
                     "不做汇率换算，不能关联",
             )
         }
-        val parentAmount = ReconciliationRules.refundParentAmount(primary)
-            ?: throw ReconciliationException(
-                "原消费的状态「${primary.status.ifBlank { "空" }}」不可信" +
-                    "（失败/取消/关闭/待处理/待复核等），不能作为退款关联的原消费",
+        // v0.6：待复核原单 / 方向未知的退款只有在「明确退款线索 + 标准店名相同 + 同平台」
+        // 时才允许例外；失败/处理中/关闭等状态依然拒绝，且不改动原方向与质量。
+        val refundClue = RefundRecognition.isRefund(secondary)
+        val primaryStore = RefundRecognition.normalizedMerchant(primary)
+        val secondaryStore = RefundRecognition.normalizedMerchant(secondary)
+        val sameStore = primaryStore.isNotEmpty() && primaryStore == secondaryStore
+        val sameProvider = primary.providerId == secondary.providerId
+        val reviewException = refundClue && sameStore && sameProvider
+
+        val parentAmount = ReconciliationRules.refundParentAmount(
+            primary,
+            allowNeedsReview = reviewException,
+        ) ?: throw ReconciliationException(
+            "原消费的状态「${primary.status.ifBlank { "空" }}」不可信" +
+                "（失败/取消/关闭/待处理/待复核等），不能作为退款关联的原消费",
+        )
+        val refundAmount = ReconciliationRules.refundSecondaryAmount(
+            secondary,
+            allowReviewException = reviewException,
+        ) ?: throw ReconciliationException(
+            "退款记录必须成功入账且金额大于 0（当前状态「${secondary.status.ifBlank { "空" }}」），不能关联",
+        )
+        if (secondary.direction == "UNKNOWN" || secondary.quality == DataQuality.NEEDS_REVIEW.name) {
+            if (!refundClue) {
+                throw ReconciliationException(
+                    "这笔退款没有明确的退款线索（「退款-」前缀 / 退款类型 / 已完成退款状态），" +
+                        "方向或状态待复核时不能关联",
+                )
+            }
+            if (!sameStore) {
+                throw ReconciliationException(
+                    "退款记录待复核时，标准店名必须与原消费一致（" +
+                        "「${RefundRecognition.stripRefundLabel(primary.merchant).ifBlank { "空" }}」/「" +
+                        "${RefundRecognition.stripRefundLabel(secondary.merchant).ifBlank { "空" }}」），不能关联",
+                )
+            }
+            if (!sameProvider) {
+                throw ReconciliationException("退款记录待复核时，必须与原消费来自同一平台，不能关联")
+            }
+        }
+        if (primary.quality == DataQuality.NEEDS_REVIEW.name && !reviewException) {
+            throw ReconciliationException(
+                "原记录待复核，只有明确的退款线索（退款前缀 + 相同店名 + 同平台）才能确认退款关系",
             )
-        val refundAmount = ReconciliationRules.refundSecondaryAmount(secondary)
-            ?: throw ReconciliationException(
-                "退款记录必须成功入账且金额大于 0（当前状态「${secondary.status.ifBlank { "空" }}」），不能关联",
-            )
+        }
         val parentInstant = ReconciliationRules.instant(primary.occurredAtText)
             ?: throw ReconciliationException("原消费的日期「${primary.occurredAtText}」无法确认，不能关联退款")
         val refundInstant = ReconciliationRules.instant(secondary.occurredAtText)
@@ -777,16 +1068,43 @@ class ReconciliationRepository(
             reasons += "订单号相同：$anchorNative"
             score += 50
         }
-        val anchorMerchant = anchor.merchant.trim()
-        if (anchorMerchant.isNotEmpty() && anchorMerchant == candidate.merchant.trim()) {
-            reasons += "商户相同：$anchorMerchant"
+        // v0.6：店名比较用**标准店名**（去掉「退款-」前缀、空白与常见连字符），
+        // 否则「退款-示例便利店」与之前的付款「示例便利店」永远配不上。
+        val anchorStore = RefundRecognition.normalizedMerchant(anchor)
+        val candidateStore = RefundRecognition.normalizedMerchant(candidate)
+        if (anchorStore.isNotEmpty() && anchorStore == candidateStore) {
+            reasons += "店名相同：${RefundRecognition.stripRefundLabel(candidate.merchant.ifBlank { candidate.product })}"
             score += 30
+        } else {
+            val anchorMerchant = anchor.merchant.trim()
+            if (anchorMerchant.isNotEmpty() && anchorMerchant == candidate.merchant.trim()) {
+                reasons += "商户相同：$anchorMerchant"
+                score += 30
+            }
         }
         val anchorProduct = anchor.product.trim()
         if (anchorProduct.isNotEmpty() && anchorProduct == candidate.product.trim()) {
             reasons += "商品相同：$anchorProduct"
             score += 10
         }
+        if (kind == LinkKind.REFUND) {
+            val refundSide = if (RefundRecognition.isRefund(candidate)) candidate else anchor
+            if (RefundRecognition.isRefund(refundSide)) {
+                val label = RefundRecognition.stripRefundLabel(
+                    refundSide.merchant.ifBlank { refundSide.product.ifBlank { refundSide.note } },
+                )
+                if (label.isNotEmpty() && label != refundSide.merchant.trim()) {
+                    reasons += "退款记录原文「${refundSide.merchant.ifBlank { refundSide.product }}」，标准店名「$label」"
+                }
+            }
+            if (refundSide.direction == "UNKNOWN") {
+                reasons += "账单把退款记为不计收支（方向未知），确认后仅按退款入账解释，原始方向/质量不变"
+            }
+            if (refundSide.quality == DataQuality.NEEDS_REVIEW.name || anchor.quality == DataQuality.NEEDS_REVIEW.name) {
+                reasons += "其中一笔记录待复核，本次确认只确认退款关系"
+            }
+        }
+
         if (kind == LinkKind.SAME_TRANSACTION) {
             val walletPaymentMethod = if (ReconciliationRules.isWalletProvider(anchor.providerId)) {
                 anchor.paymentMethod.trim()
@@ -828,8 +1146,21 @@ class ReconciliationRepository(
         /** 候选扫描上限：先按币种/方向/平台/搜索在 SQL 里过滤，再在内存里判定金额与时间。 */
         const val CANDIDATE_SCAN_LIMIT = 5_000
 
+        /** v0.6 全局退款建议的紧凑投影扫描上限（一次查询，不做 N×5000 富投影）。 */
+        const val COMPACT_SCAN_LIMIT = 5_000
+
+        /** v0.6 全局退款建议最多分析多少个退款锚点。 */
+        const val MAX_REFUND_ANCHORS = 50
+
+        /** v0.6 每个退款锚点最多展示几个付款候选（同店同额可能有多笔，只展示不确认）。 */
+        const val SUGGESTIONS_PER_ANCHOR = 3
+
+        /** 富投影批量查询上限（避开 SQLite 999 绑定参数上限）。 */
+        const val REFUND_LOOKUP_BATCH = 400
+
         /** 关联 ID 由方向与两侧事件确定：同一对记录重复确认会被识别为已存在。 */
         fun linkIdOf(kind: LinkKind, primaryEventId: String, secondaryEventId: String): String =
             "LNK|${kind.name}|$primaryEventId|$secondaryEventId"
     }
+
 }

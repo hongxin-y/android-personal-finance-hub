@@ -1,6 +1,7 @@
 package com.relos.personalfinance.importer
 
 import com.relos.personalfinance.data.CategoryOrigin
+import com.relos.personalfinance.data.RefundRecognition
 import com.relos.personalfinance.data.TransactionCategory
 import java.util.Locale
 
@@ -41,8 +42,20 @@ object TransactionClassifier {
         direction: String = "UNKNOWN",
     ): CategorySuggestion {
         val incoming = direction == "IN"
+        // v0.6：账单把退款写成「退款-店名」时，明确退款前缀优先于账单里的兜底分类「其他」
+        // （「其他」不是一条有意义的用途证据，而退款前缀是）。这里只影响**建议分类**，
+        // 不改变 eventType/direction/质量/事件身份。
+        val refundClue = incoming && RefundRecognition.isRefund(
+            merchant = merchant,
+            product = product,
+            note = note,
+            transactionType = transactionType,
+            sourceCategory = sourceCategory,
+        )
         val bill = billCategoryOf(sourceCategory)
-        if (bill != null && allowsDirection(bill, incoming)) {
+        if (bill != null && allowsDirection(bill, incoming) &&
+            !(refundClue && bill == TransactionCategory.OTHER)
+        ) {
             return CategorySuggestion(bill, CategoryOrigin.BILL)
         }
         val explicitType = explicitTypeCategoryOf(transactionType)
@@ -50,7 +63,12 @@ object TransactionClassifier {
             return CategorySuggestion(explicitType, CategoryOrigin.RULE)
         }
         // 退款必须是「明确退款 + 收入方向」；支出方向即便带退款字样也不当作退款收入。
-        if (incoming && (eventType == "REFUND" || containsAny(note, transactionType, sourceCategory, keywords = REFUND_WORDS))) {
+        if (incoming && (
+                eventType == RefundRecognition.REFUND_TYPE ||
+                    refundClue ||
+                    containsAny(note, transactionType, sourceCategory, keywords = REFUND_WORDS)
+                )
+        ) {
             return CategorySuggestion(TransactionCategory.REFUND, CategoryOrigin.RULE)
         }
         if (incoming) {

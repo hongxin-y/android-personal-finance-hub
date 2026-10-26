@@ -77,9 +77,12 @@ class ReconciliationDataTest {
         val before = summary()
         assertReconciles(before)
         assertEquals(160, before.matchingCount)
-        assertEquals(160, before.includedCount)
+        // v0.6：未确认的退款入账不再当普通收入，进 pendingRefund 解释桶。
+        assertEquals(80, before.includedCount)
+        assertEquals(80, before.pendingRefundCount)
         assertEquals("8000.00", before.currencies.single().expenseDecimal)
-        assertEquals("8000.00", before.currencies.single().incomeDecimal)
+        assertEquals("0.00", before.currencies.single().incomeDecimal)
+        assertEquals("8000.00", before.currencies.single().pendingRefundDecimal)
         assertEquals("0.00", before.currencies.single().refundOffsetDecimal)
 
         expenses.zip(refunds).forEach { (expense, refund) ->
@@ -130,7 +133,10 @@ class ReconciliationDataTest {
         assertReconciles(current)
         assertEquals("80.00", current.currencies.single().expenseDecimal)
         assertEquals("20.00", current.currencies.single().refundOffsetDecimal)
-        assertEquals(2, current.includedCount)
+        // 原消费按净额计入；第二笔退款还没确认 -> pendingRefund（v0.6）。
+        assertEquals(1, current.includedCount)
+        assertEquals(1, current.pendingRefundCount)
+        assertEquals("30.00", current.currencies.single().pendingRefundDecimal)
         assertEquals(1, current.excludedReconciledCount)
 
         reconciliation.confirm(LinkKind.REFUND, parent.eventId, second.eventId)
@@ -280,7 +286,12 @@ class ReconciliationDataTest {
                 reconciliation.confirm(LinkKind.REFUND, bad.eventId, goodRefund.eventId)
             }
         }
-        val needsReview = expense("out-review", "100.00").copy(quality = DataQuality.NEEDS_REVIEW.name)
+        // v0.6：待复核原单只在「明确退款线索 + 标准店名相同 + 同平台」时才例外；
+        // 这里店名不同，仍然拒绝（允许的例外由 V06RefundRecognitionTest 覆盖）。
+        val needsReview = expense("out-review", "100.00").copy(
+            quality = DataQuality.NEEDS_REVIEW.name,
+            merchant = "别的商店（虚构）",
+        )
         insert(needsReview)
         assertRejected("不可信") {
             reconciliation.confirm(LinkKind.REFUND, needsReview.eventId, goodRefund.eventId)
@@ -305,10 +316,13 @@ class ReconciliationDataTest {
         val before = summary()
         assertReconciles(before)
         assertEquals(2, before.matchingCount)
-        assertEquals(1, before.includedCount)
+        // 原消费待复核、退款也还没确认：两笔都不计入收支（退款进 pendingRefund）。
+        assertEquals(0, before.includedCount)
         assertEquals(1, before.excludedUncertainCount)
-        assertEquals("66.00", before.currencies.single().incomeDecimal)
+        assertEquals(1, before.pendingRefundCount)
+        assertEquals("0.00", before.currencies.single().incomeDecimal)
         assertEquals("0.00", before.currencies.single().expenseDecimal)
+        assertEquals("66.00", before.currencies.single().pendingRefundDecimal)
 
         reconciliation.confirm(LinkKind.REFUND, parent.eventId, refund.eventId)
         val after = summary()
@@ -898,7 +912,8 @@ class ReconciliationDataTest {
             "计数恒等式：${summary}",
             summary.matchingCount,
             summary.includedCount + summary.excludedSelfTransferCount +
-                summary.excludedUncertainCount + summary.excludedReconciledCount,
+                summary.excludedUncertainCount + summary.excludedReconciledCount +
+                summary.excludedCapitalTransferCount + summary.pendingRefundCount,
         )
         assertTrue("影子计数不进恒等式", summary.deduplicatedSourceCount >= 0)
     }

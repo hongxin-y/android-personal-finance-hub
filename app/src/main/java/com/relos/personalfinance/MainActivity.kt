@@ -73,14 +73,21 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val rawSummary by vm.summary.collectAsStateWithLifecycle()
     val excludeSelfTransfers by vm.excludeSelfTransfers.collectAsStateWithLifecycle()
     val reconciliation by vm.reconciliation.collectAsStateWithLifecycle()
+    val summaryMode by vm.summaryMode.collectAsStateWithLifecycle()
+    val rawRefundReview by vm.refundReview.collectAsStateWithLifecycle()
+    val rawFxPanel by vm.fxPanel.collectAsStateWithLifecycle()
+    val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
     val feed = if (rawFeed.demoMode == state.demoMode && rawFeed.filters == filters) rawFeed
         else TransactionFeed(demoMode = state.demoMode, filters = filters)
     var details by remember { mutableStateOf<EventWithProvenance?>(null) }
     var categoryEdit by remember { mutableStateOf<EventWithProvenance?>(null) }
     var transferEdit by remember { mutableStateOf<EventWithProvenance?>(null) }
-    val visibleSummary = if (rawSummary.demoMode == state.demoMode && rawSummary.filters == filters && rawSummary.excludeSelfTransfers == excludeSelfTransfers) rawSummary
-        else SummarySnapshot(state.demoMode, filters, excludeSelfTransfers)
+    var fxOpen by remember { mutableStateOf(false) }
+    val fxPanel = rawFxPanel?.takeIf { it.demoMode == state.demoMode }
+    val visibleSummary = if (rawSummary.demoMode == state.demoMode && rawSummary.filters == filters && rawSummary.excludeSelfTransfers == excludeSelfTransfers && rawSummary.mode == summaryMode) rawSummary
+        else SummarySnapshot(state.demoMode, filters, excludeSelfTransfers, mode = summaryMode)
+    val refundReview = if (rawRefundReview.demoMode == state.demoMode) rawRefundReview else RefundReviewFeed(demoMode = state.demoMode)
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     var pickerProvider by rememberSaveable { mutableStateOf<ProviderKey?>(null) }
@@ -93,7 +100,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     LaunchedEffect(state.notice) {
         state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() }
     }
-    LaunchedEffect(state.demoMode) { details = null; categoryEdit = null; transferEdit = null }
+    LaunchedEffect(state.demoMode) { details = null; categoryEdit = null; transferEdit = null; fxOpen = false }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -105,7 +112,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                     NavigationBarItem(
                         selected = state.tab == tab,
                         onClick = { vm.selectTab(tab) },
-                        icon = { LedgerIcon(when (tab) { FinanceTab.IMPORT -> "import"; FinanceTab.HISTORY -> "history"; else -> "transactions" }, if (state.tab == tab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
+                        icon = { LedgerIcon(when (tab) { FinanceTab.IMPORT -> "import"; FinanceTab.HISTORY -> "history"; FinanceTab.ORGANIZE -> "organize"; else -> "transactions" }, if (state.tab == tab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
                         label = { Text(tab.label) },
                         colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer),
                     )
@@ -127,7 +134,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         feed, filters, state.enrichmentBusy, state.enrichmentNotice,
                         onFilters = vm::changeFilters,
                         onImport = { vm.selectTab(FinanceTab.IMPORT) },
-                        onEvent = { details = it },
+                        onEvent = { details = it; vm.explainRecord(it) },
                         onCategory = { categoryEdit = it },
                         onLoadMore = vm::loadMoreTransactions,
                         stats = visibleSummary.value,
@@ -135,7 +142,14 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         excludeSelfTransfers = excludeSelfTransfers,
                         onExcludeSelfTransfers = vm::setExcludeSelfTransfers,
                         onSelfTransfer = { transferEdit = it },
+                        summaryMode = summaryMode,
+                        onSummaryMode = vm::setSummaryMode,
+                        onOrganize = { vm.selectTab(FinanceTab.ORGANIZE) },
+                        fxPanel = fxPanel,
+                        onFxOpen = { fxOpen = true; if (fxPanel == null) vm.convertCurrency("CNY") },
+                        onFxClear = vm::clearFxConversion,
                     )
+                    FinanceTab.ORGANIZE -> RefundReviewScreen(refundReview, { vm.refreshRefundSuggestions() }, vm::confirmRefundSuggestion, vm::openReconciliation)
                     FinanceTab.IMPORT -> ImportTab(state, visibleSnapshot.counts, vm) { provider ->
                         pickerProvider = provider
                         picker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
@@ -147,11 +161,11 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     }
     details?.let { original ->
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
-        TransactionDetailsSheet(event, onDismiss = { details = null }, onEditCategory = { details = null; categoryEdit = event }, onEditSelfTransfer = { details = null; transferEdit = event }, onReconcile = { details = null; vm.openReconciliation(event) })
+        TransactionDetailsSheet(event, onDismiss = { details = null }, onEditCategory = { details = null; categoryEdit = event }, onEditSelfTransfer = { details = null; transferEdit = event }, onReconcile = { details = null; vm.openReconciliation(event) }, explanation = recordExplanation)
     }
     categoryEdit?.let { original ->
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
-        CategoryPickerSheet(event, onDismiss = { categoryEdit = null }) { category ->
+        CategoryPickerSheet(event, onDismiss = { categoryEdit = null }, onSelfTransfer = { categoryEdit = null; transferEdit = event }) { category ->
             categoryEdit = null
             vm.setCategory(event.eventId, category)
         }
@@ -166,6 +180,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     reconciliation?.takeIf { it.demoMode == state.demoMode }?.let { current ->
         ReconciliationSheet(current, vm::closeReconciliation, vm::setReconciliationKind, vm::searchReconciliation, vm::confirmReconciliation, vm::unlinkReconciliation)
     }
+    if (fxOpen) FxConversionSheet(fxPanel, visibleSummary.value?.currencies?.map { it.currency }.orEmpty(), onDismiss = { fxOpen = false }, onConvert = vm::convertCurrency, onClear = { fxOpen = false; vm.clearFxConversion() })
 }
 
 @Composable

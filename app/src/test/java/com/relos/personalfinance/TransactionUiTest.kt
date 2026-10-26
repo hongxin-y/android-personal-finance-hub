@@ -18,6 +18,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.onNodeWithTag
 import com.relos.personalfinance.data.DataQuality
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.TransactionCategory
@@ -40,6 +43,25 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TransactionUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun summaryCanBePulledUpAndExpandedWithoutLosingItsAmounts() {
+        compose.setContent { FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, stats = sampleSummary()) } }
+        compose.onNodeWithContentDescription("收起统计与筛选").assertIsDisplayed()
+        saveScreenshot("summary-expanded.png")
+        compose.onNodeWithTag("transaction-list").performTouchInput { swipeUp() }
+        compose.onNodeWithContentDescription("展开统计与筛选").assertIsDisplayed()
+        compose.onNodeWithText("¥88.50").assertIsDisplayed()
+        compose.onNodeWithText("收入").assertIsDisplayed()
+        compose.onNodeWithText("净支出").assertIsDisplayed()
+        compose.onNodeWithText("参与 4 笔", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("排除本人互转").assertDoesNotExist()
+        compose.onNodeWithText("全部平台  ⌄").assertDoesNotExist()
+        saveScreenshot("summary-collapsed.png")
+        compose.onNodeWithContentDescription("展开统计与筛选").performClick()
+        compose.onNodeWithContentDescription("统计排除本人互转").assertIsDisplayed()
+        compose.onNodeWithText("参与 4 笔", substring = true).assertIsDisplayed()
+    }
 
     @Test
     fun merchantAndPurposeAreVisibleAndSpreadsheetDiagnosticsAreAbsent() {
@@ -163,7 +185,7 @@ class TransactionUiTest {
         compose.waitForIdle()
         val workingDirectory = File(checkNotNull(System.getProperty("user.dir")))
         val root = if (File(workingDirectory, "settings.gradle.kts").exists()) workingDirectory else checkNotNull(workingDirectory.parentFile)
-        val destination = File(root, "work/self-transfer-v04-ui/screenshots/$name")
+        val destination = File(root, "work/v06-ui/screenshots/$name")
         checkNotNull(destination.parentFile).mkdirs()
         // Robolectric 没有真实显示器的 PixelCopy 回调；在其 Android Canvas 上绘制实际视图。
         val bitmap = compose.runOnIdle {

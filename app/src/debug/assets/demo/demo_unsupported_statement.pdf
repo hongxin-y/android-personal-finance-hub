@@ -1,0 +1,6 @@
+%PDF-1.4
+% 虚构演示文件（fictional demo asset），用于验证「不支持的账单类型」提示。
+% 这不是真实账单，也不包含任何真实数据；解析器应明确拒绝并保留原始文件。
+1 0 obj << /Type /Catalog >> endobj
+trailer << /Root 1 0 R >>
+%%EOF

@@ -1,0 +1,10 @@
+PDF import uses PdfBox-Android 2.0.27.0, the Android port of Apache PDFBox.
+Project: https://github.com/TomRoush/PdfBox-Android
+License: Apache License 2.0 (Apache-2.0.txt).
+Upstream attribution: pdfbox-NOTICE.txt.
+No upstream source files were modified; the app adds a separate statement parser.
+
+This library also includes font/CMap/glyph resources and Bouncy Castle libraries.
+Their original font/CMap/glyph notices are retained in the dependency resources.
+Bouncy Castle's license is reproduced in BouncyCastle-LICENSE.txt.
+The included test PDF is fictional and is not part of the application.

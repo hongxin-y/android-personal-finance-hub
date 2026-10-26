@@ -1,0 +1,202 @@
+package com.relos.personalfinance
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import com.relos.personalfinance.data.DataQuality
+import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.TransactionCategory
+import com.relos.personalfinance.data.CurrencySummary
+import com.relos.personalfinance.data.TransactionSummary
+import com.relos.personalfinance.data.SelfTransferDecision
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/** 本机 Android/Compose 交互测试，所有商户与金额均为虚构，不代表手机验收。 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-notnight")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class TransactionUiTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun merchantAndPurposeAreVisibleAndSpreadsheetDiagnosticsAreAbsent() {
+        compose.setContent {
+            FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, stats = sampleSummary()) }
+        }
+        compose.onNodeWithText("示例咖啡店").assertIsDisplayed()
+        compose.onNodeWithText("拿铁咖啡").assertIsDisplayed()
+        compose.onNodeWithText("−¥15.00").assertIsDisplayed()
+        compose.onNodeWithText("demo.xlsx").assertDoesNotExist()
+        compose.onNodeWithText("第 19 行", substring = true).assertDoesNotExist()
+        saveScreenshot("transactions-light.png")
+    }
+
+    @Test
+    fun tappingCategoryAllowsManualChangeAndRestoringAutomaticCategory() {
+        var edit by mutableStateOf<EventWithProvenance?>(null)
+        var selected: TransactionCategory? = TransactionCategory.OTHER
+        compose.setContent {
+            FinanceTheme {
+                TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, { edit = it }, {})
+                edit?.let { event -> CategoryPickerSheet(event, { edit = null }) { selected = it; edit = null } }
+            }
+        }
+        compose.onNodeWithContentDescription("修改示例咖啡店的分类，当前餐饮").performClick()
+        compose.onNodeWithText("购物").performClick()
+        compose.runOnIdle { assertEquals(TransactionCategory.SHOPPING, selected) }
+        compose.onNodeWithContentDescription("修改示例咖啡店的分类，当前餐饮").performClick()
+        compose.onNodeWithText("恢复账单 / 自动分类").performClick()
+        compose.runOnIdle { assertEquals(null, selected) }
+    }
+
+    @Test
+    fun searchAndMonthSelectionPassTheUsersFilters() {
+        var filters by mutableStateOf(TransactionFilters())
+        compose.setContent {
+            FinanceTheme { TransactionsScreen(sampleFeed(), filters, false, null, { filters = it }, {}, {}, {}, {}) }
+        }
+        compose.onNodeWithContentDescription("搜索交易").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("拿铁")
+        compose.runOnIdle { assertEquals("拿铁", filters.search) }
+        compose.onNodeWithText("全部月份  ⌄").performClick()
+        compose.onNodeWithText("2026年09月").performClick()
+        compose.runOnIdle { assertEquals("2026-09", filters.month) }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp-night")
+    fun darkThemeKeepsTransactionContentReadable() {
+        var textLuminance = 0f
+        var backgroundLuminance = 0f
+        compose.setContent {
+            FinanceTheme {
+                textLuminance = LocalContentColor.current.luminance()
+                backgroundLuminance = MaterialTheme.colorScheme.background.luminance()
+                TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, stats = sampleSummary())
+            }
+        }
+        compose.onNodeWithText("示例咖啡店").assertIsDisplayed()
+        compose.onNodeWithText("拿铁咖啡").assertIsDisplayed()
+        compose.runOnIdle {
+            val contrast = (maxOf(textLuminance, backgroundLuminance) + .05f) / (minOf(textLuminance, backgroundLuminance) + .05f)
+            assertTrue("默认页头文字应有足够对比度，实际 $contrast", contrast >= 4.5f)
+        }
+        saveScreenshot("transactions-dark.png")
+    }
+
+    @Test
+    fun exclusionCheckboxChangesSummaryAndRetainsTheSelfTransferInTheList() {
+        var exclude by mutableStateOf(true)
+        compose.setContent {
+            FinanceTheme {
+                TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {},
+                    stats = sampleSummary(exclude), excludeSelfTransfers = exclude, onExcludeSelfTransfers = { exclude = it })
+            }
+        }
+        compose.onNodeWithContentDescription("统计排除本人互转").assertIsOn()
+        compose.onNodeWithText("¥88.50").assertIsDisplayed()
+        compose.onNodeWithText("本人账户").assertIsDisplayed()
+        compose.onNodeWithContentDescription("统计排除本人互转").performClick().assertIsOff()
+        compose.onNodeWithText("¥588.50").assertIsDisplayed()
+        compose.onNodeWithText("本人账户").assertIsDisplayed()
+    }
+
+    @Test
+    fun ownTransferDialogCanConfirmRejectAndClearWithoutChangingPurposeCategory() {
+        val event = sampleFeed().events.first().copy(selfTransferDecision = null)
+        var edit by mutableStateOf<EventWithProvenance?>(event)
+        var selected: SelfTransferDecision? = null
+        compose.setContent {
+            FinanceTheme { edit?.let { SelfTransferSheet(it, { edit = null }) { value -> selected = value; edit = null } } }
+        }
+        compose.onNodeWithText("确认为本人账户互转").performClick()
+        compose.runOnIdle {
+            assertEquals(SelfTransferDecision.SELF, selected)
+            assertEquals("TRANSFER", event.effectiveCategory)
+            edit = event.copy(selfTransferDecision = "SELF")
+        }
+        compose.onNodeWithText("不是本人互转").performClick()
+        compose.runOnIdle {
+            assertEquals(SelfTransferDecision.NOT_SELF, selected)
+            edit = event.copy(selfTransferDecision = "NOT_SELF")
+        }
+        compose.onNodeWithText("恢复自动提示").performClick()
+        compose.runOnIdle { assertEquals(null, selected) }
+    }
+
+    @Test
+    fun summariesKeepCurrenciesSeparateAndAllowSwitchingTheDisplayedCurrency() {
+        val summary = sampleSummary().copy(matchingCount = 6, includedCount = 5,
+            currencies = sampleSummary().currencies + CurrencySummary("USD", "0.00", "20.00", 1))
+        compose.setContent { FinanceTheme { FlowSummaryCard(summary, false, true, {}) } }
+        compose.onNodeWithText("¥88.50").assertIsDisplayed()
+        compose.onNodeWithText("CNY ⌄").performClick()
+        compose.onNodeWithText("USD").performClick()
+        compose.onNodeWithText("US$20.00").assertIsDisplayed()
+        compose.onNodeWithText("¥88.50").assertDoesNotExist()
+    }
+
+    private fun saveScreenshot(name: String) {
+        compose.waitForIdle()
+        val workingDirectory = File(checkNotNull(System.getProperty("user.dir")))
+        val root = if (File(workingDirectory, "settings.gradle.kts").exists()) workingDirectory else checkNotNull(workingDirectory.parentFile)
+        val destination = File(root, "work/self-transfer-v04-ui/screenshots/$name")
+        checkNotNull(destination.parentFile).mkdirs()
+        // Robolectric 没有真实显示器的 PixelCopy 回调；在其 Android Canvas 上绘制实际视图。
+        val bitmap = compose.runOnIdle {
+            val view = compose.activity.window.decorView
+            check(view.width > 0 && view.height > 0)
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        destination.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+    }
+
+    private fun sampleFeed() = TransactionFeed(
+        events = listOf(
+            sampleEvent().copy(eventId = "demo-own-transfer", merchant = "本人账户", product = "零钱提现", transactionType = "零钱提现", amountDecimal = "500.00", occurredAtText = "2026-10-26 18:00:00", effectiveCategory = "TRANSFER", selfTransferDecision = "SELF"),
+            sampleEvent(),
+            sampleEvent().copy(eventId = "demo-health", merchant = "示例健康中心", product = "健康体检", amountDecimal = "64.00", occurredAtText = "2026-10-26 15:50:00", effectiveCategory = "HEALTH"),
+            sampleEvent().copy(eventId = "demo-store", merchant = "示例便利店", product = "早餐与日用品", amountDecimal = "5.50", occurredAtText = "2026-10-26 14:14:00", effectiveCategory = "GROCERIES"),
+            sampleEvent().copy(eventId = "demo-metro", merchant = "示例地铁", product = "地铁乘车", amountDecimal = "4.00", occurredAtText = "2026-10-25 09:00:00", effectiveCategory = "TRANSPORT"),
+        ),
+        matchingCount = 5, months = listOf("2026-10", "2026-09"), loading = false,
+    )
+
+    private fun sampleSummary(exclude: Boolean = true) = TransactionSummary(
+        matchingCount = 5, includedCount = if (exclude) 4 else 5, excludedSelfTransferCount = if (exclude) 1 else 0,
+        currencies = listOf(CurrencySummary("CNY", "0.00", if (exclude) "88.50" else "588.50", if (exclude) 4 else 5)),
+    )
+
+    private fun sampleEvent() = EventWithProvenance(
+        eventId = "demo-coffee", providerId = "WECHAT", occurredAtText = "2026-10-26 16:00:00",
+        direction = "OUT", amountDecimal = "15.00", currency = "CNY", status = "支付成功", eventType = "TRANSACTION",
+        quality = DataQuality.AUTHORITATIVE_UNRECONCILED.name, nativeId = "DEMO-COFFEE", documentId = "demo-document",
+        sourceRowNumber = 19, fileName = "demo.xlsx", fileSha256 = "a".repeat(64), rowParserVersion = 2,
+        merchant = "示例咖啡店", product = "拿铁咖啡", paymentMethod = "零钱", transactionType = "商户消费",
+        suggestedCategory = "FOOD", categoryOrigin = "RULE", effectiveCategory = "FOOD", effectiveCategoryOrigin = "RULE",
+    )
+}

@@ -1,0 +1,159 @@
+package com.relos.personalfinance
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.LinkCandidate
+import com.relos.personalfinance.data.LinkKind
+import com.relos.personalfinance.data.LinkedTransaction
+
+data class ReconciliationUiState(
+    val demoMode: Boolean,
+    val anchor: EventWithProvenance,
+    val kind: LinkKind = LinkKind.REFUND,
+    val search: String = "",
+    val loading: Boolean = true,
+    val busy: Boolean = false,
+    val candidates: List<LinkCandidate> = emptyList(),
+    val links: List<LinkedTransaction> = emptyList(),
+    val error: String? = null,
+    val message: String? = null,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ReconciliationSheet(
+    state: ReconciliationUiState,
+    onDismiss: () -> Unit,
+    onKind: (LinkKind) -> Unit,
+    onSearch: (String) -> Unit,
+    onConfirm: (EventWithProvenance) -> Unit,
+    onUnlink: (String) -> Unit,
+) {
+    var selected by remember(state.anchor.eventId, state.kind, state.search, state.links) { mutableStateOf<LinkCandidate?>(null) }
+    ModalBottomSheet(onDismissRequest = { if (!state.busy) onDismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 30.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("交易整理", style = MaterialTheme.typography.titleLarge)
+            Text("确认后调整统计，原始明细始终保留。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (selected == null) {
+            OriginalTransactionCard(state.anchor, "当前记录")
+            if (state.links.isNotEmpty()) {
+                Text("已确认关联", style = MaterialTheme.typography.titleMedium)
+                state.links.forEach { linked ->
+                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (linked.link.kind == LinkKind.REFUND.name) "退款抵扣" else "同一笔交易 · 双平台来源", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            OriginalTransactionContent(linked.event)
+                            TextButton(onClick = { onUnlink(linked.link.linkId) }, enabled = !state.busy) { Text("取消此关联") }
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilterChip(selected = state.kind == LinkKind.REFUND, onClick = { if (!state.busy) onKind(LinkKind.REFUND) }, label = { Text("匹配退款") }, enabled = !state.busy)
+                FilterChip(selected = state.kind == LinkKind.SAME_TRANSACTION, onClick = { if (!state.busy) onKind(LinkKind.SAME_TRANSACTION) }, label = { Text("跨平台同笔") }, enabled = !state.busy)
+            }
+            Text(
+                if (state.kind == LinkKind.REFUND) "把退款与原消费关联。支持部分或多次退款，净支出归原消费月份，退款不再计为收入。"
+                else "把支付宝或微信消费与招商银行扣款关联。确认后显示组合来源，只计算一次；退款入账也可同向归并。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(value = state.search, onValueChange = onSearch, enabled = !state.busy,
+                label = { Text("搜索候选商户或备注") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp))
+            }
+            if (state.loading || state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            state.message?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
+            selected?.let { candidate ->
+                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("核对这两笔", style = MaterialTheme.typography.titleMedium)
+                        OriginalTransactionContent(state.anchor)
+                        HorizontalDivider()
+                        OriginalTransactionContent(candidate.event)
+                        Text(if (state.kind == LinkKind.REFUND) "请确认这笔入账是该消费的实际退款。" else "请确认两份记录描述的是同一笔钱。金额和时间接近不能证明是同一笔。", style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = { onConfirm(candidate.event) }, enabled = !state.busy && !state.loading, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (state.kind == LinkKind.REFUND) "确认退款抵扣" else "确认同一笔交易")
+                        }
+                        TextButton(onClick = { selected = null }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("不是这笔，重新选择") }
+                    }
+                }
+            }
+            if (!state.loading && state.candidates.isEmpty()) {
+                Text("暂无可匹配记录。请先导入另一份账单；这里只展示金额、方向、币种和时间符合条件的候选。待复核、未完成或已占用的记录不参与匹配。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (selected == null) {
+                state.candidates.forEach { candidate ->
+                    Surface(onClick = { selected = candidate }, enabled = !state.busy && !state.loading, shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OriginalTransactionContent(candidate.event)
+                            candidate.reasons.forEach { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
+                            Text("选择并核对 ›", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                if (state.candidates.size >= 30) Text("先显示最多 30 个候选，可搜索缩小范围。", style = MaterialTheme.typography.labelSmall)
+            }
+            Text("候选仅供核对，未经确认不会改变统计。本人互转请使用独立标记；已有此类标记时需先取消。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun OriginalTransactionCard(event: EventWithProvenance, label: String) {
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OriginalTransactionContent(event)
+        }
+    }
+}
+
+@Composable
+private fun OriginalTransactionContent(event: EventWithProvenance) {
+    Text(TransactionPresentation.title(event), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+    Text("${providerText(event.providerId)}  ${TransactionPresentation.amount(event)}", style = MaterialTheme.typography.bodyMedium)
+    Text("${event.occurredAtText} · ${event.status}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (event.product.isNotBlank()) Text(event.product, style = MaterialTheme.typography.bodySmall)
+    if (event.paymentMethod.isNotBlank()) Text("支付方式：${event.paymentMethod}", style = MaterialTheme.typography.bodySmall)
+    if (event.note.isNotBlank()) Text(event.note, style = MaterialTheme.typography.bodySmall)
+    var evidence by remember(event.eventId) { mutableStateOf(false) }
+    if (!event.nativeId.isNullOrBlank() || !event.fileName.isNullOrBlank()) {
+        TextButton(onClick = { evidence = !evidence }) { Text(if (evidence) "收起凭证信息" else "查看凭证信息") }
+        if (evidence) {
+            event.nativeId?.takeIf { it.isNotBlank() }?.let { Text("订单号：$it", style = MaterialTheme.typography.labelSmall) }
+            event.fileName?.takeIf { it.isNotBlank() }?.let { Text("账单：$it", style = MaterialTheme.typography.labelSmall) }
+        }
+    }
+}

@@ -1,0 +1,37 @@
+# Never commit real financial evidence or credentials
+evidence/samples/**
+evidence/device-logs/**
+*.csv
+*.xlsx
+*.xls
+*.zip
+*.pdf
+*.apk
+*.keystore
+*.jks
+.gradle/
+.kotlin/
+.idea/
+build/
+local.properties
+secrets/
+token*
+*credentials*
+*password*
+work/
+.idea/workspace.xml
+.idea/caches/
+.codex-attachments/
+third_party/
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# Bundled fictional fixtures required by the debug demo and its tests.
+!app/src/debug/assets/demo/alipay_demo_*.csv
+!app/src/debug/assets/demo/cmb_demo_*.csv
+!app/src/debug/assets/demo/demo_unsupported_statement.pdf
+!app/src/test/resources/cmb_text_fixture.pdf

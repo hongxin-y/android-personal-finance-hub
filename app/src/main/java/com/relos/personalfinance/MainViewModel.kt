@@ -180,6 +180,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val recordExplanation: StateFlow<RecordExplanationState?> = _recordExplanation.asStateFlow()
     private var explanationJob: Job? = null
     private val summaryPreferences = application.getSharedPreferences("summary_preferences", android.content.Context.MODE_PRIVATE)
+    private val merchantAliasPreferences = application.getSharedPreferences("merchant_aliases", android.content.Context.MODE_PRIVATE)
     private var demoRepository: DemoRepository? = null
     private val enrichingModes = mutableSetOf<Boolean>()
 
@@ -206,6 +207,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ),
     )
     val statisticsFilters: StateFlow<StatisticsFilters> = _statisticsFilters.asStateFlow()
+    private val _merchantAliases = MutableStateFlow(MerchantAliasStore.load(merchantAliasPreferences))
+    val merchantAliases: StateFlow<List<MerchantAliasGroup>> = _merchantAliases.asStateFlow()
     private val _statisticsFx = MutableStateFlow<FxPanelState?>(null)
     val statisticsFx: StateFlow<FxPanelState?> = _statisticsFx.asStateFlow()
     private var statisticsFxJob: Job? = null
@@ -265,9 +268,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * - 所有筛选（平台 / 分类 / 商户 / 方向 / 起止日期）都下推 SQL，与列表使用同一段条件；
      * - 自定义区间无效时不下推日期条件并给出中文提示，避免悄悄变成「全部」。
      */
-    val statistics: StateFlow<StatisticsFeed> = combine(demoMode, _statisticsFilters) { demo, filters ->
-        demo to filters
-    }.flatMapLatest { (demo, filters) ->
+    val statistics: StateFlow<StatisticsFeed> = combine(demoMode, _statisticsFilters, _merchantAliases) { demo, filters, aliases ->
+        Triple(demo, filters, aliases)
+    }.flatMapLatest { (demo, filters, aliases) ->
         val today = LocalDate.now()
         val dateRange = filters.resolvedRange(today)
         val notice = if (filters.range == StatisticsRange.CUSTOM && dateRange == null) {
@@ -284,6 +287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             dateTo = dateRange?.to,
             excludeSelfTransfers = filters.excludeSelfTransfers,
             mode = filters.mode,
+            merchantAliases = MerchantAliasStore.toMap(aliases),
         )
             .map { StatisticsFeed(demo, filters, dateRange, it, loading = false, rangeNotice = notice) }
             .onStart { emit(StatisticsFeed(demo, filters, dateRange, loading = true, rangeNotice = notice)) }
@@ -303,6 +307,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun changeStatisticsFilters(filters: StatisticsFilters) {
         clearStatisticsFx()
         _statisticsFilters.value = filters
+    }
+
+    fun mergeMerchantAliases(canonical: String, aliases: List<String>) {
+        val name = canonical.trim()
+        val members = aliases.map(String::trim).filter(String::isNotEmpty).distinct()
+        if (name.isEmpty() || members.isEmpty()) return
+        val merged = _merchantAliases.value
+            .filterNot { group -> group.canonical == name || group.aliases.any { it in members } || group.aliases.contains(name) }
+            .toMutableList()
+        merged += MerchantAliasGroup(name, (members + name).distinct())
+        MerchantAliasStore.save(merchantAliasPreferences, merged)
+        _merchantAliases.value = merged
+    }
+
+    fun removeMerchantAlias(canonical: String) {
+        val updated = _merchantAliases.value.filterNot { it.canonical == canonical }
+        MerchantAliasStore.save(merchantAliasPreferences, updated)
+        _merchantAliases.value = updated
     }
 
     /** v0.8 清除统计页全部筛选（保留已保存的「排除本人互转」与口径偏好）。 */

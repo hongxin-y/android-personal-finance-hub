@@ -1,0 +1,108 @@
+package com.relos.personalfinance
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun MerchantConfigScreen(
+    merchantNames: List<String>,
+    groups: List<MerchantAliasGroup>,
+    onMerge: (String, List<String>) -> Unit,
+    onRemove: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val names = remember(merchantNames) { merchantNames.map(String::trim).filter(String::isNotEmpty).distinct().sorted() }
+    val suggestions = remember(names, groups) {
+        val grouped = groups.flatMap { listOf(it.canonical) + it.aliases }.toSet()
+        MerchantAliasSuggestions.suggest(names.filterNot { it in grouped })
+    }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var canonical by remember { mutableStateOf("") }
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("merchant-config-screen"),
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("商户配置", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                TextButton(onClick = onClose) { Text("返回统计") }
+            }
+            Text("把同一商户的不同账单名称合并到一个统计名称。原始账单字段不改写，只影响统计分组。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        item {
+            Surface(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("手动合并", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(canonical, { canonical = it }, label = { Text("合并后的商户名称") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("merchant-canonical-input"))
+                    Text("已选择 ${selected.size} 个名称", style = MaterialTheme.typography.bodySmall)
+                    Button(
+                        onClick = { onMerge(canonical.ifBlank { selected.firstOrNull().orEmpty() }, selected.toList()); selected = emptySet(); canonical = "" },
+                        enabled = selected.size >= 2 && canonical.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().testTag("merchant-merge-selected"),
+                    ) { Text("合并选中商户") }
+                }
+            }
+        }
+        if (suggestions.isNotEmpty()) {
+            item {
+                Text("可能是同一商户（请确认）", style = MaterialTheme.typography.titleMedium)
+                Text("系统只按名称相似度提出建议，不会自动合并。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            items(suggestions, key = { "${it.left}|${it.right}" }) { suggestion ->
+                Surface(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${suggestion.left}  ↔  ${suggestion.right}", style = MaterialTheme.typography.bodyMedium)
+                        Text(suggestion.reason, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = { onMerge(suggestion.left, listOf(suggestion.left, suggestion.right)) }, modifier = Modifier.testTag("merchant-merge-suggestion")) { Text("确认合并") }
+                    }
+                }
+            }
+        }
+        if (names.isNotEmpty()) {
+            item { Text("账单商户名称（可多选）", style = MaterialTheme.typography.titleMedium) }
+            items(names, key = { "merchant-name-$it" }) { name ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = name in selected, onCheckedChange = { checked -> selected = if (checked) selected + name else selected - name })
+                    Text(name, Modifier.weight(1f))
+                }
+            }
+        }
+        if (groups.isNotEmpty()) {
+            item { HorizontalDivider(); Text("已保存合并", style = MaterialTheme.typography.titleMedium) }
+            items(groups, key = { "merchant-group-${it.canonical}" }) { group ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(group.canonical, style = MaterialTheme.typography.bodyMedium)
+                        Text(group.aliases.joinToString("、"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { onRemove(group.canonical) }) { Text("取消合并") }
+                }
+            }
+        }
+    }
+}

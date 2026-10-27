@@ -196,6 +196,16 @@ internal data class RefundCandidateRank(
     val paymentEventId: String,
 )
 
+/** 可审计的退款自动匹配规则；默认优先选择同商户、同币种、同金额的最近付款。 */
+enum class RefundAutoMatchRule(val label: String, val description: String) {
+    MERCHANT_CURRENCY_AMOUNT_NEAREST("商户 + 币种 + 金额 + 就近", "先要求退款金额与原付款金额一致，再选择时间最近且唯一的付款"),
+    MERCHANT_CURRENCY_NEAREST("商户 + 币种 + 就近", "允许部分退款，在剩余额度内选择时间最近且唯一的付款"),
+}
+
+object RefundAutoMatchRules {
+    val DEFAULT: RefundAutoMatchRule = RefundAutoMatchRule.MERCHANT_CURRENCY_AMOUNT_NEAREST
+}
+
 /**
  * 退款自动匹配的确定性选择：**唯一最近时间**才自动，距离并列一律不自动。
  *
@@ -844,20 +854,29 @@ class ReconciliationRepository(
                     unmatched++
                     continue
                 }
-                // 付款金额不同 = 可能是不同消费/部分退款，不能凭金额/时间自动挑一笔。
-                if (candidates.map { it.paymentAmount.stripTrailingZeros() }.distinct().size > 1) {
+                // 默认规则：只要存在同商户、同币种、同金额候选，就优先在这组里按时间最近选择；
+                // 不再被一个更大金额的部分退款候选阻塞。没有精确金额候选时才回退到
+                // 允许部分退款的候选，但金额不同仍不自动挑选。
+                val exactCandidates = candidates.filter { it.paymentAmount.compareTo(it.refundAmount) == 0 }
+                val ruleCandidates = when (RefundAutoMatchRules.DEFAULT) {
+                    RefundAutoMatchRule.MERCHANT_CURRENCY_AMOUNT_NEAREST -> exactCandidates.ifEmpty { candidates }
+                    RefundAutoMatchRule.MERCHANT_CURRENCY_NEAREST -> candidates
+                }
+                if (ruleCandidates.isEmpty() ||
+                    (exactCandidates.isEmpty() && ruleCandidates.map { it.paymentAmount.stripTrailingZeros() }.distinct().size > 1)
+                ) {
                     ambiguous++
                     continue
                 }
                 val rank = RefundAutoRanking.choose(
-                    candidates.map { RefundCandidateRank(refundTimeDistance(it), it.payment.eventId) },
+                    ruleCandidates.map { RefundCandidateRank(refundTimeDistance(it), it.payment.eventId) },
                 )
                 if (rank == null) {
                     // 时间距离与 eventId 都相同（正常数据不会出现）：保留未匹配。
                     ambiguous++
                     continue
                 }
-                chosen += candidates.first {
+                chosen += ruleCandidates.first {
                     it.payment.eventId == rank.paymentEventId &&
                         refundTimeDistance(it) == rank.timeDistanceMillis
                 }

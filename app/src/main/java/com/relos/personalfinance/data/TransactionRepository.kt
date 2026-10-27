@@ -264,6 +264,7 @@ class TransactionRepository(
         dateTo: String? = null,
         excludeSelfTransfers: Boolean = true,
         mode: SummaryMode = SummaryMode.PERSONAL,
+        merchantAliases: Map<String, String> = emptyMap(),
     ): Flow<StatisticsSnapshot> {
         val dao = database.dao()
         return combine(
@@ -281,6 +282,7 @@ class TransactionRepository(
                     refunds = refunds,
                     excludeSelfTransfers = excludeSelfTransfers,
                     mode = mode,
+                    merchantAliases = merchantAliases,
                     checkCancellation = { callerContext.ensureActive() },
                 )
             }

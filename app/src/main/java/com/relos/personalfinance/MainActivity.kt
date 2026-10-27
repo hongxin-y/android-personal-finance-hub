@@ -81,6 +81,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val statisticsFilters by vm.statisticsFilters.collectAsStateWithLifecycle()
     val rawStatistics by vm.statistics.collectAsStateWithLifecycle()
     val rawStatisticsFx by vm.statisticsFx.collectAsStateWithLifecycle()
+    val merchantAliases by vm.merchantAliases.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
     val feed = if (rawFeed.demoMode == state.demoMode && rawFeed.filters == filters) rawFeed
@@ -93,6 +94,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     var transferEdit by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
     var fxOpen by remember(state.demoMode) { mutableStateOf(false) }
     var statisticsFxOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var merchantConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
     val fxPanel = rawFxPanel?.takeIf { it.demoMode == state.demoMode }
     val statisticsFx = rawStatisticsFx?.takeIf { it.demoMode == state.demoMode }
     val statistics = if (rawStatistics.demoMode == state.demoMode && rawStatistics.filters == statisticsFilters) rawStatistics
@@ -169,16 +171,27 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         onFxOpen = { fxOpen = true; if (fxPanel == null) vm.convertCurrency("CNY") },
                         onFxClear = vm::clearFxConversion,
                     )
-                    FinanceTab.STATISTICS -> StatisticsScreen(
-                        feed = statistics,
-                        onFilters = vm::changeStatisticsFilters,
-                        onReset = vm::resetStatisticsFilters,
-                        onOpenMerchant = vm::openTransactionsForMerchant,
-                        onFxOpen = {
-                            statisticsFxOpen = true
-                            if (statisticsFx == null) vm.convertStatisticsCurrency("CNY")
-                        },
-                    )
+                    FinanceTab.STATISTICS -> if (merchantConfigOpen) {
+                        MerchantConfigScreen(
+                            merchantNames = statistics.snapshot.merchants.map { it.key },
+                            groups = merchantAliases,
+                            onMerge = vm::mergeMerchantAliases,
+                            onRemove = vm::removeMerchantAlias,
+                            onClose = { merchantConfigOpen = false },
+                        )
+                    } else {
+                        StatisticsScreen(
+                            feed = statistics,
+                            onFilters = vm::changeStatisticsFilters,
+                            onReset = vm::resetStatisticsFilters,
+                            onOpenMerchant = vm::openTransactionsForMerchant,
+                            onFxOpen = {
+                                statisticsFxOpen = true
+                                if (statisticsFx == null) vm.convertStatisticsCurrency("CNY")
+                            },
+                            onOpenMerchantConfig = { merchantConfigOpen = true },
+                        )
+                    }
                     FinanceTab.ORGANIZE -> OrganizeScreen(
                         sameTransactions = sameTransactions,
                         refunds = refundReview,

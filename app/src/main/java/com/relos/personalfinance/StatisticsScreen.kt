@@ -1,6 +1,7 @@
 package com.relos.personalfinance
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -54,6 +56,7 @@ import com.relos.personalfinance.data.StatisticsCalculator
 import com.relos.personalfinance.data.StatisticsDateRange
 import com.relos.personalfinance.data.StatisticsFilters
 import com.relos.personalfinance.data.StatisticsGroup
+import com.relos.personalfinance.data.HeatmapCell
 import com.relos.personalfinance.data.StatisticsHeatmap
 import com.relos.personalfinance.data.StatisticsHeatmapBuilder
 import com.relos.personalfinance.data.StatisticsHeatmapMetric
@@ -86,6 +89,7 @@ internal fun StatisticsScreen(
     onReset: () -> Unit,
     onOpenMerchant: (String) -> Unit,
     onFxOpen: () -> Unit = {},
+    onOpenMerchantConfig: () -> Unit = {},
 ) {
     val snapshot = feed.snapshot
     val filters = feed.filters
@@ -99,12 +103,11 @@ internal fun StatisticsScreen(
     ) {
         item {
             Column {
-                Text("统计", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "全部来自本机账单，不联网上传；金额按币种分别统计。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("统计", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                    TextButton(onClick = onOpenMerchantConfig) { Text("商户配置") }
+                }
+                Text("全部来自本机账单，不联网上传；金额按币种分别统计。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         item {
@@ -581,6 +584,7 @@ private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateR
     val heatmap = remember(snapshot, heatmapRange, filters.heatmapMetric, filters.heatmapCurrency) {
         StatisticsHeatmapBuilder.build(snapshot.days, heatmapRange, metric = filters.heatmapMetric, currency = filters.heatmapCurrency ?: snapshot.currencies.firstOrNull()?.currency)
     }
+    var selectedDay by remember { mutableStateOf<HeatmapCell?>(null) }
     Surface(
         Modifier.fillMaxWidth().testTag("statistics-heatmap"),
         shape = RoundedCornerShape(18.dp),
@@ -601,7 +605,7 @@ private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateR
             when {
                 loading -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 heatmap.isEmpty -> Text("暂无热力图数据", style = MaterialTheme.typography.bodySmall)
-                else -> HeatmapGrid(heatmap)
+                else -> HeatmapGrid(heatmap) { selectedDay = it }
             }
             if (heatmap.truncated) {
                 Text(
@@ -619,10 +623,34 @@ private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateR
             }
         }
     }
+    selectedDay?.let { day ->
+        AlertDialog(
+            onDismissRequest = { selectedDay = null },
+            title = { Text(day.date) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("计入 ${day.count} 笔", style = MaterialTheme.typography.bodyLarge)
+                    if (day.currency != null) {
+                        Text("收入 ${TransactionPresentation.currencyAmount(day.incomeDecimal, day.currency)}")
+                        Text("支出 ${TransactionPresentation.currencyAmount(day.expenseDecimal, day.currency)}")
+                        Text("净收入 ${signedCurrencyAmount(BigDecimal(day.incomeDecimal).subtract(BigDecimal(day.expenseDecimal)).toPlainString(), day.currency)}")
+                        Text("当前指标：${heatmap.metric.label} ${TransactionPresentation.currencyAmount(day.valueDecimal, day.currency)}")
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { selectedDay = null }) { Text("关闭") } },
+        )
+    }
+}
+
+private fun signedCurrencyAmount(amount: String, currency: String): String {
+    val value = runCatching { BigDecimal(amount) }.getOrDefault(BigDecimal.ZERO)
+    val sign = if (value.signum() < 0) "−" else "+"
+    return sign + TransactionPresentation.currencyAmount(value.abs().toPlainString(), currency)
 }
 
 @Composable
-private fun HeatmapGrid(heatmap: StatisticsHeatmap) {
+private fun HeatmapGrid(heatmap: StatisticsHeatmap, onDayClick: (HeatmapCell) -> Unit) {
     val scroll = rememberScrollState()
     val cell = 12.dp
     val gap = 3.dp
@@ -642,6 +670,7 @@ private fun HeatmapGrid(heatmap: StatisticsHeatmap) {
                         Box(
                             Modifier
                                 .size(cell)
+                                .clickable(enabled = day != null) { day?.let(onDayClick) }
                                 .background(
                                     color = HEATMAP_COLORS[(day?.level ?: -1).coerceIn(0, HEATMAP_COLORS.lastIndex)],
                                     shape = RoundedCornerShape(2.dp),

@@ -231,6 +231,7 @@ object StatisticsCalculator {
         refunds: List<RefundLinkRow> = emptyList(),
         excludeSelfTransfers: Boolean = true,
         mode: SummaryMode = SummaryMode.PERSONAL,
+        merchantAliases: Map<String, String> = emptyMap(),
         checkCancellation: () -> Unit = {},
     ): StatisticsSnapshot {
         val refundsByParent = refunds.groupBy { it.primaryEventId }
@@ -269,7 +270,8 @@ object StatisticsCalculator {
             val category = row.effectiveCategory.trim()
             categoryTotals.getOrPut(category.ifBlank { TransactionCategory.UNCATEGORIZED.name }) { MutableTotals() }
                 .add(currency, income, expense)
-            val merchant = row.merchant.trim()
+            val rawMerchant = row.merchant.trim()
+            val merchant = merchantAliases[rawMerchant.lowercase()] ?: rawMerchant
             merchantTotals.getOrPut(merchant.ifBlank { UNKNOWN_MERCHANT_LABEL }) { MutableTotals() }
                 .add(currency, income, expense)
         }
@@ -366,6 +368,8 @@ data class HeatmapCell(
     val level: Int,
     val valueDecimal: String = "0.00",
     val currency: String? = null,
+    val incomeDecimal: String = "0.00",
+    val expenseDecimal: String = "0.00",
 )
 
 /** 热力图一列（一周，周一到周日；窗口外的日期为 null）。 */
@@ -457,9 +461,18 @@ object StatisticsHeatmapBuilder {
                 val iso = date.toString()
                 val count = counts[iso] ?: 0
                 val value = amountValues[iso] ?: BigDecimal.ZERO
+                val selectedAmount = days.firstOrNull { it.date == iso }?.amounts?.firstOrNull { currency == null || it.currency == currency }
                 val level = if (metric == StatisticsHeatmapMetric.COUNT) levelOf(count, maxCount)
                 else levelOfAmount(value.abs(), maxMetric)
-                cells += HeatmapCell(date = iso, count = count, level = level, valueDecimal = TransactionSummaryCalculator.formatDecimal(value), currency = currency)
+                cells += HeatmapCell(
+                    date = iso,
+                    count = count,
+                    level = level,
+                    valueDecimal = TransactionSummaryCalculator.formatDecimal(value),
+                    currency = currency,
+                    incomeDecimal = selectedAmount?.incomeDecimal ?: "0.00",
+                    expenseDecimal = selectedAmount?.expenseDecimal ?: "0.00",
+                )
                 if (date.dayOfMonth == 1) labelMonth = YearMonth.from(date)
             }
             // 第一列也补一个月份标签，否则开头可能没有月份说明。

@@ -133,6 +133,9 @@ private fun SameTransactionReviewScreen(
     onConfirmAll: () -> Unit,
 ) {
     var matchedExpanded by remember { mutableStateOf(true) }
+    var pendingExpanded by remember { mutableStateOf(true) }
+    var ambiguousExpanded by remember { mutableStateOf(true) }
+    var unmatchedExpanded by remember { mutableStateOf(true) }
     LazyColumn(
         Modifier.fillMaxSize().testTag("same-transaction-review"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
@@ -214,41 +217,60 @@ private fun SameTransactionReviewScreen(
         }
         if (feed.pending.isNotEmpty()) {
             item {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().testTag("same-pending-toggle")
+                        .clickable { pendingExpanded = !pendingExpanded }
+                        .semantics { contentDescription = if (pendingExpanded) "收起待匹配候选唯一 ${feed.pending.size} 组" else "展开待匹配候选唯一 ${feed.pending.size} 组" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text("待匹配 · 候选唯一（${feed.pending.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                     Button(onClick = onConfirmAll, enabled = !feed.busy && !feed.loading, modifier = Modifier.testTag("same-confirm-all"), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("一键确认全部") }
+                    Text(if (pendingExpanded) "⌃" else "⌄", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.titleMedium)
                 }
             }
-            items(feed.pending, key = { "${it.wallet.eventId}/${it.bank.eventId}" }) { pending ->
-                PendingPairCard(pending, enabled = !feed.busy, onManual = onManual)
+            if (pendingExpanded) {
+                items(feed.pending, key = { "${it.wallet.eventId}/${it.bank.eventId}" }) { pending ->
+                    PendingPairCard(pending, enabled = !feed.busy, onManual = onManual)
+                }
             }
         }
         if (feed.ambiguous.isNotEmpty()) {
             item {
-                Text(
-                    "候选不唯一 · 保留未匹配（${feed.ambiguous.size} 组）",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
+                Row(
+                    Modifier.fillMaxWidth().testTag("same-ambiguous-toggle")
+                        .clickable { ambiguousExpanded = !ambiguousExpanded }
+                        .semantics { contentDescription = if (ambiguousExpanded) "收起候选不唯一 ${feed.ambiguous.size} 组" else "展开候选不唯一 ${feed.ambiguous.size} 组" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("候选不唯一 · 保留未匹配（${feed.ambiguous.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+                    Text(if (ambiguousExpanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
+                }
             }
-            items(feed.ambiguous, key = { it.wallet.eventId }) { ambiguity ->
-                AmbiguousPairCard(ambiguity, enabled = !feed.busy, onManual = onManual)
+            if (ambiguousExpanded) {
+                items(feed.ambiguous, key = { it.wallet.eventId }) { ambiguity ->
+                    AmbiguousPairCard(ambiguity, enabled = !feed.busy, onManual = onManual)
+                }
             }
         }
         if (feed.unmatchedWallets.isNotEmpty()) {
             item {
-                Text(
-                    "未匹配 · 无招行候选（${feed.unmatchedWalletCount} 笔）",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("same-unmatched-title"),
-                )
+                Row(
+                    Modifier.fillMaxWidth().testTag("same-unmatched-toggle")
+                        .clickable { unmatchedExpanded = !unmatchedExpanded }
+                        .semantics { contentDescription = if (unmatchedExpanded) "收起未匹配无招行候选 ${feed.unmatchedWalletCount} 笔" else "展开未匹配无招行候选 ${feed.unmatchedWalletCount} 笔" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("未匹配 · 无招行候选（${feed.unmatchedWalletCount} 笔）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (unmatchedExpanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
+                }
             }
-            items(feed.unmatchedWallets, key = { "unmatched-${it.eventId}" }) { wallet ->
-                UnmatchedWalletCard(wallet)
+            if (unmatchedExpanded) {
+                items(feed.unmatchedWallets, key = { "unmatched-${it.eventId}" }) { wallet ->
+                    UnmatchedWalletCard(wallet)
+                }
             }
         }
-        if (feed.unmatchedWalletCount > feed.unmatchedWallets.size) {
+        if (unmatchedExpanded && feed.unmatchedWalletCount > feed.unmatchedWallets.size) {
             item {
                 Text(
                     "另有 ${feed.unmatchedWalletCount - feed.unmatchedWallets.size} 笔未匹配钱包记录未在此列出。",
@@ -258,7 +280,7 @@ private fun SameTransactionReviewScreen(
                 )
             }
         }
-        if (feed.unmatchedWalletCount > 0) {
+        if (unmatchedExpanded && feed.unmatchedWalletCount > 0) {
             item {
                 Text(
                     "这 ${feed.unmatchedWalletCount} 笔钱包记录没有同时满足来源、币种、金额、时间、方向和支付语义的招行候选，" +

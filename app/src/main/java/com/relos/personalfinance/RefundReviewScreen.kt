@@ -78,8 +78,9 @@ internal fun RefundReviewScreen(
                     Text("自动匹配退款", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "按现有退款规则一次确认确定性候选：同平台、同币种、同标准店名、时间窗与剩余额度都符合；" +
-                            "同店同额多候选只选唯一最近的一笔付款，最近距离并列时保留待核对（不按 eventId 任意挑一笔）；" +
-                            "金额不同或超出剩余额度的同样不自动。没有候选的退款会在下方单独显示。",
+                            "默认规则是「商户 + 币种 + 金额一致 + 就近」：存在精确金额候选时优先在其中选择唯一最近的一笔付款；" +
+                            "没有精确金额候选时才允许同商户部分退款规则，最近距离并列时保留待核对（不按 eventId 任意挑一笔）；" +
+                            "超出剩余额度的仍不自动。没有候选的退款会在下方单独显示。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

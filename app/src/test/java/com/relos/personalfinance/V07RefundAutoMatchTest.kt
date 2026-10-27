@@ -197,13 +197,14 @@ class V07RefundAutoMatchTest {
 
         val result = reconciliation.autoMatchRefunds()
 
-        assertEquals(0, result.matchedPairs)
-        assertEquals(1, result.ambiguousRefunds)
-        assertEquals(0, db.dao().eventLinkCount())
+        // v0.9.4：存在同店同币种同金额候选时，优先忽略更大金额的部分退款候选。
+        assertEquals(1, result.matchedPairs)
+        assertEquals(0, result.ambiguousRefunds)
+        assertEquals(1, db.dao().eventLinkCount())
         val review = reconciliation.refundReview()
-        assertTrue(review.matches.isEmpty())
+        assertEquals(1, review.matches.size)
         assertTrue(review.unmatched.isEmpty())
-        assertTrue(review.suggestions.any { it.refund.eventId == refund.eventId })
+        assertTrue(review.suggestions.none { it.refund.eventId == refund.eventId })
     }
 
     @Test

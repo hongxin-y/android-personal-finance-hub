@@ -85,11 +85,14 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
     val feed = if (rawFeed.demoMode == state.demoMode && rawFeed.filters == filters) rawFeed
         else TransactionFeed(demoMode = state.demoMode, filters = filters)
-    var details by remember { mutableStateOf<EventWithProvenance?>(null) }
-    var categoryEdit by remember { mutableStateOf<EventWithProvenance?>(null) }
-    var transferEdit by remember { mutableStateOf<EventWithProvenance?>(null) }
-    var fxOpen by remember { mutableStateOf(false) }
-    var statisticsFxOpen by remember { mutableStateOf(false) }
+    // Key transient sheets/dialogs by the active ledger.  This resets them
+    // synchronously when entering/leaving demo mode and avoids a late effect
+    // clearing a sheet immediately after the user opens it.
+    var details by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
+    var categoryEdit by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
+    var transferEdit by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
+    var fxOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var statisticsFxOpen by remember(state.demoMode) { mutableStateOf(false) }
     val fxPanel = rawFxPanel?.takeIf { it.demoMode == state.demoMode }
     val statisticsFx = rawStatisticsFx?.takeIf { it.demoMode == state.demoMode }
     val statistics = if (rawStatistics.demoMode == state.demoMode && rawStatistics.filters == statisticsFilters) rawStatistics
@@ -110,9 +113,6 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     }
     LaunchedEffect(state.notice) {
         state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() }
-    }
-    LaunchedEffect(state.demoMode) {
-        details = null; categoryEdit = null; transferEdit = null; fxOpen = false; statisticsFxOpen = false
     }
 
     Scaffold(
@@ -184,12 +184,14 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         refunds = refundReview,
                         onSameRefresh = { vm.refreshSameTransactions() },
                         onAutoMatch = vm::autoMatchSameTransactions,
+                        onConfirmAllSamePending = vm::confirmAllSamePending,
                         onUnlinkSameTransaction = vm::unlinkSameTransaction,
                         onManualSameTransaction = { event -> vm.openReconciliation(event, LinkKind.SAME_TRANSACTION) },
                         onRefundRefresh = { vm.refreshRefundSuggestions() },
                         onConfirmRefund = vm::confirmRefundSuggestion,
                         onManualRefund = vm::openReconciliation,
                         onAutoMatchRefund = vm::autoMatchRefunds,
+                        onConfirmAllRefunds = vm::confirmAllRefundSuggestions,
                     )
                     FinanceTab.IMPORT -> ImportTab(state, visibleSnapshot.counts, vm) { provider ->
                         pickerProvider = provider

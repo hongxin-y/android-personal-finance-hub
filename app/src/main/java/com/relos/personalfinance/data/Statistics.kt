@@ -21,6 +21,15 @@ enum class StatisticsRange(val label: String) {
     CUSTOM("自定义"),
 }
 
+/** 热力图的显示指标；金额指标始终限定在所选币种内。 */
+enum class StatisticsHeatmapMetric(val label: String) {
+    COUNT("笔数"),
+    AMOUNT("金额"),
+    NET_INCOME("净收入"),
+    INCOME("收入"),
+    EXPENSE("支出"),
+}
+
 /** 统计页使用的闭区间日期范围（`yyyy-MM-dd`）。 */
 data class StatisticsDateRange(val from: String, val to: String) {
     /** 面向用户的简短说明。 */
@@ -46,6 +55,8 @@ data class StatisticsFilters(
     val categoryId: String? = null,
     val excludeSelfTransfers: Boolean = true,
     val mode: SummaryMode = SummaryMode.PERSONAL,
+    val heatmapMetric: StatisticsHeatmapMetric = StatisticsHeatmapMetric.COUNT,
+    val heatmapCurrency: String? = null,
 ) {
     /** 下推到 SQL 的日期范围；`null` = 全部（不做日期过滤）。 */
     fun resolvedRange(today: LocalDate = LocalDate.now()): StatisticsDateRange? =
@@ -328,6 +339,8 @@ data class HeatmapCell(
     val count: Int,
     /** 0 = 无记录；1..4 为颜色分级（GitHub 风格）。 */
     val level: Int,
+    val valueDecimal: String = "0.00",
+    val currency: String? = null,
 )
 
 /** 热力图一列（一周，周一到周日；窗口外的日期为 null）。 */
@@ -346,6 +359,9 @@ data class StatisticsHeatmap(
     val lastDate: String = "",
     /** 窗口被截断（历史超过 [StatisticsHeatmapBuilder.MAX_WEEKS] 周）时为 true。 */
     val truncated: Boolean = false,
+    val metric: StatisticsHeatmapMetric = StatisticsHeatmapMetric.COUNT,
+    val currency: String? = null,
+    val maxValueDecimal: String = "0.00",
 ) {
     val isEmpty: Boolean get() = weeks.isEmpty()
 }
@@ -376,6 +392,8 @@ object StatisticsHeatmapBuilder {
         days: List<StatisticsDay>,
         range: StatisticsDateRange? = null,
         today: LocalDate = LocalDate.now(),
+        metric: StatisticsHeatmapMetric = StatisticsHeatmapMetric.COUNT,
+        currency: String? = null,
     ): StatisticsHeatmap {
         val counts = days.filter { it.hasKnownDate }.associate { it.date to it.includedCount }
         val known = counts.keys.sorted()
@@ -394,6 +412,8 @@ object StatisticsHeatmapBuilder {
             truncated = true
         }
         val alignedStart = start.with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val amountValues = days.filter { it.hasKnownDate }.associate { it.date to metricValue(it, metric, currency) }
+        val maxMetric = amountValues.values.maxOfOrNull { it.abs() } ?: BigDecimal.ZERO
         val maxCount = counts.values.maxOrNull() ?: 0
         val weeks = ArrayList<HeatmapWeek>()
         val labels = ArrayList<HeatmapMonthLabel>()
@@ -411,7 +431,10 @@ object StatisticsHeatmapBuilder {
                 }
                 val iso = date.toString()
                 val count = counts[iso] ?: 0
-                cells += HeatmapCell(date = iso, count = count, level = levelOf(count, maxCount))
+                val value = amountValues[iso] ?: BigDecimal.ZERO
+                val level = if (metric == StatisticsHeatmapMetric.COUNT) levelOf(count, maxCount)
+                else levelOfAmount(value.abs(), maxMetric)
+                cells += HeatmapCell(date = iso, count = count, level = level, valueDecimal = TransactionSummaryCalculator.formatDecimal(value), currency = currency)
                 if (date.dayOfMonth == 1) labelMonth = YearMonth.from(date)
             }
             // 第一列也补一个月份标签，否则开头可能没有月份说明。
@@ -433,6 +456,30 @@ object StatisticsHeatmapBuilder {
             firstDate = start.toString(),
             lastDate = end.toString(),
             truncated = truncated,
+            metric = metric,
+            currency = currency,
+            maxValueDecimal = TransactionSummaryCalculator.formatDecimal(maxMetric),
         )
+    }
+
+    private fun metricValue(day: StatisticsDay, metric: StatisticsHeatmapMetric, currency: String?): BigDecimal {
+        if (metric == StatisticsHeatmapMetric.COUNT) return BigDecimal(day.includedCount)
+        val amount = day.amounts.firstOrNull { currency == null || it.currency == currency } ?: return BigDecimal.ZERO
+        val income = BigDecimal(amount.incomeDecimal)
+        val expense = BigDecimal(amount.expenseDecimal)
+        return when (metric) {
+            StatisticsHeatmapMetric.AMOUNT -> income.add(expense)
+            StatisticsHeatmapMetric.NET_INCOME -> income.subtract(expense)
+            StatisticsHeatmapMetric.INCOME -> income
+            StatisticsHeatmapMetric.EXPENSE -> expense
+            StatisticsHeatmapMetric.COUNT -> BigDecimal.ZERO
+        }
+    }
+
+    private fun levelOfAmount(value: BigDecimal, max: BigDecimal): Int {
+        if (value.signum() <= 0) return 0
+        if (max.signum() <= 0) return 1
+        val ratio = value.divide(max, java.math.MathContext.DECIMAL64).toDouble().coerceIn(0.0, 1.0)
+        return (1 + (ratio * (LEVELS - 1)).toInt()).coerceIn(1, LEVELS)
     }
 }

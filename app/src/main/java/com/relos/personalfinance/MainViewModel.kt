@@ -97,6 +97,8 @@ data class TransactionFilters(
     val categoryId: String? = null,
     val month: String? = null,
     val search: String = "",
+    /** v0.9：收支方向筛选，null = 全部，IN = 仅收入，OUT = 仅支出。 */
+    val direction: String? = null,
     /** v0.8：只看某个商户（大小写不敏感子串匹配账单「交易对方」字段）。 */
     val merchant: String? = null,
     /** v0.8：只看本人互转（手动 SELF 或朝朝宝转入/转出）。 */
@@ -232,11 +234,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         combine(
             transactionsFor(mode).observeTransactions(
                 filter.providerId, filter.categoryId, filter.month, filter.search.trim(), limit,
-                filter.merchant, selfTransferOnly = filter.selfTransferOnly,
+                filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
             ),
             transactionsFor(mode).observeMatchingCount(
                 filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
-                filter.merchant, selfTransferOnly = filter.selfTransferOnly,
+                filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
             ),
             dao.availableMonthsFlow(),
         ) { events, count, months -> TransactionFeed(mode, filter, events, count, months, limit, false) }
@@ -250,7 +252,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         transactionsFor(request.demoMode).observeSummary(
             filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
             request.excludeSelfTransfers, mode = request.mode,
-            merchant = filter.merchant, selfTransferOnly = filter.selfTransferOnly,
+            merchant = filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
         )
             .map { request.copy(value = it, loading = false) }
             .onStart { emit(request) }
@@ -554,6 +556,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 一键确认退款整理页中已经有明确候选的待核对项；每项独立校验，失败不影响其他项。 */
+    fun confirmAllRefundSuggestions() {
+        val feed = _refundReview.value
+        val mode = demoMode.value
+        if (feed.loading || feed.autoMatching || feed.busyKey != null || feed.demoMode != mode || feed.suggestions.isEmpty()) return
+        _refundReview.value = feed.copy(autoMatching = true, error = null, message = null)
+        viewModelScope.launch {
+            var confirmed = 0
+            var skipped = 0
+            val safe = feed.suggestions.groupBy { it.refund.eventId }
+                .filterValues { it.size == 1 }
+                .values
+                .flatten()
+            skipped += feed.suggestions.size - safe.size
+            safe.forEach { suggestion ->
+                try {
+                    reconciliationFor(mode).confirm(LinkKind.REFUND, suggestion.payment.eventId, suggestion.refund.eventId)
+                    confirmed++
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    skipped++
+                }
+            }
+            if (demoMode.value == mode) {
+                _refundReview.value = _refundReview.value.copy(autoMatching = false)
+                refreshRefundSuggestions("一键确认退款完成：成功 $confirmed 组，跳过 $skipped 组；真正不唯一的候选仍待核对")
+                refreshSameTransactions()
+            }
+        }
+    }
+
     /**
      * 整理页「跨来源同笔」：读取已匹配对与候选不唯一的待核对组。只读，不写库。
      */
@@ -623,6 +657,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         error = error.message ?: "自动匹配失败，请重试",
                     )
                 }
+            }
+        }
+    }
+
+    /** 一键确认跨来源页中候选唯一的待匹配项；候选不唯一不会被选中。 */
+    fun confirmAllSamePending() {
+        val feed = _sameTransactions.value
+        val mode = demoMode.value
+        if (feed.loading || feed.busy || feed.demoMode != mode || feed.pending.isEmpty()) return
+        _sameTransactions.value = feed.copy(busy = true, error = null, message = null)
+        viewModelScope.launch {
+            var confirmed = 0
+            var skipped = 0
+            feed.pending.forEach { pending ->
+                try {
+                    reconciliationFor(mode).confirm(LinkKind.SAME_TRANSACTION, pending.wallet.eventId, pending.bank.eventId)
+                    confirmed++
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    skipped++
+                }
+            }
+            if (demoMode.value == mode) {
+                _sameTransactions.value = _sameTransactions.value.copy(busy = false)
+                refreshSameTransactions("一键确认跨来源同笔完成：成功 $confirmed 组，跳过 $skipped 组；真正不唯一的候选仍待核对")
+                refreshRefundSuggestions()
             }
         }
     }

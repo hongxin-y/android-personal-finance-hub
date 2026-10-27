@@ -68,7 +68,10 @@ data class SelfTransferStatus(
         get() = when {
             manual == SelfTransferDecision.SELF -> "本人互转（你已确认）"
             manual == SelfTransferDecision.NOT_SELF -> null
-            autoReason != null -> "本人互转（朝朝宝自动识别，未改写原始记录）"
+            // Keep the machine-readable reason for compatibility with callers that
+            // explain why the automatic projection was created.  User-facing
+            // surfaces intentionally render this as the ordinary "本人互转" label.
+            autoReason != null -> "本人互转（朝朝宝自动识别）"
             else -> null
         }
 
@@ -78,7 +81,7 @@ data class SelfTransferStatus(
             manual == SelfTransferDecision.SELF ->
                 "你已确认这是本人账户互转：勾选排除时不计入日常收支，原始金额/方向未改动。"
             manual == SelfTransferDecision.NOT_SELF -> null
-            autoReason != null -> "$autoReason；勾选排除时个人收支不计入，资金流水仍按原方向计入。"
+            autoReason != null -> "已按规则识别为本人互转，可在详情中取消；勾选排除时个人收支不计入，资金流水仍按原方向计入。"
             else -> null
         }
 }

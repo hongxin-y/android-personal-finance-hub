@@ -1,5 +1,6 @@
 package com.relos.personalfinance
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,6 +27,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.EventWithProvenance
@@ -79,6 +82,8 @@ internal fun OrganizeScreen(
     onConfirmRefund: (RefundSuggestion) -> Unit,
     onManualRefund: (EventWithProvenance) -> Unit,
     onAutoMatchRefund: () -> Unit = {},
+    onConfirmAllRefunds: () -> Unit = {},
+    onConfirmAllSamePending: () -> Unit = {},
 ) {
     var mode by remember { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
     Column(Modifier.fillMaxSize()) {
@@ -103,6 +108,7 @@ internal fun OrganizeScreen(
                 onAutoMatch = onAutoMatch,
                 onUnlink = onUnlinkSameTransaction,
                 onManual = onManualSameTransaction,
+                onConfirmAll = onConfirmAllSamePending,
             )
 
             OrganizeMode.REFUND -> RefundReviewScreen(
@@ -111,6 +117,7 @@ internal fun OrganizeScreen(
                 onConfirm = onConfirmRefund,
                 onManual = onManualRefund,
                 onAutoMatch = onAutoMatchRefund,
+                onConfirmAll = onConfirmAllRefunds,
             )
         }
     }
@@ -123,7 +130,9 @@ private fun SameTransactionReviewScreen(
     onAutoMatch: () -> Unit,
     onUnlink: (String) -> Unit,
     onManual: (EventWithProvenance) -> Unit,
+    onConfirmAll: () -> Unit,
 ) {
+    var matchedExpanded by remember { mutableStateOf(true) }
     LazyColumn(
         Modifier.fillMaxSize().testTag("same-transaction-review"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
@@ -186,18 +195,29 @@ private fun SameTransactionReviewScreen(
             }
         }
         if (feed.pairs.isNotEmpty()) {
-            item { Text("已匹配 ${feed.pairs.size} 组", style = MaterialTheme.typography.titleMedium) }
-            items(feed.pairs, key = { it.linkId }) { pair ->
-                MatchedPairCard(pair, enabled = !feed.busy, onUnlink = onUnlink)
+            item {
+                Row(
+                    Modifier.fillMaxWidth().testTag("same-matched-toggle")
+                        .clickable { matchedExpanded = !matchedExpanded }
+                        .semantics { contentDescription = if (matchedExpanded) "收起已匹配 ${feed.pairs.size} 组" else "展开已匹配 ${feed.pairs.size} 组" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("已匹配 ${feed.pairs.size} 组", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text(if (matchedExpanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            if (matchedExpanded) {
+                items(feed.pairs, key = { it.linkId }) { pair ->
+                    MatchedPairCard(pair, enabled = !feed.busy, onUnlink = onUnlink)
+                }
             }
         }
         if (feed.pending.isNotEmpty()) {
             item {
-                Text(
-                    "待匹配 · 候选唯一（${feed.pending.size} 组）",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("待匹配 · 候选唯一（${feed.pending.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Button(onClick = onConfirmAll, enabled = !feed.busy && !feed.loading, modifier = Modifier.testTag("same-confirm-all"), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("一键确认全部") }
+                }
             }
             items(feed.pending, key = { "${it.wallet.eventId}/${it.bank.eventId}" }) { pending ->
                 PendingPairCard(pending, enabled = !feed.busy, onManual = onManual)

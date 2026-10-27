@@ -1,6 +1,7 @@
 package com.relos.personalfinance
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.EventWithProvenance
@@ -55,8 +58,10 @@ internal fun RefundReviewScreen(
     onConfirm: (RefundSuggestion) -> Unit,
     onManual: (EventWithProvenance) -> Unit,
     onAutoMatch: () -> Unit = {},
+    onConfirmAll: () -> Unit = {},
 ) {
     var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
+    var matchesExpanded by remember { mutableStateOf(true) }
     LazyColumn(Modifier.fillMaxSize().testTag("refund-suggestions"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -91,9 +96,27 @@ internal fun RefundReviewScreen(
         feed.error?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) } }
         feed.message?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) } }
         if (feed.matches.isNotEmpty()) {
-            item { Text("已匹配退款（${feed.matches.size} 组）", style = MaterialTheme.typography.titleMedium) }
-            items(feed.matches, key = { it.linkId }) { match ->
-                RefundMatchCard(match)
+            item {
+                Row(
+                    Modifier.fillMaxWidth().testTag("refund-matched-toggle")
+                        .clickable { matchesExpanded = !matchesExpanded }
+                        .semantics { contentDescription = if (matchesExpanded) "收起已匹配退款 ${feed.matches.size} 组" else "展开已匹配退款 ${feed.matches.size} 组" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("已匹配退款（${feed.matches.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text(if (matchesExpanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            if (matchesExpanded) items(feed.matches, key = { it.linkId }) { match ->
+                    RefundMatchCard(match)
+                }
+        }
+        if (feed.suggestions.isNotEmpty()) {
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("待核对候选（${feed.suggestions.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Button(onClick = onConfirmAll, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, modifier = Modifier.testTag("refund-confirm-all"), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("一键确认全部唯一候选") }
+                }
             }
         }
         if (feed.unmatched.isNotEmpty()) {
@@ -107,9 +130,6 @@ internal fun RefundReviewScreen(
             items(feed.unmatched, key = { it.refund.eventId }) { unmatched ->
                 UnmatchedRefundCard(unmatched, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, onManual = onManual)
             }
-        }
-        if (feed.suggestions.isNotEmpty()) {
-            item { Text("待核对候选（${feed.suggestions.size} 组）", style = MaterialTheme.typography.titleMedium) }
         }
         if (!feed.loading && !feed.autoMatching && feed.suggestions.isEmpty() && feed.matches.isEmpty() && feed.unmatched.isEmpty()) item {
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {

@@ -19,11 +19,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -305,6 +305,13 @@ internal fun TransactionsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             FilterMenu(
+                label = when (filters.direction) { "IN" -> "仅收入"; "OUT" -> "仅支出"; else -> "全部收支" },
+                options = listOf(null to "全部收支", "IN" to "仅收入", "OUT" to "仅支出"),
+                selected = filters.direction,
+                onSelected = { onFilters(filters.copy(direction = it)) },
+            )
+            Spacer(Modifier.width(8.dp))
+            FilterMenu(
                 label = filters.month?.replace("-", "年")?.plus("月") ?: "全部月份",
                 options = listOf(null to "全部月份") + feed.months.map { it to it.replace("-", "年") + "月" },
                 selected = filters.month,
@@ -321,7 +328,7 @@ internal fun TransactionsScreen(
             }
         }
         // v0.8：商户筛选与「只看本人互转」都下推 SQL；点 chip 上的 ✕ 或「重置」恢复全部。
-        if (filters.merchant != null || filters.selfTransferOnly) {
+        if (filters.merchant != null || filters.selfTransferOnly || filters.direction != null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -341,6 +348,14 @@ internal fun TransactionsScreen(
                         onClick = { onFilters(filters.copy(selfTransferOnly = false)) },
                         label = { Text("只看本人互转 ✕") },
                         modifier = Modifier.testTag("filter-chip-self-transfer"),
+                    )
+                }
+                filters.direction?.let { direction ->
+                    FilterChip(
+                        selected = true,
+                        onClick = { onFilters(filters.copy(direction = null)) },
+                        label = { Text(if (direction == "IN") "仅收入 ✕" else "仅支出 ✕") },
+                        modifier = Modifier.testTag("filter-chip-direction"),
                     )
                 }
             }
@@ -563,7 +578,7 @@ private fun TransactionRow(
                     Text(
                             when {
                                 selfStatus.manual == com.relos.personalfinance.data.SelfTransferDecision.SELF -> "本人互转 ✓"
-                                selfStatus.isAutomaticOnly -> "本人互转（朝朝宝）✓"
+                                selfStatus.isAutomaticOnly -> "本人互转 ✓"
                                 hasTransferBadge -> "疑似本人互转 ›"
                                 else -> "标记自己转账 ›"
                             },
@@ -642,8 +657,9 @@ internal fun TransactionDetailsSheet(
             DetailLine("本人互转标记", when (event.selfTransferDecision) {
                 "SELF" -> "已确认为本人账户互转"
                 "NOT_SELF" -> "已确认为非本人互转"
-                else -> SelfTransferProjection.of(event).label
-                    ?: if (SelfTransferRules.suggestion(event) != null) "疑似本人互转，待你确认" else "未标记，点击设置"
+                else -> SelfTransferProjection.of(event).let { status ->
+                    if (status.isSelf) "本人互转" else status.label
+                } ?: if (SelfTransferRules.suggestion(event) != null) "疑似本人互转，待你确认" else "未标记，点击设置"
             }, onClick = onEditSelfTransfer)
             DetailLine("交易时间", event.occurredAtText)
             DetailLine("平台", TransactionPresentation.sourceLabel(event))

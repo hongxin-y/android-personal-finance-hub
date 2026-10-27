@@ -56,6 +56,7 @@ import com.relos.personalfinance.data.StatisticsFilters
 import com.relos.personalfinance.data.StatisticsGroup
 import com.relos.personalfinance.data.StatisticsHeatmap
 import com.relos.personalfinance.data.StatisticsHeatmapBuilder
+import com.relos.personalfinance.data.StatisticsHeatmapMetric
 import com.relos.personalfinance.data.StatisticsRange
 import com.relos.personalfinance.data.StatisticsSnapshot
 import com.relos.personalfinance.data.SummaryMode
@@ -134,16 +135,20 @@ internal fun StatisticsScreen(
             )
         }
         item {
+            HeatmapControls(snapshot = snapshot, filters = filters, onFilters = onFilters)
+        }
+        item {
             HeatmapCard(
                 snapshot = snapshot,
                 dateRange = feed.dateRange,
                 loading = feed.loading,
+                filters = filters,
             )
         }
         item {
             GroupChartCard(
                 snapshot = snapshot,
-                mode = groupMode,
+                mode = if (filters.merchant.isNotBlank()) StatisticsGroupMode.MERCHANT else groupMode,
                 onMode = { groupMode = it },
                 onOpenMerchant = onOpenMerchant,
                 currencyMode = filters.mode,
@@ -156,6 +161,49 @@ internal fun StatisticsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun HeatmapControls(
+    snapshot: StatisticsSnapshot,
+    filters: StatisticsFilters,
+    onFilters: (StatisticsFilters) -> Unit,
+) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("热力图指标", style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatisticsHeatmapMetric.entries.forEach { metric ->
+                    FilterChip(
+                        selected = filters.heatmapMetric == metric,
+                        onClick = { onFilters(filters.copy(heatmapMetric = metric)) },
+                        label = { Text(metric.label) },
+                        modifier = Modifier.testTag("statistics-heatmap-metric-${metric.name}"),
+                    )
+                }
+            }
+            if (filters.heatmapMetric != StatisticsHeatmapMetric.COUNT) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("币种", style = MaterialTheme.typography.bodySmall)
+                    val currencies = snapshot.currencies.map { it.currency }.distinct()
+                    currencies.forEach { currency ->
+                        FilterChip(
+                            selected = (filters.heatmapCurrency ?: currencies.firstOrNull()) == currency,
+                            onClick = { onFilters(filters.copy(heatmapCurrency = currency)) },
+                            label = { Text(currency) },
+                            modifier = Modifier.testTag("statistics-heatmap-currency-$currency"),
+                        )
+                    }
+                    if (currencies.isEmpty()) Text("暂无币种", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(
+                    "金额指标只显示选定币种，不把不同币种直接相加。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -488,9 +536,9 @@ private val HEATMAP_COLORS = listOf(
 )
 
 @Composable
-private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateRange?, loading: Boolean) {
-    val heatmap = remember(snapshot, dateRange) {
-        StatisticsHeatmapBuilder.build(snapshot.days, dateRange)
+private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateRange?, loading: Boolean, filters: StatisticsFilters) {
+    val heatmap = remember(snapshot, dateRange, filters.heatmapMetric, filters.heatmapCurrency) {
+        StatisticsHeatmapBuilder.build(snapshot.days, dateRange, metric = filters.heatmapMetric, currency = filters.heatmapCurrency ?: snapshot.currencies.firstOrNull()?.currency)
     }
     Surface(
         Modifier.fillMaxWidth().testTag("statistics-heatmap"),
@@ -498,10 +546,11 @@ private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateR
         color = MaterialTheme.colorScheme.surface,
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("每日热度", style = MaterialTheme.typography.titleSmall)
+            Text("每日热度 · ${heatmap.metric.label}${heatmap.currency?.let { " · $it" } ?: ""}", style = MaterialTheme.typography.titleSmall)
             Text(
-                if (heatmap.maxCount > 0) {
-                    "颜色深浅 = 当日计入笔数（最多 ${heatmap.maxCount} 笔 · 合计 ${heatmap.totalCount} 笔）"
+                if (heatmap.maxCount > 0 || heatmap.maxValueDecimal != "0.00") {
+                    if (heatmap.metric == StatisticsHeatmapMetric.COUNT) "颜色深浅 = 当日计入笔数（最多 ${heatmap.maxCount} 笔 · 合计 ${heatmap.totalCount} 笔）"
+                    else "颜色深浅 = 当日${heatmap.metric.label}绝对值；示例值按${heatmap.currency ?: "所选币种"}显示"
                 } else {
                     "当前范围内没有可计入的记录"
                 },
@@ -560,7 +609,7 @@ private fun HeatmapGrid(heatmap: StatisticsHeatmap) {
                                     contentDescription = when {
                                         day == null -> "无数据"
                                         day.count == 0 -> "${day.date} 没有计入记录"
-                                        else -> "${day.date} ${day.count} 笔"
+                                        else -> if (heatmap.metric == StatisticsHeatmapMetric.COUNT) "${day.date} ${day.count} 笔" else "${day.date} ${heatmap.metric.label} ${day.valueDecimal} ${day.currency.orEmpty()}"
                                     }
                                 },
                         )

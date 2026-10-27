@@ -146,6 +146,27 @@ class TransactionUiTest {
     }
 
     @Test
+    fun categoryPickerCanApplySelectionToExactMerchant() {
+        var edit by mutableStateOf<EventWithProvenance?>(sampleFeed().events.first())
+        var bulk: TransactionCategory? = null
+        compose.setContent {
+            FinanceTheme {
+                edit?.let { event ->
+                    CategoryPickerSheet(
+                        event = event,
+                        onDismiss = { edit = null },
+                        onSelectForMerchant = { bulk = it; edit = null },
+                    ) { edit = null }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("bulk-merchant-category").performClick()
+        compose.onNodeWithText("购物").performClick()
+        compose.runOnIdle { assertEquals(TransactionCategory.SHOPPING, bulk) }
+    }
+
+    @Test
     fun searchAndMonthSelectionPassTheUsersFilters() {
         var filters by mutableStateOf(TransactionFilters())
         compose.setContent {

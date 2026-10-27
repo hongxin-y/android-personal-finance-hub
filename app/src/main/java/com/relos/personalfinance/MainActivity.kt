@@ -214,17 +214,23 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     }
     categoryEdit?.let { original ->
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
-        CategoryPickerSheet(event, onDismiss = { categoryEdit = null }, onSelfTransfer = { categoryEdit = null; transferEdit = event }) { category ->
+        CategoryPickerSheet(event, onDismiss = { categoryEdit = null }, onSelfTransfer = { categoryEdit = null; transferEdit = event }, onSelect = { category ->
             categoryEdit = null
             vm.setCategory(event.eventId, category)
-        }
+        }, onSelectForMerchant = { category ->
+            categoryEdit = null
+            vm.setCategoryForMerchant(event.merchant, category)
+        })
     }
     transferEdit?.let { original ->
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
-        SelfTransferSheet(event, onDismiss = { transferEdit = null }) { decision ->
+        SelfTransferSheet(event, onDismiss = { transferEdit = null }, onSelect = { decision ->
             transferEdit = null
             vm.setSelfTransfer(event.eventId, decision)
-        }
+        }, onSelectForMerchant = { decision ->
+            transferEdit = null
+            vm.setSelfTransferForMerchant(event.merchant, decision)
+        })
     }
     reconciliation?.takeIf { it.demoMode == state.demoMode }?.let { current ->
         ReconciliationSheet(current, vm::closeReconciliation, vm::setReconciliationKind, vm::searchReconciliation, vm::confirmReconciliation, vm::unlinkReconciliation)

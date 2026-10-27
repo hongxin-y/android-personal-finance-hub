@@ -80,6 +80,25 @@ class TransactionRepository(
         }
     }
 
+    /** 将分类覆盖应用到交易对方名称完全相同的全部记录。 */
+    suspend fun setCategoryForMerchant(merchant: String, category: TransactionCategory?) {
+        val exactMerchant = merchant.trim()
+        if (exactMerchant.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val dao = database.dao()
+                val ids = dao.eventIdsByMerchant(exactMerchant)
+                if (ids.isEmpty()) return@withTransaction
+                if (category == null) {
+                    dao.deleteEventCategoriesByMerchant(exactMerchant)
+                } else {
+                    val now = clock()
+                    dao.upsertEventCategories(ids.map { id -> EventCategoryEntity(id, category.name, now) })
+                }
+            }
+        }
+    }
+
     /**
      * 设置或清除「本人账户互转」决定。
      *
@@ -118,6 +137,33 @@ class TransactionRepository(
                             updatedAtEpochMs = clock(),
                         ),
                     )
+                }
+            }
+        }
+    }
+
+    /** 将本人互转决定应用到交易对方名称完全相同的全部记录。 */
+    suspend fun setSelfTransferForMerchant(merchant: String, decision: SelfTransferDecision?) {
+        val exactMerchant = merchant.trim()
+        if (exactMerchant.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val dao = database.dao()
+                val ids = dao.eventIdsByMerchant(exactMerchant)
+                if (ids.isEmpty()) return@withTransaction
+                if (decision == SelfTransferDecision.SELF) {
+                    val linked = ids.count { dao.eventLinkCountOf(it) > 0 }
+                    if (linked > 0) {
+                        throw ReconciliationException(
+                            "商户「$exactMerchant」有 $linked 笔记录已参与退款或跨来源关联，请先取消关联再批量标记",
+                        )
+                    }
+                }
+                if (decision == null) {
+                    dao.deleteEventTransfersByMerchant(exactMerchant)
+                } else {
+                    val now = clock()
+                    dao.upsertEventTransfers(ids.map { id -> EventTransferEntity(id, decision.name, now) })
                 }
             }
         }

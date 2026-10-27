@@ -790,6 +790,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setSelfTransferForMerchant(merchant: String, decision: SelfTransferDecision?) {
+        val exactMerchant = merchant.trim()
+        if (_state.value.transferSavingId != null || exactMerchant.isEmpty()) return
+        val mode = demoMode.value
+        _state.value = _state.value.copy(transferSavingId = "merchant:$exactMerchant")
+        viewModelScope.launch {
+            try {
+                transactionsFor(mode).setSelfTransferForMerchant(exactMerchant, decision)
+                if (demoMode.value == mode) _state.value = _state.value.copy(
+                    notice = when (decision) {
+                        SelfTransferDecision.SELF -> "已将本人互转标记应用到商户「$exactMerchant」的全部记录"
+                        SelfTransferDecision.NOT_SELF -> "已将非本人互转标记应用到商户「$exactMerchant」的全部记录"
+                        null -> "已恢复商户「$exactMerchant」全部记录的自动提示"
+                    },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (demoMode.value == mode) _state.value = _state.value.copy(notice = "批量本人互转标记未保存：${error.message ?: "请重试"}")
+            } finally {
+                if (demoMode.value == mode) _state.value = _state.value.copy(transferSavingId = null)
+            }
+        }
+    }
+
     fun setCategory(eventId: String, category: TransactionCategory?) {
         if (_state.value.categorySavingId != null) return
         val mode = demoMode.value
@@ -804,6 +829,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.value = _state.value.copy(notice = "分类未保存：${error.message ?: "请重试"}")
             } finally {
                 _state.value = _state.value.copy(categorySavingId = null)
+            }
+        }
+    }
+
+    fun setCategoryForMerchant(merchant: String, category: TransactionCategory?) {
+        val exactMerchant = merchant.trim()
+        if (_state.value.categorySavingId != null || exactMerchant.isEmpty()) return
+        val mode = demoMode.value
+        _state.value = _state.value.copy(categorySavingId = "merchant:$exactMerchant")
+        viewModelScope.launch {
+            try {
+                transactionsFor(mode).setCategoryForMerchant(exactMerchant, category)
+                if (demoMode.value == mode) _state.value = _state.value.copy(
+                    notice = if (category == null) "已恢复商户「$exactMerchant」全部记录的自动分类" else "已将分类应用到商户「$exactMerchant」的全部记录",
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (demoMode.value == mode) _state.value = _state.value.copy(notice = "批量分类未保存：${error.message ?: "请重试"}")
+            } finally {
+                if (demoMode.value == mode) _state.value = _state.value.copy(categorySavingId = null)
             }
         }
     }

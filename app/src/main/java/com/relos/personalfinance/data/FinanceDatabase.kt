@@ -653,8 +653,14 @@ interface FinanceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEventCategory(category: EventCategoryEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEventCategories(categories: List<EventCategoryEntity>)
+
     @Query("DELETE FROM event_categories WHERE eventId = :eventId")
     suspend fun deleteEventCategory(eventId: String): Int
+
+    @Query("DELETE FROM event_categories WHERE eventId IN (SELECT eventId FROM normalized_events WHERE merchant = :merchant)")
+    suspend fun deleteEventCategoriesByMerchant(merchant: String): Int
 
     /**
      * 写入/覆盖用户的本人互转决定（[EventTransferEntity.decision] = SELF / NOT_SELF）。
@@ -663,9 +669,18 @@ interface FinanceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEventTransfer(transfer: EventTransferEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEventTransfers(transfers: List<EventTransferEntity>)
+
     /** 清除决定：回到「未决定」，提示规则可以再次生效。 */
     @Query("DELETE FROM event_transfers WHERE eventId = :eventId")
     suspend fun deleteEventTransfer(eventId: String): Int
+
+    @Query("DELETE FROM event_transfers WHERE eventId IN (SELECT eventId FROM normalized_events WHERE merchant = :merchant)")
+    suspend fun deleteEventTransfersByMerchant(merchant: String): Int
+
+    @Query("SELECT eventId FROM normalized_events WHERE merchant = :merchant ORDER BY eventId ASC")
+    suspend fun eventIdsByMerchant(merchant: String): List<String>
 
     @Query("SELECT COUNT(*) FROM event_transfers")
     suspend fun eventTransferCount(): Int

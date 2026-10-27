@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -680,7 +681,21 @@ private fun DetailLine(label: String, value: String, onClick: (() -> Unit)? = nu
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun CategoryPickerSheet(event: EventWithProvenance, onDismiss: () -> Unit, onSelfTransfer: (() -> Unit)? = null, onSelect: (TransactionCategory?) -> Unit) {
+internal fun CategoryPickerSheet(
+    event: EventWithProvenance,
+    onDismiss: () -> Unit,
+    onSelfTransfer: (() -> Unit)? = null,
+    onSelectForMerchant: ((TransactionCategory?) -> Unit)? = null,
+    onSelect: (TransactionCategory?) -> Unit,
+) {
+    var applyToMerchant by rememberSaveable(event.eventId) { mutableStateOf(false) }
+    fun choose(category: TransactionCategory?) {
+        if (applyToMerchant && event.merchant.trim().isNotEmpty() && onSelectForMerchant != null) {
+            onSelectForMerchant(category)
+        } else {
+            onSelect(category)
+        }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
             Text("修改分类", style = MaterialTheme.typography.titleLarge)
@@ -688,15 +703,21 @@ internal fun CategoryPickerSheet(event: EventWithProvenance, onDismiss: () -> Un
                 OutlinedButton(onClick = onMark, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) { Text("自己转账：设置统计标记") }
             }
             Text(TransactionPresentation.title(event), Modifier.padding(top = 4.dp, bottom = 20.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (onSelectForMerchant != null && event.merchant.trim().isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().testTag("bulk-merchant-category").clickable { applyToMerchant = !applyToMerchant }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = applyToMerchant, onCheckedChange = { applyToMerchant = it })
+                    Text("同时应用到商户「${event.merchant.trim()}」的全部记录（按名称精确匹配）", style = MaterialTheme.typography.bodySmall)
+                }
+            }
             LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(TransactionCategory.entries) { category ->
                     val selected = category.name == event.effectiveCategory
-                    Surface(onClick = { onSelect(category) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                    Surface(onClick = { choose(category) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
                         Text(category.label + if (selected) " ✓" else "", Modifier.padding(vertical = 16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
                     }
                 }
             }
-            TextButton(onClick = { onSelect(null) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("恢复账单 / 自动分类") }
+            TextButton(onClick = { choose(null) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("恢复账单 / 自动分类") }
             Text("手动分类只修改用途标签，原始账单和金额保持不变。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

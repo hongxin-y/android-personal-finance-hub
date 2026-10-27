@@ -157,6 +157,29 @@ class SelfTransferDataTest {
     }
 
     @Test
+    fun bulkCategoryAndSelfTransferApplyOnlyToExactMerchantAndCanBeCleared() = runBlocking {
+        val rows = defaultRows + Row("2026-10-04 12:00:00", "示例面馆", "18.00", "wx-food-2", transactionType = "商户消费", status = "支付成功")
+        importCsv(wechatCsv(rows))
+
+        transactions.setCategoryForMerchant("示例面馆", TransactionCategory.SHOPPING)
+        val foodRows = events().filter { it.merchant == "示例面馆" }
+        assertEquals(2, foodRows.size)
+        assertTrue(foodRows.all { it.effectiveCategory == TransactionCategory.SHOPPING.name })
+        assertEquals(2, db.dao().eventCategoryCount())
+        assertEquals(TransactionCategory.TRANSFER.name, events().single { it.merchant == "本人账户 示例用户" }.effectiveCategory)
+
+        transactions.setSelfTransferForMerchant("示例面馆", SelfTransferDecision.NOT_SELF)
+        assertEquals(2, events().count { it.merchant == "示例面馆" && it.selfTransferDecision == SelfTransferDecision.NOT_SELF.name })
+        assertEquals(2, db.dao().eventTransferCount())
+
+        transactions.setCategoryForMerchant("示例面馆", null)
+        transactions.setSelfTransferForMerchant("示例面馆", null)
+        assertTrue(events().filter { it.merchant == "示例面馆" }.all { it.manualCategory == null && it.selfTransferDecision == null })
+        assertEquals(0, db.dao().eventCategoryCount())
+        assertEquals(0, db.dao().eventTransferCount())
+    }
+
+    @Test
     fun decisionSurvivesReimportMetadataBackfillAndDatabaseReopen() = runBlocking {
         val name = "self-transfer-${System.nanoTime()}.db"
         val fileDb = FinanceDatabase.open(context, name)

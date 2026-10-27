@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -192,17 +193,36 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean, exc
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SelfTransferSheet(event: EventWithProvenance, onDismiss: () -> Unit, onSelect: (SelfTransferDecision?) -> Unit) {
+internal fun SelfTransferSheet(
+    event: EventWithProvenance,
+    onDismiss: () -> Unit,
+    onSelectForMerchant: ((SelfTransferDecision?) -> Unit)? = null,
+    onSelect: (SelfTransferDecision?) -> Unit,
+) {
     val suggestion = SelfTransferRules.suggestion(event)
+    var applyToMerchant by rememberSaveable(event.eventId) { mutableStateOf(false) }
+    fun choose(decision: SelfTransferDecision?) {
+        if (applyToMerchant && event.merchant.trim().isNotEmpty() && onSelectForMerchant != null) {
+            onSelectForMerchant(decision)
+        } else {
+            onSelect(decision)
+        }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("自己账户间转账", style = MaterialTheme.typography.titleLarge)
             Text(TransactionPresentation.title(event), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (suggestion != null) Text("待确认提示：$suggestion", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             Text("用于自己不同账户之间的资金移动，例如银行卡与微信零钱之间转钱。用途分类仍单独保留。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TransferDecisionOption("确认为本人账户互转", "排除开关开启时，不计入收支汇总", event.selfTransferDecision == "SELF") { onSelect(SelfTransferDecision.SELF) }
-            TransferDecisionOption("不是本人互转", "保留普通收支，不再提示这条记录", event.selfTransferDecision == "NOT_SELF") { onSelect(SelfTransferDecision.NOT_SELF) }
-            TextButton(onClick = { onSelect(null) }, modifier = Modifier.fillMaxWidth()) { Text("恢复自动提示") }
+            if (onSelectForMerchant != null && event.merchant.trim().isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().clickable { applyToMerchant = !applyToMerchant }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = applyToMerchant, onCheckedChange = { applyToMerchant = it })
+                    Text("同时应用到商户「${event.merchant.trim()}」的全部记录（按名称精确匹配）", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            TransferDecisionOption("确认为本人账户互转", "排除开关开启时，不计入收支汇总", event.selfTransferDecision == "SELF") { choose(SelfTransferDecision.SELF) }
+            TransferDecisionOption("不是本人互转", "保留普通收支，不再提示这条记录", event.selfTransferDecision == "NOT_SELF") { choose(SelfTransferDecision.NOT_SELF) }
+            TextButton(onClick = { choose(null) }, modifier = Modifier.fillMaxWidth()) { Text("恢复自动提示") }
             Text("未确认的疑似互转不会自动排除。若转出和转入各有一条记录，请分别标记。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

@@ -268,9 +268,8 @@ object TransactionSummaryCalculator {
                 continue
             }
 
-            // 个人口径下，只有用户明确打开“只看本人互转”时，才把筛选出来的
-            // 自动/手动本人互转按原始方向汇总，保证列表筛选与顶部金额一致；
-            // 普通全量收支仍保留本金划转单列，避免把账户内部循环混入日常收支。
+            // 只看本人互转时，未勾选排除的自动/手动本人互转按原始方向汇总，
+            // 保证筛选后的列表与顶部金额一致；全量个人收支仍把本金循环单列。
             if (selfTransferOnly && !excludeSelfTransfers && selfStatus.isSelf) {
                 val eligibleSelf = StatementFlowEligibility.evaluate(row)
                 if (eligibleSelf != null) {

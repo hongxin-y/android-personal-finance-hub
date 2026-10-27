@@ -60,10 +60,13 @@ import com.relos.personalfinance.data.HeatmapCell
 import com.relos.personalfinance.data.StatisticsHeatmap
 import com.relos.personalfinance.data.StatisticsHeatmapBuilder
 import com.relos.personalfinance.data.StatisticsHeatmapMetric
+import com.relos.personalfinance.data.StatisticsGroupMode
+import com.relos.personalfinance.data.StatisticsChartMetric
 import com.relos.personalfinance.data.StatisticsRange
 import com.relos.personalfinance.data.StatisticsSnapshot
 import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.data.TransactionCategory
+import com.relos.personalfinance.data.TransactionSummaryCalculator
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -88,6 +91,7 @@ internal fun StatisticsScreen(
     onFilters: (StatisticsFilters) -> Unit,
     onReset: () -> Unit,
     onOpenMerchant: (String) -> Unit,
+    onOpenCategory: (String) -> Unit = {},
     onFxOpen: () -> Unit = {},
     onOpenMerchantConfig: () -> Unit = {},
 ) {
@@ -155,6 +159,7 @@ internal fun StatisticsScreen(
                 mode = if (filters.merchant.isNotBlank()) StatisticsGroupMode.MERCHANT else groupMode,
                 onMode = { groupMode = it },
                 onOpenMerchant = onOpenMerchant,
+                onOpenCategory = onOpenCategory,
                 currencyMode = filters.mode,
             )
         }
@@ -252,8 +257,6 @@ private fun HeatmapControls(
 }
 
 /** 汇总图的分组维度。 */
-private enum class StatisticsGroupMode(val label: String) { CATEGORY("按分类"), MERCHANT("按商户") }
-
 @Composable
 private fun FilterCard(
     filters: StatisticsFilters,
@@ -634,7 +637,11 @@ private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateR
                         Text("收入 ${TransactionPresentation.currencyAmount(day.incomeDecimal, day.currency)}")
                         Text("支出 ${TransactionPresentation.currencyAmount(day.expenseDecimal, day.currency)}")
                         Text("净收入 ${signedCurrencyAmount(BigDecimal(day.incomeDecimal).subtract(BigDecimal(day.expenseDecimal)).toPlainString(), day.currency)}")
-                        Text("当前指标：${heatmap.metric.label} ${TransactionPresentation.currencyAmount(day.valueDecimal, day.currency)}")
+                        if (heatmap.metric == StatisticsHeatmapMetric.COUNT) {
+                            Text("当前指标：${day.count} 笔")
+                        } else {
+                            Text("当前指标：${heatmap.metric.label} ${TransactionPresentation.currencyAmount(day.valueDecimal, day.currency)}")
+                        }
                     }
                 }
             },
@@ -717,10 +724,16 @@ private fun GroupChartCard(
     mode: StatisticsGroupMode,
     onMode: (StatisticsGroupMode) -> Unit,
     onOpenMerchant: (String) -> Unit,
+    onOpenCategory: (String) -> Unit,
     currencyMode: SummaryMode,
 ) {
+    var metric by remember { mutableStateOf(StatisticsChartMetric.EXPENSE) }
     val groups: List<StatisticsGroup> =
-        if (mode == StatisticsGroupMode.CATEGORY) snapshot.categories else snapshot.merchants
+        when (mode) {
+            StatisticsGroupMode.CATEGORY -> snapshot.categories
+            StatisticsGroupMode.MERCHANT -> snapshot.merchants
+            StatisticsGroupMode.CHANNEL -> snapshot.channels
+        }
     Surface(
         Modifier.fillMaxWidth().testTag("statistics-groups"),
         shape = RoundedCornerShape(18.dp),
@@ -742,6 +755,17 @@ private fun GroupChartCard(
                     )
                 }
             }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("指标", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                StatisticsChartMetric.entries.forEach { item ->
+                    FilterChip(
+                        selected = metric == item,
+                        onClick = { metric = item },
+                        label = { Text(item.label, fontSize = 11.sp) },
+                        modifier = Modifier.testTag("statistics-chart-${item.name}"),
+                    )
+                }
+            }
             if (groups.isEmpty()) {
                 Text(
                     "没有可汇总的分组：换个时间段或清空筛选试试。",
@@ -749,12 +773,17 @@ private fun GroupChartCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            val maxExpense = groups.maxOfOrNull { it.primaryExpense } ?: BigDecimal.ZERO
+            val maxValue = groups.maxOfOrNull { groupMetric(it, metric).abs() } ?: BigDecimal.ZERO
             groups.take(12).forEach { group ->
                 GroupBar(
                     group = group,
-                    maxExpense = maxExpense,
-                    onClick = if (mode == StatisticsGroupMode.MERCHANT) ({ onOpenMerchant(group.key) }) else null,
+                    metric = metric,
+                    maxValue = maxValue,
+                    onClick = when (mode) {
+                        StatisticsGroupMode.MERCHANT -> ({ onOpenMerchant(group.key) })
+                        StatisticsGroupMode.CATEGORY -> ({ onOpenCategory(group.key) })
+                        StatisticsGroupMode.CHANNEL -> null
+                    },
                 )
             }
             if (groups.size > 12) {
@@ -769,9 +798,23 @@ private fun GroupChartCard(
 }
 
 @Composable
-private fun GroupBar(group: StatisticsGroup, maxExpense: BigDecimal, onClick: (() -> Unit)?) {
+private fun groupMetric(group: StatisticsGroup, metric: StatisticsChartMetric): BigDecimal = when (metric) {
+    StatisticsChartMetric.INCOME -> group.primaryIncome
+    StatisticsChartMetric.EXPENSE -> group.primaryExpense
+    StatisticsChartMetric.NET_INCOME -> group.primaryIncome.subtract(group.primaryExpense)
+}
+
+@Composable
+private fun GroupBar(group: StatisticsGroup, metric: StatisticsChartMetric, maxValue: BigDecimal, onClick: (() -> Unit)?) {
     val primary = group.amounts.firstOrNull()
-    val fraction = StatisticsCalculator.barFraction(group.primaryExpense, maxExpense)
+    val amount = primary?.let {
+        when (metric) {
+            StatisticsChartMetric.INCOME -> BigDecimal(it.incomeDecimal)
+            StatisticsChartMetric.EXPENSE -> BigDecimal(it.expenseDecimal)
+            StatisticsChartMetric.NET_INCOME -> BigDecimal(it.incomeDecimal).subtract(BigDecimal(it.expenseDecimal))
+        }
+    } ?: BigDecimal.ZERO
+    val fraction = StatisticsCalculator.barFraction(amount.abs(), maxValue)
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -782,7 +825,7 @@ private fun GroupBar(group: StatisticsGroup, maxExpense: BigDecimal, onClick: ((
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                "${group.includedCount} 笔" + (primary?.let { " · ${it.currency} 支出 ${it.expenseDecimal}" } ?: ""),
+                "${group.includedCount} 笔" + (primary?.let { " · ${it.currency} ${metric.label} ${TransactionSummaryCalculator.formatDecimal(amount)}" } ?: ""),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -804,14 +847,21 @@ private fun GroupBar(group: StatisticsGroup, maxExpense: BigDecimal, onClick: ((
         }
         if (group.amounts.size > 1) {
             Text(
-                group.amounts.drop(1).joinToString(" · ") { "${it.currency} 支出 ${it.expenseDecimal}" },
+                group.amounts.drop(1).joinToString(" · ") { other ->
+                    val otherAmount = when (metric) {
+                        StatisticsChartMetric.INCOME -> BigDecimal(other.incomeDecimal)
+                        StatisticsChartMetric.EXPENSE -> BigDecimal(other.expenseDecimal)
+                        StatisticsChartMetric.NET_INCOME -> BigDecimal(other.incomeDecimal).subtract(BigDecimal(other.expenseDecimal))
+                    }
+                    "${other.currency} ${metric.label} ${TransactionSummaryCalculator.formatDecimal(otherAmount)}"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         if (onClick != null) {
             TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                Text("只看该商户", fontSize = 11.sp)
+                Text("查看明细", fontSize = 11.sp)
             }
         }
     }

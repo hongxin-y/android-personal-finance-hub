@@ -322,6 +322,16 @@ internal fun TransactionsScreen(
                 onSelected = { onFilters(filters.copy(month = it)) },
                 filled = false,
             )
+            Spacer(Modifier.width(8.dp))
+            FilterMenu(
+                label = "排序：${filters.sort.label}",
+                options = TransactionSort.entries.map { it.name to it.label },
+                selected = filters.sort.name,
+                onSelected = { value ->
+                    value?.let { name -> TransactionSort.entries.firstOrNull { it.name == name } }?.let { onFilters(filters.copy(sort = it)) }
+                },
+                filled = false,
+            )
             Spacer(Modifier.weight(1f))
             if (filters.month == null && feed.months.size > 1) {
                 TextButton(onClick = { onFilters(filters.copy(month = feed.months.first())) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("只看最新月", fontSize = 12.sp) }
@@ -393,28 +403,36 @@ internal fun TransactionsScreen(
             feed.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
             }
-            feed.events.isEmpty() -> Column(
+            feed.visibleEvents.isEmpty() -> Column(
                 Modifier.fillMaxWidth().weight(1f).padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(if (filters == TransactionFilters()) "每一笔交易，都有来处" else "没有找到符合条件的交易", style = MaterialTheme.typography.titleMedium)
+                val hiddenBySelfTransfer = feed.events.isNotEmpty()
+                Text(
+                    if (hiddenBySelfTransfer) "本人互转已按当前勾选隐藏" else if (filters == TransactionFilters()) "每一笔交易，都有来处" else "没有找到符合条件的交易",
+                    style = MaterialTheme.typography.titleMedium,
+                )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    if (filters == TransactionFilters()) "导入微信、支付宝或银行账单，查看商户和分类。" else "试试其他月份、分类，或换一个搜索词。",
+                    if (hiddenBySelfTransfer) "取消统计卡中的“排除本人互转”后，可恢复查看这些明细。" else if (filters == TransactionFilters()) "导入微信、支付宝或银行账单，查看商户和分类。" else "试试其他月份、分类，或换一个搜索词。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(20.dp))
-                Button(onClick = if (filters == TransactionFilters()) onImport else { { onFilters(TransactionFilters()) } }) {
-                    Text(if (filters == TransactionFilters()) "导入第一份账单" else "清除筛选")
+                Button(onClick = when {
+                    hiddenBySelfTransfer -> ({ onExcludeSelfTransfers(false) })
+                    filters == TransactionFilters() -> onImport
+                    else -> ({ onFilters(TransactionFilters()) })
+                }) {
+                    Text(if (hiddenBySelfTransfer) "显示本人互转" else if (filters == TransactionFilters()) "导入第一份账单" else "清除筛选")
                 }
             }
             else -> LazyColumn(
                 Modifier.fillMaxSize().testTag("transaction-list"),
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
-                feed.events.groupBy { TransactionPresentation.dayKey(it.occurredAtText) }.forEach { (day, records) ->
+                feed.visibleEvents.groupBy { TransactionPresentation.dayKey(it.occurredAtText) }.forEach { (day, records) ->
                     item(key = "day-$day") {
                         Text(
                             TransactionPresentation.dayLabel(day),
@@ -434,10 +452,10 @@ internal fun TransactionsScreen(
                         )
                     }
                 }
-                if (feed.events.size < feed.matchingCount) {
+                if (feed.visibleEvents.size < feed.matchingCount) {
                     item {
                         TextButton(onClick = onLoadMore, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (feed.limit < 2_000) "继续加载 · 已显示 ${feed.events.size} / ${feed.matchingCount} 笔" else "已显示前 2000 笔，请按月份或分类缩小范围")
+                            Text(if (feed.limit < 2_000) "继续加载 · 已显示 ${feed.visibleEvents.size} / ${feed.matchingCount} 笔" else "已显示前 2000 笔，请按月份或分类缩小范围")
                         }
                     }
                 }
@@ -706,11 +724,15 @@ internal fun CategoryPickerSheet(
     onDismiss: () -> Unit,
     onSelfTransfer: (() -> Unit)? = null,
     onSelectForMerchant: ((TransactionCategory?) -> Unit)? = null,
+    onSelectForCategory: ((TransactionCategory, TransactionCategory?) -> Unit)? = null,
     onSelect: (TransactionCategory?) -> Unit,
 ) {
     var applyToMerchant by rememberSaveable(event.eventId) { mutableStateOf(false) }
+    var applyToCategory by rememberSaveable(event.eventId) { mutableStateOf(false) }
     fun choose(category: TransactionCategory?) {
-        if (applyToMerchant && event.merchant.trim().isNotEmpty() && onSelectForMerchant != null) {
+        if (applyToCategory && onSelectForCategory != null && event.effectiveCategory.isNotBlank()) {
+            onSelectForCategory(TransactionCategory.fromId(event.effectiveCategory), category)
+        } else if (applyToMerchant && event.merchant.trim().isNotEmpty() && onSelectForMerchant != null) {
             onSelectForMerchant(category)
         } else {
             onSelect(category)
@@ -727,6 +749,12 @@ internal fun CategoryPickerSheet(
                 Row(Modifier.fillMaxWidth().testTag("bulk-merchant-category").clickable { applyToMerchant = !applyToMerchant }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = applyToMerchant, onCheckedChange = { applyToMerchant = it })
                     Text("同时应用到商户「${event.merchant.trim()}」的全部记录（按名称精确匹配）", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (onSelectForCategory != null && event.effectiveCategory.isNotBlank()) {
+                Row(Modifier.fillMaxWidth().testTag("bulk-category-category").clickable { applyToCategory = !applyToCategory }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = applyToCategory, onCheckedChange = { applyToCategory = it })
+                    Text("同时应用到分类「${TransactionCategory.fromId(event.effectiveCategory).label}」的全部记录", style = MaterialTheme.typography.bodySmall)
                 }
             }
             LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

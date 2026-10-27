@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -36,6 +37,10 @@ import com.relos.personalfinance.data.RefundSuggestion
 import com.relos.personalfinance.data.SameTransactionAmbiguity
 import com.relos.personalfinance.data.SameTransactionPair
 import com.relos.personalfinance.data.SameTransactionPending
+import com.relos.personalfinance.data.SameTransactionAutoMatchRule
+import com.relos.personalfinance.data.SameTransactionAutoMatchRules
+import com.relos.personalfinance.data.RefundAutoMatchRule
+import com.relos.personalfinance.data.RefundAutoMatchRules
 
 /** 整理页的两个工具：跨来源同笔（默认）与退款匹配。 */
 internal enum class OrganizeMode(val label: String) {
@@ -81,7 +86,7 @@ internal fun OrganizeScreen(
     onRefundRefresh: () -> Unit,
     onConfirmRefund: (RefundSuggestion) -> Unit,
     onManualRefund: (EventWithProvenance) -> Unit,
-    onAutoMatchRefund: () -> Unit = {},
+    onAutoMatchRefund: (RefundAutoMatchRule) -> Unit = {},
     onConfirmAllRefunds: () -> Unit = {},
     onConfirmAllSamePending: () -> Unit = {},
 ) {
@@ -132,6 +137,7 @@ private fun SameTransactionReviewScreen(
     onManual: (EventWithProvenance) -> Unit,
     onConfirmAll: () -> Unit,
 ) {
+    var ruleDialog by remember { mutableStateOf(false) }
     var matchedExpanded by remember { mutableStateOf(true) }
     var pendingExpanded by remember { mutableStateOf(true) }
     var ambiguousExpanded by remember { mutableStateOf(true) }
@@ -157,6 +163,11 @@ private fun SameTransactionReviewScreen(
             Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("自动匹配", style = MaterialTheme.typography.titleMedium)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("默认规则：${SameTransactionAutoMatchRules.DEFAULT.label}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { ruleDialog = true }) { Text("规则配置") }
+                        TextButton(onClick = { ruleDialog = false }) { Text("恢复默认") }
+                    }
                     Text(
                         "只写入双向唯一的配对：一笔钱包记录只有一个招行候选，且这笔招行流水也只对应这一笔钱包记录。" +
                             "多个候选（或一笔流水对应多笔钱包记录）时保留未匹配，交给下面手动核对。" +
@@ -298,6 +309,14 @@ private fun SameTransactionReviewScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+    if (ruleDialog) {
+        AlertDialog(
+            onDismissRequest = { ruleDialog = false },
+            title = { Text("跨来源自动匹配规则") },
+            text = { Text("${SameTransactionAutoMatchRules.DEFAULT.label}\n${SameTransactionAutoMatchRules.DEFAULT.description}\n\n为避免重复统计，当前版本只允许这一条可审计的保守规则。") },
+            confirmButton = { TextButton(onClick = { ruleDialog = false }) { Text("知道了") } },
+        )
     }
 }
 

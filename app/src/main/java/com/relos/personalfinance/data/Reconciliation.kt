@@ -206,6 +206,15 @@ object RefundAutoMatchRules {
     val DEFAULT: RefundAutoMatchRule = RefundAutoMatchRule.MERCHANT_CURRENCY_AMOUNT_NEAREST
 }
 
+/** 跨来源同笔的安全规则。当前只提供这一条保守默认规则，避免配置时误把两笔消费合并。 */
+enum class SameTransactionAutoMatchRule(val label: String, val description: String) {
+    SOURCE_AMOUNT_TIME_UNIQUE("来源 + 金额 + 时间 + 唯一", "钱包与招商银行角色、币种、金额、方向、时间和支付语义均符合，且双方候选都唯一"),
+}
+
+object SameTransactionAutoMatchRules {
+    val DEFAULT: SameTransactionAutoMatchRule = SameTransactionAutoMatchRule.SOURCE_AMOUNT_TIME_UNIQUE
+}
+
 /**
  * 退款自动匹配的确定性选择：**唯一最近时间**才自动，距离并列一律不自动。
  *
@@ -835,7 +844,7 @@ class ReconciliationRepository(
      *
      * 写入仍走 [insertLinkLocked] 的完整校验；任何一笔失败只跳过该笔，不部分覆盖其他关系。
      */
-    suspend fun autoMatchRefunds(): RefundAutoMatchResult = withContext(Dispatchers.IO) {
+    suspend fun autoMatchRefunds(rule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT): RefundAutoMatchResult = withContext(Dispatchers.IO) {
         database.withTransaction {
             val dao = database.dao()
             val links = dao.allEventLinks()
@@ -858,7 +867,7 @@ class ReconciliationRepository(
                 // 不再被一个更大金额的部分退款候选阻塞。没有精确金额候选时才回退到
                 // 允许部分退款的候选，但金额不同仍不自动挑选。
                 val exactCandidates = candidates.filter { it.paymentAmount.compareTo(it.refundAmount) == 0 }
-                val ruleCandidates = when (RefundAutoMatchRules.DEFAULT) {
+                val ruleCandidates = when (rule) {
                     RefundAutoMatchRule.MERCHANT_CURRENCY_AMOUNT_NEAREST -> exactCandidates.ifEmpty { candidates }
                     RefundAutoMatchRule.MERCHANT_CURRENCY_NEAREST -> candidates
                 }
@@ -1130,6 +1139,7 @@ class ReconciliationRepository(
      */
     suspend fun autoMatchSameTransactions(
         documentId: String? = null,
+        rule: SameTransactionAutoMatchRule = SameTransactionAutoMatchRules.DEFAULT,
     ): SameTransactionAutoMatchResult = withContext(Dispatchers.IO) {
         database.withTransaction {
             val dao = database.dao()

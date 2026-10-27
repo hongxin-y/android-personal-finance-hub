@@ -38,6 +38,8 @@ import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.RefundMatch
 import com.relos.personalfinance.data.RefundSuggestion
 import com.relos.personalfinance.data.UnmatchedRefund
+import com.relos.personalfinance.data.RefundAutoMatchRule
+import com.relos.personalfinance.data.RefundAutoMatchRules
 
 data class RefundReviewFeed(
     val demoMode: Boolean = false,
@@ -57,13 +59,15 @@ internal fun RefundReviewScreen(
     onRefresh: () -> Unit,
     onConfirm: (RefundSuggestion) -> Unit,
     onManual: (EventWithProvenance) -> Unit,
-    onAutoMatch: () -> Unit = {},
+    onAutoMatch: (RefundAutoMatchRule) -> Unit = {},
     onConfirmAll: () -> Unit = {},
 ) {
     var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
     var matchesExpanded by remember { mutableStateOf(true) }
     var suggestionsExpanded by remember { mutableStateOf(true) }
     var unmatchedExpanded by remember { mutableStateOf(true) }
+    var rule by remember { mutableStateOf(RefundAutoMatchRules.DEFAULT) }
+    var ruleDialog by remember { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize().testTag("refund-suggestions"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -76,6 +80,11 @@ internal fun RefundReviewScreen(
             Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("自动匹配退款", style = MaterialTheme.typography.titleMedium)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("当前规则：${rule.label}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { ruleDialog = true }) { Text("规则配置") }
+                        TextButton(onClick = { rule = RefundAutoMatchRules.DEFAULT }) { Text("恢复默认") }
+                    }
                     Text(
                         "按现有退款规则一次确认确定性候选：同平台、同币种、同标准店名、时间窗与剩余额度都符合；" +
                             "默认规则是「商户 + 币种 + 金额一致 + 就近」：存在精确金额候选时优先在其中选择唯一最近的一笔付款；" +
@@ -85,7 +94,7 @@ internal fun RefundReviewScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Button(
-                        onClick = onAutoMatch,
+                        onClick = { onAutoMatch(rule) },
                         enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null,
                         modifier = Modifier.fillMaxWidth().testTag("refund-auto-match"),
                         shape = RoundedCornerShape(14.dp),
@@ -181,6 +190,23 @@ internal fun RefundReviewScreen(
             },
             confirmButton = { TextButton(onClick = { selected = null; onConfirm(suggestion) }) { Text("确认退款抵扣") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("返回核对") } },
+        )
+    }
+    if (ruleDialog) {
+        AlertDialog(
+            onDismissRequest = { ruleDialog = false },
+            title = { Text("退款自动匹配规则") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RefundAutoMatchRule.entries.forEach { candidate ->
+                        TextButton(onClick = { rule = candidate; ruleDialog = false }) {
+                            Text(if (candidate == rule) "✓ ${candidate.label}" else candidate.label)
+                        }
+                        Text(candidate.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { ruleDialog = false }) { Text("关闭") } },
         )
     }
 }

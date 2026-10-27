@@ -185,6 +185,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                             onFilters = vm::changeStatisticsFilters,
                             onReset = vm::resetStatisticsFilters,
                             onOpenMerchant = vm::openTransactionsForMerchant,
+                            onOpenCategory = vm::openTransactionsForCategory,
                             onFxOpen = {
                                 statisticsFxOpen = true
                                 if (statisticsFx == null) vm.convertStatisticsCurrency("CNY")
@@ -235,6 +236,9 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
         }, onSelectForMerchant = { category ->
             categoryEdit = null
             vm.setCategoryForMerchant(event.merchant, category)
+        }, onSelectForCategory = { sourceCategory, category ->
+            categoryEdit = null
+            vm.setCategoryForCategory(sourceCategory, category)
         })
     }
     transferEdit?.let { original ->

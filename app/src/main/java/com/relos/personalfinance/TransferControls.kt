@@ -51,6 +51,7 @@ import com.relos.personalfinance.data.SelfTransferDecision
 import com.relos.personalfinance.data.SelfTransferRules
 import com.relos.personalfinance.data.TransactionSummary
 import com.relos.personalfinance.data.SummaryMode
+import java.math.BigDecimal
 
 @Composable
 internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean, excludeSelfTransfers: Boolean, onExcludeChange: (Boolean) -> Unit,
@@ -127,14 +128,20 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean, exc
                 if (currency == null) {
                     Text("当前范围暂无可统计收支", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
+                    val displayIncome = if (mode == SummaryMode.PERSONAL && !excludeSelfTransfers && converted == null) {
+                        BigDecimal(currency.incomeDecimal).add(BigDecimal(currency.capitalInDecimal)).toPlainString()
+                    } else currency.incomeDecimal
+                    val displayExpense = if (mode == SummaryMode.PERSONAL && !excludeSelfTransfers && converted == null) {
+                        BigDecimal(currency.expenseDecimal).add(BigDecimal(currency.capitalOutDecimal)).toPlainString()
+                    } else currency.expenseDecimal
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text((if (mode == SummaryMode.PERSONAL) "收入" else "流入") + if (compact && converted?.missingCount?.let { it > 0 } == true) "（部分）" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(if (noFxCoverage) "—" else TransactionPresentation.currencyAmount(converted?.incomeDecimal ?: currency.incomeDecimal, converted?.targetCurrency ?: currency.currency), color = MaterialTheme.colorScheme.primary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (noFxCoverage) "—" else TransactionPresentation.currencyAmount(converted?.incomeDecimal ?: displayIncome, converted?.targetCurrency ?: currency.currency), color = MaterialTheme.colorScheme.primary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Column(Modifier.weight(1f)) {
                             Text((if (mode == SummaryMode.PERSONAL) "净支出" else "流出") + if (compact && converted?.missingCount?.let { it > 0 } == true) "（部分）" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(if (noFxCoverage) "—" else TransactionPresentation.currencyAmount(converted?.expenseDecimal ?: currency.expenseDecimal, converted?.targetCurrency ?: currency.currency), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (noFxCoverage) "—" else TransactionPresentation.currencyAmount(converted?.expenseDecimal ?: displayExpense, converted?.targetCurrency ?: currency.currency), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     if (!compact && converted == null && summary.currencies.size > 1) Text("共 ${summary.currencies.size} 种币种，点击币种切换，分别统计。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

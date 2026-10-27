@@ -178,6 +178,20 @@ data class StatisticsGroup(
         get() = amounts.firstOrNull()?.let { BigDecimal(it.incomeDecimal) } ?: BigDecimal.ZERO
 }
 
+/** 统计柱状图的分组维度。渠道按「来源 · 支付方式」两级合并。 */
+enum class StatisticsGroupMode(val label: String) {
+    CATEGORY("按分类"),
+    MERCHANT("按商户"),
+    CHANNEL("按渠道"),
+}
+
+/** 分组柱状图的金额口径。 */
+enum class StatisticsChartMetric(val label: String) {
+    INCOME("收入"),
+    EXPENSE("支出"),
+    NET_INCOME("净收入"),
+}
+
 /**
  * 统计页的一次计算结果（纯数据）。
  *
@@ -194,6 +208,7 @@ data class StatisticsSnapshot(
     val days: List<StatisticsDay> = emptyList(),
     val categories: List<StatisticsGroup> = emptyList(),
     val merchants: List<StatisticsGroup> = emptyList(),
+    val channels: List<StatisticsGroup> = emptyList(),
     val currencies: List<CurrencySummary> = emptyList(),
     val summary: TransactionSummary = TransactionSummary(),
     /** 样本里能识别的最早/最晚日期（`yyyy-MM-dd`，无法识别时为空串）。 */
@@ -239,6 +254,7 @@ object StatisticsCalculator {
         val dayTotals = LinkedHashMap<String, MutableTotals>()
         val categoryTotals = LinkedHashMap<String, MutableTotals>()
         val merchantTotals = LinkedHashMap<String, MutableTotals>()
+        val channelTotals = LinkedHashMap<String, MutableTotals>()
         val selfTotals = LinkedHashMap<String, MutableTotals>()
 
         for (index in rows.indices) {
@@ -274,6 +290,10 @@ object StatisticsCalculator {
             val merchant = merchantAliases[rawMerchant.lowercase()] ?: rawMerchant
             merchantTotals.getOrPut(merchant.ifBlank { UNKNOWN_MERCHANT_LABEL }) { MutableTotals() }
                 .add(currency, income, expense)
+            val providerLabel = ProviderKey.entries.firstOrNull { it.name == row.providerId }?.label ?: row.providerId
+            val paymentLabel = row.paymentMethod.trim().ifBlank { "未标注支付方式" }
+            val channelKey = "$providerLabel · $paymentLabel"
+            channelTotals.getOrPut(channelKey) { MutableTotals() }.add(currency, income, expense)
         }
 
         val summary = TransactionSummaryCalculator.calculate(
@@ -299,6 +319,7 @@ object StatisticsCalculator {
             days = days,
             categories = categoryTotals.map { (key, totals) -> groupOf(key, key, totals) }.sortedWith(GROUP_ORDER),
             merchants = merchantTotals.map { (key, totals) -> groupOf(key, key, totals) }.sortedWith(GROUP_ORDER),
+            channels = channelTotals.map { (key, totals) -> groupOf(key, key, totals) }.sortedWith(GROUP_ORDER),
             currencies = summary.currencies,
             summary = summary,
             minDate = knownDates.firstOrNull().orEmpty(),

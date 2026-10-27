@@ -12,10 +12,15 @@ import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.TransactionRepository
 import com.relos.personalfinance.data.SelfTransferDecision
+import com.relos.personalfinance.data.SelfTransferProjection
 import com.relos.personalfinance.data.TransactionSummary
 import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.ReconciliationRepository
 import com.relos.personalfinance.data.RefundSuggestion
+import com.relos.personalfinance.data.RefundAutoMatchRule
+import com.relos.personalfinance.data.RefundAutoMatchRules
+import com.relos.personalfinance.data.SameTransactionAutoMatchRule
+import com.relos.personalfinance.data.SameTransactionAutoMatchRules
 import com.relos.personalfinance.data.StatisticsDateRange
 import com.relos.personalfinance.data.StatisticsFilters
 import com.relos.personalfinance.data.StatisticsRange
@@ -71,6 +76,20 @@ enum class FinanceTab(val label: String) {
     HISTORY("记录"),
 }
 
+enum class TransactionSort(val label: String) {
+    TIME_DESC("时间最新"),
+    TIME_ASC("时间最早"),
+    AMOUNT_DESC("金额最高"),
+    AMOUNT_ASC("金额最低"),
+}
+
+private data class TransactionListRequest(
+    val demo: Boolean,
+    val filters: TransactionFilters,
+    val limit: Int,
+    val excludeSelfTransfers: Boolean,
+)
+
 data class MainUiState(
     val tab: FinanceTab = FinanceTab.TRANSACTIONS,
     val provider: ProviderKey = ProviderKey.ALIPAY,
@@ -103,12 +122,15 @@ data class TransactionFilters(
     val merchant: String? = null,
     /** v0.8：只看本人互转（手动 SELF 或朝朝宝转入/转出）。 */
     val selfTransferOnly: Boolean = false,
+    val sort: TransactionSort = TransactionSort.TIME_DESC,
 )
 
 data class TransactionFeed(
     val demoMode: Boolean = false,
     val filters: TransactionFilters = TransactionFilters(),
     val events: List<EventWithProvenance> = emptyList(),
+    /** 原始筛选结果保留给详情编辑；界面展示使用这个已应用列表级排除的投影。 */
+    val visibleEvents: List<EventWithProvenance> = events,
     val matchingCount: Int = 0,
     val months: List<String> = emptyList(),
     val limit: Int = 200,
@@ -230,21 +252,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun transactionsFor(mode: Boolean): TransactionRepository = if (mode) demo().transactions else mainTransactions
     private fun reconciliationFor(mode: Boolean): ReconciliationRepository = if (mode) demo().reconciliation else mainReconciliation
 
-    val transactions: StateFlow<TransactionFeed> = combine(demoMode, _filters, displayLimit) { mode, filters, limit ->
-        Triple(mode, filters, limit)
-    }.flatMapLatest { (mode, filter, limit) ->
+    val transactions: StateFlow<TransactionFeed> = combine(demoMode, _filters, displayLimit, _excludeSelfTransfers) { mode, filters, limit, exclude ->
+        TransactionListRequest(mode, filters, limit, exclude)
+    }.flatMapLatest { request ->
+        val mode = request.demo
+        val filter = request.filters
+        val limit = request.limit
+        val exclude = request.excludeSelfTransfers
         val dao = daoFor(mode)
         combine(
             transactionsFor(mode).observeTransactions(
                 filter.providerId, filter.categoryId, filter.month, filter.search.trim(), limit,
                 filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
+                // 保留原始结果供编辑和现有状态观察；列表展示用 visibleEvents 应用同一排除规则。
+                excludeSelfTransfers = false, sort = filter.sort.name,
             ),
             transactionsFor(mode).observeMatchingCount(
                 filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
                 filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
+                excludeSelfTransfers = exclude,
             ),
             dao.availableMonthsFlow(),
-        ) { events, count, months -> TransactionFeed(mode, filter, events, count, months, limit, false) }
+        ) { events, count, months ->
+            val visible = if (exclude) events.filterNot { SelfTransferProjection.of(it).isSelf } else events
+            TransactionFeed(demoMode = mode, filters = filter, events = events, visibleEvents = visible, matchingCount = count, months = months, limit = limit, loading = false)
+        }
             .onStart { emit(TransactionFeed(demoMode = mode, filters = filter, limit = limit)) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionFeed())
 
@@ -349,6 +381,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** v0.8 统计页跳转：带上商户条件打开交易列表（口径保持一致）。 */
     fun openTransactionsForMerchant(merchant: String) {
         changeFilters(TransactionFilters(merchant = merchant.trim().ifBlank { null }))
+        _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
+    }
+
+    fun openTransactionsForCategory(category: String) {
+        val id = category.trim().ifBlank { return }
+        changeFilters(TransactionFilters(categoryId = id))
         _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
     }
 
@@ -545,7 +583,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 退款整理页的批量自动匹配：一次确认确定性候选；候选不唯一/金额不同/额度冲突
      * 保留待核对，没有候选的退款单独显示。写入走与手动确认相同的完整校验。
      */
-    fun autoMatchRefunds() {
+    fun autoMatchRefunds(rule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT) {
         val feed = _refundReview.value
         val mode = demoMode.value
         if (feed.loading || feed.autoMatching || feed.busyKey != null || feed.demoMode != mode) return
@@ -553,7 +591,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    reconciliationFor(mode).autoMatchRefunds()
+                    reconciliationFor(mode).autoMatchRefunds(rule)
                 }
                 if (demoMode.value == mode) {
                     val message = buildString {
@@ -650,7 +688,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 整理页的显式「自动匹配」：只写入双向唯一、支付语义可核对的配对；
      * 候选不唯一的记录保持未匹配，等待用户手动核对。
      */
-    fun autoMatchSameTransactions() {
+    fun autoMatchSameTransactions(rule: SameTransactionAutoMatchRule = SameTransactionAutoMatchRules.DEFAULT) {
         val feed = _sameTransactions.value
         val mode = demoMode.value
         if (feed.loading || feed.busy || feed.demoMode != mode) return
@@ -658,7 +696,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    reconciliationFor(mode).autoMatchSameTransactions()
+                    reconciliationFor(mode).autoMatchSameTransactions(rule = rule)
                 }
                 if (demoMode.value == mode) {
                     val message = buildString {
@@ -926,6 +964,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 transactionsFor(mode).setCategoryForMerchant(exactMerchant, category)
                 if (demoMode.value == mode) _state.value = _state.value.copy(
                     notice = if (category == null) "已恢复商户「$exactMerchant」全部记录的自动分类" else "已将分类应用到商户「$exactMerchant」的全部记录",
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (demoMode.value == mode) _state.value = _state.value.copy(notice = "批量分类未保存：${error.message ?: "请重试"}")
+            } finally {
+                if (demoMode.value == mode) _state.value = _state.value.copy(categorySavingId = null)
+            }
+        }
+    }
+
+    fun setCategoryForCategory(sourceCategory: TransactionCategory, category: TransactionCategory?) {
+        if (_state.value.categorySavingId != null) return
+        val mode = demoMode.value
+        _state.value = _state.value.copy(categorySavingId = "category:${sourceCategory.name}")
+        viewModelScope.launch {
+            try {
+                transactionsFor(mode).setCategoryForCategory(sourceCategory, category)
+                if (demoMode.value == mode) _state.value = _state.value.copy(
+                    notice = if (category == null) "已恢复分类「${sourceCategory.label}」全部记录的自动分类" else "已将分类应用到「${sourceCategory.label}」全部记录",
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled

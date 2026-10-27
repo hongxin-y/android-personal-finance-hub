@@ -353,7 +353,20 @@ interface FinanceDao {
                    instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
                    (instr(e.product, '朝朝宝') > 0 AND
                     (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)))))
-        ORDER BY e.occurredAtText DESC, e.eventId ASC
+          AND (:excludeSelfTransfers = 0 OR NOT (
+               COALESCE(t.decision, '') = 'SELF' OR
+               (COALESCE(t.decision, '') = '' AND (
+                   instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
+                   instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
+                   instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
+                   instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
+                   (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0))))))
+        ORDER BY
+          CASE WHEN :sort = 'AMOUNT_DESC' THEN CAST(e.amountDecimal AS REAL) END DESC,
+          CASE WHEN :sort = 'AMOUNT_ASC' THEN CAST(e.amountDecimal AS REAL) END ASC,
+          CASE WHEN :sort = 'TIME_ASC' THEN e.occurredAtText END ASC,
+          CASE WHEN :sort = 'TIME_DESC' OR :sort = '' THEN e.occurredAtText END DESC,
+          e.eventId ASC
         LIMIT :limit
         """,
     )
@@ -368,6 +381,8 @@ interface FinanceDao {
         dateFrom: String?,
         dateTo: String?,
         selfTransferOnly: Boolean,
+        excludeSelfTransfers: Boolean,
+        sort: String,
     ): Flow<List<EventWithProvenance>>
 
     /** 与 [reconciledTransactionsFlow] 完全相同的筛选，返回全库匹配条数（不受 LIMIT 影响）。 */
@@ -434,6 +449,14 @@ interface FinanceDao {
                    instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
                    (instr(e.product, '朝朝宝') > 0 AND
                     (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)))))
+          AND (:excludeSelfTransfers = 0 OR NOT (
+               COALESCE(t.decision, '') = 'SELF' OR
+               (COALESCE(t.decision, '') = '' AND (
+                   instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
+                   instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
+                   instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
+                   instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
+                   (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0))))))
         """,
     )
     fun reconciledMatchingCountFlow(
@@ -446,6 +469,7 @@ interface FinanceDao {
         dateFrom: String?,
         dateTo: String?,
         selfTransferOnly: Boolean,
+        excludeSelfTransfers: Boolean,
     ): Flow<Int>
 
     /**
@@ -662,6 +686,9 @@ interface FinanceDao {
     @Query("DELETE FROM event_categories WHERE eventId IN (SELECT eventId FROM normalized_events WHERE merchant = :merchant)")
     suspend fun deleteEventCategoriesByMerchant(merchant: String): Int
 
+    @Query("DELETE FROM event_categories WHERE eventId IN (SELECT e.eventId FROM normalized_events e LEFT JOIN event_categories c ON c.eventId = e.eventId WHERE COALESCE(c.categoryId, e.suggestedCategory) = :category)")
+    suspend fun deleteEventCategoriesByEffectiveCategory(category: String): Int
+
     /**
      * 写入/覆盖用户的本人互转决定（[EventTransferEntity.decision] = SELF / NOT_SELF）。
      * 调用方必须先确认事件真实存在，避免留下指向幽灵事件的决定。
@@ -681,6 +708,9 @@ interface FinanceDao {
 
     @Query("SELECT eventId FROM normalized_events WHERE merchant = :merchant ORDER BY eventId ASC")
     suspend fun eventIdsByMerchant(merchant: String): List<String>
+
+    @Query("SELECT e.eventId FROM normalized_events e LEFT JOIN event_categories c ON c.eventId = e.eventId WHERE COALESCE(c.categoryId, e.suggestedCategory) = :category ORDER BY e.eventId ASC")
+    suspend fun eventIdsByEffectiveCategory(category: String): List<String>
 
     @Query("SELECT COUNT(*) FROM event_transfers")
     suspend fun eventTransferCount(): Int

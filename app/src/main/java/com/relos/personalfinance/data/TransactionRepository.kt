@@ -99,6 +99,23 @@ class TransactionRepository(
         }
     }
 
+    /** 将分类覆盖应用到当前生效分类完全相同的全部记录。 */
+    suspend fun setCategoryForCategory(sourceCategory: TransactionCategory, category: TransactionCategory?) {
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val dao = database.dao()
+                val ids = dao.eventIdsByEffectiveCategory(sourceCategory.name)
+                if (ids.isEmpty()) return@withTransaction
+                if (category == null) {
+                    dao.deleteEventCategoriesByEffectiveCategory(sourceCategory.name)
+                } else {
+                    val now = clock()
+                    dao.upsertEventCategories(ids.map { id -> EventCategoryEntity(id, category.name, now) })
+                }
+            }
+        }
+    }
+
     /**
      * 设置或清除「本人账户互转」决定。
      *
@@ -308,6 +325,8 @@ class TransactionRepository(
         dateFrom: String? = null,
         dateTo: String? = null,
         selfTransferOnly: Boolean = false,
+        excludeSelfTransfers: Boolean = false,
+        sort: String = "TIME_DESC",
     ): Flow<List<EventWithProvenance>> =
         database.dao()
             .reconciledTransactionsFlow(
@@ -317,6 +336,8 @@ class TransactionRepository(
                 dateFrom?.trim()?.takeUnless { it.isEmpty() },
                 dateTo?.trim()?.takeUnless { it.isEmpty() },
                 selfTransferOnly,
+                excludeSelfTransfers,
+                sort,
             )
             .map { rows -> withRefundProjection(rows) }
             .flowOn(Dispatchers.IO)
@@ -332,6 +353,7 @@ class TransactionRepository(
         dateFrom: String? = null,
         dateTo: String? = null,
         selfTransferOnly: Boolean = false,
+        excludeSelfTransfers: Boolean = false,
     ): Flow<Int> =
         database.dao()
             .reconciledMatchingCountFlow(
@@ -341,6 +363,7 @@ class TransactionRepository(
                 dateFrom?.trim()?.takeUnless { it.isEmpty() },
                 dateTo?.trim()?.takeUnless { it.isEmpty() },
                 selfTransferOnly,
+                excludeSelfTransfers,
             )
             .flowOn(Dispatchers.IO)
 

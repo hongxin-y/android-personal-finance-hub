@@ -232,6 +232,7 @@ class TransactionRepository(
                     refunds = input.refunds,
                     deduplicatedSourceCount = input.deduplicatedSources,
                     mode = mode,
+                    selfTransferOnly = selfTransferOnly,
                     checkCancellation = { callerContext.ensureActive() },
                 )
             }

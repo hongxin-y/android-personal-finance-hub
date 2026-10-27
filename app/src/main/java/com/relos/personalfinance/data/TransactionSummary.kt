@@ -197,6 +197,7 @@ object TransactionSummaryCalculator {
         refunds: List<RefundLinkRow> = emptyList(),
         deduplicatedSourceCount: Int = 0,
         mode: SummaryMode = SummaryMode.PERSONAL,
+        selfTransferOnly: Boolean = false,
         checkCancellation: () -> Unit = {},
     ): TransactionSummary {
         var included = 0
@@ -267,7 +268,22 @@ object TransactionSummaryCalculator {
                 continue
             }
 
-            // 个人口径。
+            // 个人口径下，只有用户明确打开“只看本人互转”时，才把筛选出来的
+            // 自动/手动本人互转按原始方向汇总，保证列表筛选与顶部金额一致；
+            // 普通全量收支仍保留本金划转单列，避免把账户内部循环混入日常收支。
+            if (selfTransferOnly && !excludeSelfTransfers && selfStatus.isSelf) {
+                val eligibleSelf = StatementFlowEligibility.evaluate(row)
+                if (eligibleSelf != null) {
+                    included++
+                    val currencyTotals = totals()
+                    currencyTotals.count++
+                    when (eligibleSelf.direction) {
+                        FlowDirection.IN -> currencyTotals.income = currencyTotals.income.add(eligibleSelf.amount)
+                        FlowDirection.OUT -> currencyTotals.expense = currencyTotals.expense.add(eligibleSelf.amount)
+                    }
+                    continue
+                }
+            }
             if (isConfirmedRefund) {
                 // 已确认抵扣的退款：不计收入、不计支出，抵扣额已在原消费上扣除。
                 reconciled++

@@ -203,6 +203,8 @@ internal fun SelfTransferSheet(
     onSelect: (SelfTransferDecision?) -> Unit,
 ) {
     val suggestion = SelfTransferRules.suggestion(event)
+    val selfStatus = com.relos.personalfinance.data.SelfTransferProjection.of(event)
+    val automaticSelf = selfStatus.isAutomaticOnly && selfStatus.isSelf
     var applyToMerchant by rememberSaveable(event.eventId) { mutableStateOf(false) }
     fun choose(decision: SelfTransferDecision?) {
         if (applyToMerchant && event.merchant.trim().isNotEmpty() && onSelectForMerchant != null) {
@@ -215,7 +217,11 @@ internal fun SelfTransferSheet(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("自己账户间转账", style = MaterialTheme.typography.titleLarge)
             Text(TransactionPresentation.title(event), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (suggestion != null) Text("待确认提示：$suggestion", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            if (automaticSelf) {
+                Text("已按账单规则自动识别为本人互转；当前仅是读取时投影，尚未写入手动标记。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            } else if (suggestion != null) {
+                Text("待确认提示：$suggestion", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
             Text("用于自己不同账户之间的资金移动，例如银行卡与微信零钱之间转钱。用途分类仍单独保留。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (onSelectForMerchant != null && event.merchant.trim().isNotEmpty()) {
                 Row(Modifier.fillMaxWidth().clickable { applyToMerchant = !applyToMerchant }, verticalAlignment = Alignment.CenterVertically) {
@@ -223,7 +229,7 @@ internal fun SelfTransferSheet(
                     Text("同时应用到商户「${event.merchant.trim()}」的全部记录（按名称精确匹配）", style = MaterialTheme.typography.bodySmall)
                 }
             }
-            TransferDecisionOption("确认为本人账户互转", "排除开关开启时，不计入收支汇总", event.selfTransferDecision == "SELF") { choose(SelfTransferDecision.SELF) }
+            TransferDecisionOption("确认为本人账户互转", if (automaticSelf) "自动识别中；排除开关开启时不计入收支汇总" else "排除开关开启时，不计入收支汇总", event.selfTransferDecision == "SELF" || automaticSelf) { choose(SelfTransferDecision.SELF) }
             TransferDecisionOption("不是本人互转", "保留普通收支，不再提示这条记录", event.selfTransferDecision == "NOT_SELF") { choose(SelfTransferDecision.NOT_SELF) }
             TextButton(onClick = { choose(null) }, modifier = Modifier.fillMaxWidth()) { Text("恢复自动提示") }
             Text("未确认的疑似互转不会自动排除。若转出和转入各有一条记录，请分别标记。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -242,6 +242,24 @@ class TransactionUiTest {
     }
 
     @Test
+    fun automaticChaoChaoBaoDialogStartsAsSelfTransferAndCanBeOverridden() {
+        val event = sampleEvent().copy(
+            merchant = "招银理财有限公司",
+            product = "",
+            transactionType = "朝朝宝转入",
+            selfTransferDecision = null,
+        )
+        var edit by mutableStateOf<EventWithProvenance?>(event)
+        var selected: SelfTransferDecision? = null
+        compose.setContent {
+            FinanceTheme { edit?.let { SelfTransferSheet(it, { edit = null }) { value -> selected = value; edit = null } } }
+        }
+        compose.onNodeWithText("已按账单规则自动识别为本人互转；当前仅是读取时投影，尚未写入手动标记。").assertIsDisplayed()
+        compose.onNodeWithText("不是本人互转").performClick()
+        compose.runOnIdle { assertEquals(SelfTransferDecision.NOT_SELF, selected) }
+    }
+
+    @Test
     fun summariesKeepCurrenciesSeparateAndAllowSwitchingTheDisplayedCurrency() {
         val summary = sampleSummary().copy(matchingCount = 6, includedCount = 5,
             currencies = sampleSummary().currencies + CurrencySummary("USD", "0.00", "20.00", 1))

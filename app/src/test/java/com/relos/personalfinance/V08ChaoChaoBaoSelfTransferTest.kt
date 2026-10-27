@@ -250,6 +250,10 @@ class V08ChaoChaoBaoSelfTransferTest {
             2,
             transactions.observeSummary(null, null, null, "", false, selfTransferOnly = true).first().matchingCount,
         )
+        val selfSummary = transactions.observeSummary(null, null, null, "", false, selfTransferOnly = true).first()
+        assertEquals(2, selfSummary.includedCount)
+        assertEquals("10500.00", selfSummary.currencies.single().expenseDecimal)
+        assertEquals("0.00", selfSummary.currencies.single().capitalOutDecimal)
         // 普通记录不会被本人互转筛选命中。
         assertFalse(ids.contains("ordinary"))
     }

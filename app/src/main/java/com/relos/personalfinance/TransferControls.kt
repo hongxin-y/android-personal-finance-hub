@@ -41,6 +41,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,11 +65,14 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean, exc
     val converted = fxPanel?.result?.takeIf { !fxPanel.loading }
     val noFxCoverage = converted != null && converted.convertedCount == 0 && converted.missingCount > 0
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+            .testTag(if (compact) "summary-card-compact" else "summary-card-expanded"),
         shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface,
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 可访问性补充：点击/拖拽这条横杠也能切换，但主路径是上下滚动交易列表。
             Box(Modifier.fillMaxWidth().height(20.dp)
+                .testTag("summary-collapse-toggle")
                 .semantics { contentDescription = if (compact) "展开统计与筛选" else "收起统计与筛选" }
                 .clickable(role = Role.Button) { onCompactChange(!compact) }
                 .pointerInput(compact) {
@@ -155,7 +159,12 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean, exc
             }
             fxPanel?.error?.let { Text("折算未完成，仍按原币显示", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
             Text(
-                "查看计算说明 · 未确认的跨平台记录可能重复",
+                "上滑交易列表收起为仅收入/支出 · 回到列表顶部恢复完整标题与筛选",
+                Modifier.testTag("summary-scroll-hint").padding(vertical = 2.dp),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "查看计算说明 · 未匹配的跨来源记录可能重复",
                 Modifier.clickable { showScope = true }.padding(vertical = 2.dp),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -172,8 +181,8 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean, exc
                 if (mode == SummaryMode.PERSONAL) currency?.let { c ->
                     Text("${c.currency} 本金/资金划转流入：${TransactionPresentation.currencyAmount(c.capitalInDecimal, c.currency)}\n本金/资金划转流出：${TransactionPresentation.currencyAmount(c.capitalOutDecimal, c.currency)}\n方向未注明的资金划转：${TransactionPresentation.currencyAmount(c.capitalUnknownDecimal, c.currency)}\n未匹配退款：${TransactionPresentation.currencyAmount(c.pendingRefundDecimal, c.currency)}", color = MaterialTheme.colorScheme.primary)
                 }
-                Text("资金流水：按各条记录的原始日期、方向和原额展示进出，包含本金和退款，不把退款净抵到过去月份；已确认的双平台来源仍只计一次。")
-                Text("勾选时排除已确认的本人互转。未确认的双平台来源仍可能重复，需在交易整理里确认。默认各币种分别统计；开启统一折算后按交易日参考汇率合计，不代表完整余额或投资收益。")
+                Text("资金流水：按各条记录的原始日期、方向和原额展示进出，包含本金和退款，不把退款净抵到过去月份；已确认的跨来源同笔仍只计一次。")
+                Text("勾选时排除已确认的本人互转。未自动匹配的跨来源记录仍可能重复，可在交易整理里自动匹配或手动确认。默认各币种分别统计；开启统一折算后按交易日参考汇率合计，不代表完整余额或投资收益。")
                 Text("已识别的本金划转在消费口径中始终单列，不受本人互转勾选影响；需要查看这些资金移动时切换“资金流水”。统一折算只改变当前汇总显示，不改原币账单。")
             }
         },

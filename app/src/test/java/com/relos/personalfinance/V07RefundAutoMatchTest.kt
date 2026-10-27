@@ -1,0 +1,376 @@
+package com.relos.personalfinance
+
+import android.app.Application
+import com.relos.personalfinance.data.CategoryOrigin
+import com.relos.personalfinance.data.DataQuality
+import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.FinanceDatabase
+import com.relos.personalfinance.data.LinkKind
+import com.relos.personalfinance.data.NormalizedEventEntity
+import com.relos.personalfinance.data.ProviderKey
+import com.relos.personalfinance.data.ReconciliationRepository
+import com.relos.personalfinance.data.RefundAutoRanking
+import com.relos.personalfinance.data.RefundCandidateRank
+import com.relos.personalfinance.data.TransactionCategory
+import com.relos.personalfinance.data.TransactionRepository
+import com.relos.personalfinance.data.TransactionSummary
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * v0.7 退款整理页「自动匹配全部」验收。
+ *
+ * 口径：
+ * - 使用既有退款候选规则（同平台、同币种、同标准店名、退款不早于付款、365 天、
+ *   原消费状态可信、剩余额度足够）；
+ * - 只提交确定性候选；同额同店多候选按最近时间 + 付款 eventId；
+ * - 金额不同、排序并列或同一原消费合计超额时保留未匹配/待核对；
+ * - 自动匹配后整理页能刷新「已匹配」与「未匹配」。
+ *
+ * 全部为虚构合成数据。
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class V07RefundAutoMatchTest {
+    private lateinit var context: Application
+    private lateinit var db: FinanceDatabase
+    private lateinit var transactions: TransactionRepository
+    private lateinit var reconciliation: ReconciliationRepository
+
+    @Before
+    fun setUp() {
+        context = RuntimeEnvironment.getApplication()
+        db = FinanceDatabase.inMemory(context)
+        transactions = TransactionRepository(db)
+        reconciliation = ReconciliationRepository(db)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun uniqueCandidateIsAutoMatchedAndReviewShowsMatched() = runBlocking {
+        val payment = payment("pay-1", "100.00", "演示商店（虚构）", "2026-10-01 12:00:00")
+        val refund = refund("refund-1", "100.00", "演示商店（虚构）", "2026-10-02 12:00:00")
+        insert(payment, refund)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        assertEquals(1, result.matchedPairs)
+        assertEquals(0, result.ambiguousRefunds)
+        assertEquals(0, result.unmatchedRefunds)
+        assertEquals(1, db.dao().eventLinkCount())
+        // 幂等：第二次没有可匹配的未占用退款。
+        assertEquals(0, reconciliation.autoMatchRefunds().matchedPairs)
+
+        val summary = summary()
+        assertEquals("0.00", summary.currencies.single().expenseDecimal)
+        assertEquals("0.00", summary.currencies.single().incomeDecimal)
+        assertEquals(1, summary.excludedReconciledCount)
+        val review = reconciliation.refundReview()
+        assertEquals(1, review.matches.size)
+        assertEquals(payment.eventId, review.matches.single().payment.eventId)
+        assertEquals(refund.eventId, review.matches.single().refund.eventId)
+        assertTrue(review.suggestions.isEmpty())
+        assertTrue(review.unmatched.isEmpty())
+        // 原始字段不改。
+        val storedRefund = db.dao().eventById(refund.eventId)!!
+        assertEquals("IN", storedRefund.direction)
+        assertEquals("退款成功", storedRefund.status)
+    }
+
+    @Test
+    fun equallyNearCandidatesAreKeptUnmatchedInsteadOfPickingByEventId() = runBlocking {
+        // 两笔同店同额付款时间完全相同（08:00），距退款（12:00）都是 4 小时：
+        // 最近时间并列 -> 不自动挑一笔，交给整理页待核对。
+        val refund = refund("refund-1", "50.00", "演示商店（虚构）", "2026-10-10 12:00:00")
+        val first = payment("pay-first", "50.00", "演示商店（虚构）", "2026-10-10 08:00:00")
+        val second = payment("pay-second", "50.00", "演示商店（虚构）", "2026-10-10 08:00:00")
+        val far = payment("pay-far", "50.00", "演示商店（虚构）", "2026-10-09 08:00:00")
+        insert(refund, first, second, far)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        assertEquals(0, result.matchedPairs)
+        assertEquals(1, result.ambiguousRefunds)
+        assertTrue(db.dao().allEventLinks().isEmpty())
+        // 并列的退款仍在整理页「待核对候选」里，没有被写成任何关联。
+        val review = reconciliation.refundReview()
+        assertTrue(review.matches.isEmpty())
+        assertTrue(review.unmatched.isEmpty())
+        assertEquals(refund.eventId, review.suggestions.first().refund.eventId)
+    }
+
+    @Test
+    fun nearestPaymentWinsWhenTimesDiffer() = runBlocking {
+        val refund = refund("refund-1", "60.00", "演示商店（虚构）", "2026-10-10 12:00:00")
+        val near = payment("pay-near", "60.00", "演示商店（虚构）", "2026-10-10 10:00:00")
+        val far = payment("pay-far", "60.00", "演示商店（虚构）", "2026-10-09 08:00:00")
+        insert(refund, near, far)
+
+        assertEquals(1, reconciliation.autoMatchRefunds().matchedPairs)
+        assertEquals("pay-near", db.dao().allEventLinks().single().primaryEventId)
+    }
+
+    @Test
+    fun refundRankingOnlyAcceptsAUniqueNearestTime() {
+        assertNull(RefundAutoRanking.choose(emptyList()))
+        // 时间距离与 eventId 都相同：视为并列，不自动。
+        assertNull(
+            RefundAutoRanking.choose(
+                listOf(
+                    RefundCandidateRank(1_000L, "same"),
+                    RefundCandidateRank(1_000L, "same"),
+                ),
+            ),
+        )
+        // v0.7 口径：时间距离相同就是并列，**不再**用 eventId 打破并列。
+        assertNull(
+            RefundAutoRanking.choose(
+                listOf(
+                    RefundCandidateRank(1_000L, "b"),
+                    RefundCandidateRank(1_000L, "a"),
+                ),
+            ),
+        )
+        // 唯一最近时间才自动匹配。
+        assertEquals(
+            "near",
+            RefundAutoRanking.choose(
+                listOf(
+                    RefundCandidateRank(2_000L, "a"),
+                    RefundCandidateRank(1_000L, "near"),
+                ),
+            )?.paymentEventId,
+        )
+        // 单候选直接自动。
+        assertEquals(
+            "only",
+            RefundAutoRanking.choose(listOf(RefundCandidateRank(9_000L, "only")))?.paymentEventId,
+        )
+    }
+
+    @Test
+    fun autoMatchProcessesMoreThanTheUiSuggestionAnchorLimit() = runBlocking {
+        val events = ArrayList<NormalizedEventEntity>()
+        for (index in 1..60) {
+            events += payment(
+                "pay-$index",
+                "10.00",
+                "演示商店 $index（虚构）",
+                "2026-09-01 12:00:00",
+            )
+            events += refund(
+                "refund-$index",
+                "10.00",
+                "演示商店 $index（虚构）",
+                "2026-09-02 12:00:00",
+            )
+        }
+        insert(*events.toTypedArray())
+
+        val result = reconciliation.autoMatchRefunds()
+
+        // UI 候选只分析最近 50 个锚点；「自动匹配全部」必须处理扫描范围内的全部 60 组。
+        assertEquals(60, result.matchedPairs)
+        assertEquals(60, db.dao().eventLinkCount())
+    }
+
+    @Test
+    fun differentPaymentAmountsAreNotAutoMatched() = runBlocking {
+        val refund = refund("refund-1", "80.00", "演示商店（虚构）", "2026-10-10 12:00:00")
+        val exact = payment("pay-exact", "80.00", "演示商店（虚构）", "2026-10-09 12:00:00")
+        val larger = payment("pay-larger", "100.00", "演示商店（虚构）", "2026-10-08 12:00:00")
+        insert(refund, exact, larger)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        assertEquals(0, result.matchedPairs)
+        assertEquals(1, result.ambiguousRefunds)
+        assertEquals(0, db.dao().eventLinkCount())
+        val review = reconciliation.refundReview()
+        assertTrue(review.matches.isEmpty())
+        assertTrue(review.unmatched.isEmpty())
+        assertTrue(review.suggestions.any { it.refund.eventId == refund.eventId })
+    }
+
+    @Test
+    fun capacityConflictLeavesAllCompetingRefundsPending() = runBlocking {
+        val payment = payment("pay-1", "100.00", "演示商店（虚构）", "2026-10-01 12:00:00")
+        val first = refund("refund-1", "80.00", "演示商店（虚构）", "2026-10-02 12:00:00")
+        val second = refund("refund-2", "30.00", "演示商店（虚构）", "2026-10-03 12:00:00")
+        insert(payment, first, second)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        assertEquals(0, result.matchedPairs)
+        assertEquals(2, result.ambiguousRefunds)
+        assertEquals(0, db.dao().eventLinkCount())
+        val review = reconciliation.refundReview()
+        assertTrue(review.matches.isEmpty())
+        assertEquals(2, review.suggestions.size)
+    }
+
+    @Test
+    fun partialRefundsWithinRemainingAreAutoMatched() = runBlocking {
+        val payment = payment("pay-1", "100.00", "演示商店（虚构）", "2026-10-01 12:00:00")
+        val first = refund("refund-1", "20.00", "演示商店（虚构）", "2026-10-02 12:00:00")
+        val second = refund("refund-2", "30.00", "演示商店（虚构）", "2026-10-03 12:00:00")
+        insert(payment, first, second)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        assertEquals(2, result.matchedPairs)
+        assertEquals(2, db.dao().eventLinkCount())
+        val summary = summary()
+        assertEquals("50.00", summary.currencies.single().expenseDecimal)
+        assertEquals("0.00", summary.currencies.single().incomeDecimal)
+        val review = reconciliation.refundReview()
+        assertEquals(2, review.matches.size)
+        assertTrue(review.suggestions.isEmpty())
+    }
+
+    @Test
+    fun refundWithoutCandidateIsShownSeparatelyAsUnmatched() = runBlocking {
+        val payment = payment("pay-1", "100.00", "演示商店 A（虚构）", "2026-10-01 12:00:00")
+        val refund = refund("refund-1", "100.00", "演示商店 B（虚构）", "2026-10-02 12:00:00")
+        insert(payment, refund)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        assertEquals(0, result.matchedPairs)
+        assertEquals(1, result.unmatchedRefunds)
+        val review = reconciliation.refundReview()
+        assertTrue(review.matches.isEmpty())
+        assertTrue(review.suggestions.isEmpty())
+        assertEquals(1, review.unmatched.size)
+        assertEquals(refund.eventId, review.unmatched.single().refund.eventId)
+    }
+
+    @Test
+    fun prefixUnknownRefundIsAutoMatchedWithoutChangingOriginalFields() = runBlocking {
+        val payment = payment("pay-1", "80.00", "演示前缀商店（虚构）", "2026-10-01 12:00:00")
+        val refund = event(
+            id = "refund-1",
+            direction = "UNKNOWN",
+            amount = "80.00",
+            status = "交易成功",
+            eventType = "TRANSACTION",
+            quality = DataQuality.NEEDS_REVIEW,
+            merchant = "退款-演示前缀商店（虚构）",
+            occurredAt = "2026-10-02 12:00:00",
+        )
+        insert(payment, refund)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        assertEquals(1, result.matchedPairs)
+        val stored = db.dao().eventById(refund.eventId)!!
+        assertEquals("UNKNOWN", stored.direction)
+        assertEquals(DataQuality.NEEDS_REVIEW.name, stored.quality)
+        assertEquals("退款-演示前缀商店（虚构）", stored.merchant)
+        val review = reconciliation.refundReview()
+        assertEquals(1, review.matches.size)
+    }
+
+    @Test
+    fun existingPartialRefundIsRespectedWhenAutoMatchingAnother() = runBlocking {
+        val payment = payment("pay-1", "100.00", "演示商店（虚构）", "2026-10-01 12:00:00")
+        val first = refund("refund-1", "30.00", "演示商店（虚构）", "2026-10-02 12:00:00")
+        val second = refund("refund-2", "80.00", "演示商店（虚构）", "2026-10-03 12:00:00")
+        insert(payment, first, second)
+        reconciliation.confirm(LinkKind.REFUND, payment.eventId, first.eventId)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        // 剩余 70，80 的退款不能自动匹配；已有 30 的关系保留。
+        assertEquals(0, result.matchedPairs)
+        assertEquals(1, db.dao().eventLinkCount())
+        val review = reconciliation.refundReview()
+        assertEquals(1, review.matches.size)
+        assertEquals(1, review.unmatched.size)
+        assertEquals(second.eventId, review.unmatched.single().refund.eventId)
+    }
+
+    // ------------------------------------------------------------- helpers
+
+    private fun payment(
+        id: String,
+        amount: String,
+        merchant: String,
+        occurredAt: String,
+    ) = event(
+        id = id,
+        direction = "OUT",
+        amount = amount,
+        status = "交易成功",
+        eventType = "TRANSACTION",
+        merchant = merchant,
+        occurredAt = occurredAt,
+    )
+
+    private fun refund(
+        id: String,
+        amount: String,
+        merchant: String,
+        occurredAt: String,
+    ) = event(
+        id = id,
+        direction = "IN",
+        amount = amount,
+        status = "退款成功",
+        eventType = "REFUND",
+        merchant = merchant,
+        occurredAt = occurredAt,
+    )
+
+    private fun event(
+        id: String,
+        direction: String,
+        amount: String,
+        status: String,
+        eventType: String,
+        merchant: String,
+        occurredAt: String,
+        currency: String = "CNY",
+        quality: DataQuality = DataQuality.AUTHORITATIVE_UNRECONCILED,
+        provider: ProviderKey = ProviderKey.ALIPAY,
+    ) = NormalizedEventEntity(
+        eventId = id,
+        providerId = provider.name,
+        accountId = "default-${provider.name.lowercase()}",
+        nativeId = null,
+        eventFingerprint = "FP|$id",
+        eventType = eventType,
+        direction = direction,
+        amountDecimal = amount,
+        currency = currency,
+        occurredAtText = occurredAt,
+        status = status,
+        quality = quality.name,
+        rawId = "raw-$id",
+        merchant = merchant,
+        transactionType = if (eventType == "REFUND") "退款" else "商户消费",
+        suggestedCategory = TransactionCategory.UNCATEGORIZED.name,
+        categoryOrigin = CategoryOrigin.NONE,
+    )
+
+    private fun insert(vararg events: NormalizedEventEntity) = runBlocking {
+        db.dao().insertEvents(events.toList())
+    }
+
+    private suspend fun summary(): TransactionSummary =
+        transactions.observeSummary(null, null, null, "", false).first()
+}

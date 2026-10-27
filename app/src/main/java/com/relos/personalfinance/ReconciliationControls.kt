@@ -72,7 +72,7 @@ internal fun ReconciliationSheet(
                 state.links.forEach { linked ->
                     Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(if (linked.link.kind == LinkKind.REFUND.name) "退款抵扣" else "同一笔交易 · 双平台来源", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text(if (linked.link.kind == LinkKind.REFUND.name) "退款抵扣" else "同一笔交易 · 跨来源", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             OriginalTransactionContent(linked.event)
                             TextButton(onClick = { onUnlink(linked.link.linkId) }, enabled = !state.busy) { Text("取消此关联") }
                         }
@@ -82,11 +82,11 @@ internal fun ReconciliationSheet(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilterChip(selected = state.kind == LinkKind.REFUND, onClick = { if (!state.busy) onKind(LinkKind.REFUND) }, label = { Text("匹配退款") }, enabled = !state.busy)
-                FilterChip(selected = state.kind == LinkKind.SAME_TRANSACTION, onClick = { if (!state.busy) onKind(LinkKind.SAME_TRANSACTION) }, label = { Text("跨平台同笔") }, enabled = !state.busy)
+                FilterChip(selected = state.kind == LinkKind.SAME_TRANSACTION, onClick = { if (!state.busy) onKind(LinkKind.SAME_TRANSACTION) }, label = { Text("跨来源同笔") }, enabled = !state.busy)
             }
             Text(
                 if (state.kind == LinkKind.REFUND) "把退款与原消费关联。支持部分或多次退款，净支出归原消费月份，退款不再计为收入。"
-                else "把支付宝或微信消费与招商银行扣款关联。确认后显示组合来源，只计算一次；退款入账也可同向归并。",
+                else "把支付宝或微信钱包记录与招商银行扣款关联为同一笔交易。确认后显示组合来源（如「支付宝*招商银行」），只计算一次；退款入账也可同向归并。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(value = state.search, onValueChange = onSearch, enabled = !state.busy,
@@ -141,7 +141,7 @@ private fun OriginalTransactionCard(event: EventWithProvenance, label: String) {
 }
 
 @Composable
-private fun OriginalTransactionContent(event: EventWithProvenance) {
+internal fun OriginalTransactionContent(event: EventWithProvenance) {
     Text(TransactionPresentation.title(event), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
     Text("${providerText(event.providerId)}  ${TransactionPresentation.amount(event)}", style = MaterialTheme.typography.bodyMedium)
     Text("${event.occurredAtText} · ${event.status}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

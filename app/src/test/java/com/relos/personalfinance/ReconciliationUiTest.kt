@@ -58,13 +58,97 @@ class ReconciliationUiTest {
         compose.runOnIdle { assertEquals("link-1", unlinked) }
     }
 
+    @Test fun organizeCrossSourcePageShowsCombinedLabelAndKeepsAmbiguousCandidatesUnmatched() {
+        val wallet = event("wallet-1").copy(
+            fundingProviderId = "CMB",
+            fundingEventId = "bank-1",
+            sameTransactionLinkId = "link-1",
+            paymentMethod = "招商银行储蓄卡(9805)",
+        )
+        val bank = event("bank-1", provider = "CMB").copy(merchant = "支付宝（虚构渠道名）")
+        val ambiguousWallet = event("wallet-2").copy(
+            merchant = "演示商店（虚构）",
+            paymentMethod = "招商银行储蓄卡(9805)",
+        )
+        val ambiguousBankA = event("bank-2", provider = "CMB").copy(merchant = "候选 A（虚构）")
+        val ambiguousBankB = event("bank-3", provider = "CMB").copy(merchant = "候选 B（虚构）")
+        val pair = SameTransactionPair(
+            linkId = "link-1",
+            wallet = wallet,
+            bank = bank,
+            reasons = listOf("钱包记录使用招商银行，招行流水显示经支付宝扣款"),
+        )
+        val ambiguity = SameTransactionAmbiguity(
+            wallet = ambiguousWallet,
+            candidates = listOf(ambiguousBankA, ambiguousBankB),
+            competingWalletCount = 1,
+            reason = "有 2 笔招商银行流水同时满足来源、币种、金额、时间和支付语义，无法唯一确定",
+        )
+        val pendingWallet = event("wallet-3").copy(paymentMethod = "招商银行储蓄卡(9805)")
+        val pendingBank = event("bank-4", provider = "CMB").copy(merchant = "候选 C（虚构）")
+        val pending = SameTransactionPending(
+            wallet = pendingWallet,
+            bank = pendingBank,
+            reasons = listOf("钱包记录使用招商银行资金来源"),
+        )
+        val unmatchedWallet = event("wallet-9").copy(merchant = "无候选商店（虚构）", amountDecimal = "66.00")
+        var autoMatchClicks = 0
+        var unlinked: String? = null
+        compose.setContent { FinanceTheme {
+            OrganizeScreen(
+                sameTransactions = SameTransactionFeed(
+                    loading = false,
+                    pairs = listOf(pair),
+                    pending = listOf(pending),
+                    ambiguous = listOf(ambiguity),
+                    unmatchedWallets = listOf(unmatchedWallet),
+                    unmatchedWalletCount = 3,
+                ),
+                refunds = RefundReviewFeed(loading = false),
+                onSameRefresh = {},
+                onAutoMatch = { autoMatchClicks++ },
+                onUnlinkSameTransaction = { unlinked = it },
+                onManualSameTransaction = {},
+                onRefundRefresh = {},
+                onConfirmRefund = {},
+                onManualRefund = {},
+            )
+        } }
+        compose.onNodeWithTag("same-transaction-review")
+            .performScrollToNode(hasTestTag("same-matched:wallet-1/bank-1"))
+        compose.onNodeWithText("支付宝*招商银行").assertIsDisplayed()
+        compose.onNodeWithTag("same-transaction-review")
+            .performScrollToNode(hasTestTag("same-pending:wallet-3/bank-4"))
+        compose.onNodeWithText("待匹配 · 候选唯一（1 组）").assertExists()
+        compose.onNodeWithTag("same-transaction-review")
+            .performScrollToNode(hasTestTag("same-ambiguous:wallet-2"))
+        compose.onNodeWithText("未匹配 · 候选不唯一").assertIsDisplayed()
+        compose.onNodeWithText("有 2 笔招商银行流水同时满足来源、币种、金额、时间和支付语义，无法唯一确定").assertIsDisplayed()
+        // 未匹配（无招行候选）单独一列：逐笔列出 + 总数说明。
+        compose.onNodeWithTag("same-transaction-review").performScrollToNode(hasTestTag("same-unmatched:wallet-9"))
+        compose.onNodeWithText("未匹配 · 无招行候选（3 笔）").assertIsDisplayed()
+        compose.onNodeWithText("未匹配 · 无招行候选").assertExists()
+        compose.onNodeWithTag("same-transaction-review").performScrollToNode(hasTestTag("same-unmatched-count"))
+        compose.onNodeWithText("另有 2 笔未匹配钱包记录未在此列出。").assertIsDisplayed()
+        compose.onNodeWithText(
+            "这 3 笔钱包记录没有同时满足来源、币种、金额、时间、方向和支付语义的招行候选，" +
+                "仍按原始记录参与统计；导入对应的招商银行流水后可再刷新。",
+        ).assertIsDisplayed()
+        compose.onNodeWithTag("same-transaction-review").performScrollToNode(hasTestTag("same-auto-match"))
+        compose.onNodeWithTag("same-auto-match").performClick()
+        compose.runOnIdle { assertEquals(1, autoMatchClicks) }
+        compose.onNodeWithTag("same-transaction-review").performScrollToNode(hasTestTag("same-unlink:link-1"))
+        compose.onNodeWithTag("same-unlink:link-1").performClick()
+        compose.runOnIdle { assertEquals("link-1", unlinked) }
+    }
+
     @Test fun canonicalRowShowsCombinedSourceAndNetExpenseButDetailsKeepOriginalAmount() {
         val merged = event("merged").copy(fundingProviderId = "CMB", fundingEventId = "bank", sameTransactionLinkId = "same", refundTotalDecimal = "20.00", netExpenseDecimal = "60.00")
         compose.setContent { FinanceTheme {
             TransactionsScreen(TransactionFeed(events = listOf(merged), matchingCount = 1, loading = false), TransactionFilters(), false, null, {}, {}, {}, {}, {},
                 stats = TransactionSummary(matchingCount = 1, includedCount = 1, currencies = listOf(CurrencySummary("CNY", "0.00", "60.00", 1)), deduplicatedSourceCount = 1))
         } }
-        compose.onNodeWithText("支付宝 · 招商银行").assertIsDisplayed()
+        compose.onNodeWithText("支付宝*招商银行").assertIsDisplayed()
         compose.onNodeWithText("−¥60.00").assertIsDisplayed()
         compose.onNodeWithText("已退 ¥20.00 · 显示净支出").assertIsDisplayed()
         assertEquals("−¥80.00", TransactionPresentation.amount(merged))
@@ -105,6 +189,56 @@ class ReconciliationUiTest {
         saveScreenshot("refund-prefix-confirmation.png")
         compose.onNodeWithText("确认退款抵扣").performClick()
         compose.runOnIdle { assertEquals(suggestion, confirmed) }
+    }
+
+    @Test fun refundAutoMatchButtonAndMatchedUnmatchedSectionsAreVisible() {
+        val payment = event("payment-1")
+        val refund = event("refund-1", direction = "IN").copy(
+            eventType = "REFUND",
+            status = "退款成功",
+            merchant = "演示商店",
+            occurredAtText = "2026-10-21 10:00:00",
+        )
+        val unmatchedRefund = event("refund-2", direction = "IN").copy(
+            eventType = "REFUND",
+            status = "退款成功",
+            merchant = "另一商店",
+            occurredAtText = "2026-10-22 10:00:00",
+        )
+        val match = RefundMatch("link-1", payment, refund)
+        val suggestion = RefundSuggestion(
+            payment,
+            refund.copy(eventId = "refund-3", occurredAtText = "2026-10-23 10:00:00"),
+            listOf("同店同额候选，金额不同/待核对"),
+        )
+        var autoMatchClicks = 0
+        compose.setContent { FinanceTheme {
+            RefundReviewScreen(
+                feed = RefundReviewFeed(
+                    loading = false,
+                    suggestions = listOf(suggestion),
+                    matches = listOf(match),
+                    unmatched = listOf(
+                        UnmatchedRefund(unmatchedRefund, "没有同平台、同币种、同标准店名且在时间窗内的付款候选"),
+                    ),
+                ),
+                onRefresh = {},
+                onConfirm = {},
+                onManual = {},
+                onAutoMatch = { autoMatchClicks++ },
+            )
+        } }
+        compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-auto-match"))
+        compose.onNodeWithText("全部自动匹配退款").assertIsDisplayed()
+        compose.onNodeWithTag("refund-auto-match").performClick()
+        compose.runOnIdle { assertEquals(1, autoMatchClicks) }
+        compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-matched:link-1"))
+        compose.onNodeWithText("已匹配退款（1 组）").assertExists()
+        compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-unmatched:refund-2"))
+        compose.onNodeWithText("未匹配退款（1 笔）").assertExists()
+        compose.onNodeWithText("没有同平台、同币种、同标准店名且在时间窗内的付款候选").assertIsDisplayed()
+        compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-confirm:payment-1/refund-3"))
+        compose.onNodeWithText("待核对候选（1 组）").assertExists()
     }
 
     @Test fun convertedSummaryClearlyLabelsMissingForeignRatesInsteadOfClaimingACompleteTotal() {

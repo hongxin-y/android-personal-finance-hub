@@ -131,6 +131,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _refundReview = MutableStateFlow(RefundReviewFeed())
     val refundReview: StateFlow<RefundReviewFeed> = _refundReview.asStateFlow()
     private var refundReviewJob: Job? = null
+    private val _sameTransactions = MutableStateFlow(SameTransactionFeed())
+    val sameTransactions: StateFlow<SameTransactionFeed> = _sameTransactions.asStateFlow()
+    private var sameTransactionJob: Job? = null
     private val forexRepository by lazy { HistoricalFxRepository(File(application.filesDir, "fx_rates")) }
     private val _fxPanel = MutableStateFlow<FxPanelState?>(null)
     val fxPanel: StateFlow<FxPanelState?> = _fxPanel.asStateFlow()
@@ -276,17 +279,169 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshRefundSuggestions(message: String? = null) {
-        if (_refundReview.value.busyKey != null) return
+        if (_refundReview.value.busyKey != null || _refundReview.value.autoMatching) return
         refundReviewJob?.cancel()
         val mode = demoMode.value
         _refundReview.value = RefundReviewFeed(demoMode = mode, loading = true, message = message)
         refundReviewJob = viewModelScope.launch {
             try {
-                val suggestions = reconciliationFor(mode).refundSuggestions()
-                if (demoMode.value == mode) _refundReview.value = RefundReviewFeed(mode, suggestions, loading = false, message = message)
+                val review = reconciliationFor(mode).refundReview()
+                if (demoMode.value == mode) {
+                    _refundReview.value = RefundReviewFeed(
+                        demoMode = mode,
+                        suggestions = review.suggestions,
+                        loading = false,
+                        message = message,
+                        matches = review.matches,
+                        unmatched = review.unmatched,
+                    )
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                if (demoMode.value == mode) _refundReview.value = RefundReviewFeed(mode, loading = false, error = error.message ?: "退款候选加载失败，请重试")
+                if (demoMode.value == mode) {
+                    _refundReview.value = RefundReviewFeed(
+                        demoMode = mode,
+                        loading = false,
+                        error = error.message ?: "退款候选加载失败，请重试",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * 退款整理页的批量自动匹配：一次确认确定性候选；候选不唯一/金额不同/额度冲突
+     * 保留待核对，没有候选的退款单独显示。写入走与手动确认相同的完整校验。
+     */
+    fun autoMatchRefunds() {
+        val feed = _refundReview.value
+        val mode = demoMode.value
+        if (feed.loading || feed.autoMatching || feed.busyKey != null || feed.demoMode != mode) return
+        _refundReview.value = feed.copy(autoMatching = true, error = null, message = null)
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    reconciliationFor(mode).autoMatchRefunds()
+                }
+                if (demoMode.value == mode) {
+                    val message = buildString {
+                        append("已自动匹配 ${result.matchedPairs} 组退款")
+                        if (result.ambiguousRefunds > 0) append("；${result.ambiguousRefunds} 笔候选不唯一/金额不同/额度冲突，保留待核对")
+                        if (result.unmatchedRefunds > 0) append("；${result.unmatchedRefunds} 笔没有可匹配付款")
+                        if (result.skippedConflicts > 0) append("；${result.skippedConflicts} 笔与已有关系冲突")
+                    }
+                    _refundReview.value = _refundReview.value.copy(autoMatching = false)
+                    refreshRefundSuggestions(message)
+                    refreshSameTransactions()
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (demoMode.value == mode) {
+                    _refundReview.value = _refundReview.value.copy(
+                        autoMatching = false,
+                        error = error.message ?: "退款自动匹配失败，请重试",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * 整理页「跨来源同笔」：读取已匹配对与候选不唯一的待核对组。只读，不写库。
+     */
+    fun refreshSameTransactions(message: String? = null) {
+        if (_sameTransactions.value.busy) return
+        sameTransactionJob?.cancel()
+        val mode = demoMode.value
+        _sameTransactions.value = SameTransactionFeed(demoMode = mode, loading = true, message = message)
+        sameTransactionJob = viewModelScope.launch {
+            try {
+                val review = reconciliationFor(mode).sameTransactionReview()
+                if (demoMode.value == mode) {
+                    _sameTransactions.value = SameTransactionFeed(
+                        demoMode = mode,
+                        loading = false,
+                        pairs = review.pairs,
+                        pending = review.pending,
+                        ambiguous = review.ambiguous,
+                        unmatchedWallets = review.unmatchedWallets,
+                        unmatchedWalletCount = review.unmatchedWalletCount,
+                        message = message,
+                    )
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (demoMode.value == mode) {
+                    _sameTransactions.value = SameTransactionFeed(
+                        demoMode = mode,
+                        loading = false,
+                        error = error.message ?: "跨来源记录加载失败，请重试",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * 整理页的显式「自动匹配」：只写入双向唯一、支付语义可核对的配对；
+     * 候选不唯一的记录保持未匹配，等待用户手动核对。
+     */
+    fun autoMatchSameTransactions() {
+        val feed = _sameTransactions.value
+        val mode = demoMode.value
+        if (feed.loading || feed.busy || feed.demoMode != mode) return
+        _sameTransactions.value = feed.copy(busy = true, error = null, message = null)
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    reconciliationFor(mode).autoMatchSameTransactions()
+                }
+                if (demoMode.value == mode) {
+                    val message = buildString {
+                        append("已自动匹配 ${result.matchedPairs} 组跨来源同笔")
+                        if (result.ambiguousWallets > 0) append("；${result.ambiguousWallets} 组候选不唯一，保留未匹配")
+                        if (result.unmatchedWallets > 0) append("；${result.unmatchedWallets} 笔没有可核对的招行候选")
+                        if (result.skippedConflicts > 0) append("；${result.skippedConflicts} 组与已有关系冲突")
+                    }
+                    _sameTransactions.value = _sameTransactions.value.copy(busy = false)
+                    refreshSameTransactions(message)
+                    refreshRefundSuggestions()
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (demoMode.value == mode) {
+                    _sameTransactions.value = _sameTransactions.value.copy(
+                        busy = false,
+                        error = error.message ?: "自动匹配失败，请重试",
+                    )
+                }
+            }
+        }
+    }
+
+    /** 取消整理页里的跨来源关联；只删关联行，原始记录与金额不变。 */
+    fun unlinkSameTransaction(linkId: String) {
+        val feed = _sameTransactions.value
+        val mode = demoMode.value
+        if (linkId.isBlank() || feed.loading || feed.busy || feed.demoMode != mode) return
+        _sameTransactions.value = feed.copy(busy = true, error = null, message = null)
+        viewModelScope.launch {
+            try {
+                reconciliationFor(mode).unlink(linkId)
+                if (demoMode.value == mode) {
+                    _sameTransactions.value = _sameTransactions.value.copy(busy = false)
+                    refreshSameTransactions("已取消关联，恢复两条原始记录与原始统计")
+                    refreshRefundSuggestions()
+                    if (_reconciliation.value != null) reloadReconciliation()
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (demoMode.value == mode) {
+                    _sameTransactions.value = _sameTransactions.value.copy(
+                        busy = false,
+                        error = error.message ?: "取消关联失败，请重试",
+                    )
+                }
             }
         }
     }
@@ -294,7 +449,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun confirmRefundSuggestion(suggestion: RefundSuggestion) {
         val feed = _refundReview.value
         val mode = demoMode.value
-        if (feed.loading || feed.busyKey != null || feed.demoMode != mode || suggestion !in feed.suggestions) return
+        if (feed.loading || feed.autoMatching || feed.busyKey != null || feed.demoMode != mode || suggestion !in feed.suggestions) return
         val key = "${suggestion.payment.eventId}/${suggestion.refund.eventId}"
         _refundReview.value = feed.copy(busyKey = key, error = null, message = null)
         viewModelScope.launch {
@@ -311,8 +466,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openReconciliation(event: EventWithProvenance) {
-        _reconciliation.value = ReconciliationUiState(demoMode.value, event)
+    fun openReconciliation(
+        event: EventWithProvenance,
+        kind: LinkKind = LinkKind.REFUND,
+    ) {
+        _reconciliation.value = ReconciliationUiState(demoMode.value, event, kind = kind)
         reloadReconciliation()
     }
 
@@ -384,7 +542,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (demoMode.value == request.demoMode) {
                     _reconciliation.value = _reconciliation.value?.copy(busy = false, message = message)
                     reloadReconciliation()
-                    if (_state.value.tab == FinanceTab.ORGANIZE) refreshRefundSuggestions()
+                    if (_state.value.tab == FinanceTab.ORGANIZE) {
+                        refreshRefundSuggestions()
+                        refreshSameTransactions()
+                    }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
@@ -480,7 +641,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectTab(tab: FinanceTab) {
         val changed = _state.value.tab != tab
         _state.value = _state.value.copy(tab = tab)
-        if (tab == FinanceTab.ORGANIZE && changed) refreshRefundSuggestions()
+        if (tab == FinanceTab.ORGANIZE && changed) {
+            refreshRefundSuggestions()
+            refreshSameTransactions()
+        }
     }
 
     fun selectProvider(provider: ProviderKey) {
@@ -558,16 +722,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val preview = _state.value.preview ?: return
         if (_state.value.busy) return
         viewModelScope.launch {
+            val mode = demoMode.value
             _state.value = _state.value.copy(busy = true, statusMessage = "正在写入账本…")
             try {
-                val outcome = repositoryFor(demoMode.value).confirm(preview.attemptId)
+                val outcome = repositoryFor(mode).confirm(preview.attemptId)
+                // v0.7：本次导入成功后，只对「至少一侧来自本次文档」的记录自动匹配，
+                // 避免把用户已经取消的旧配对在下次导入时又写回去。
+                var autoMatched = 0
+                var autoAmbiguous = 0
+                var autoUnmatched = 0
+                var autoError: String? = null
+                if (outcome is ConfirmOutcome.Committed) {
+                    try {
+                        val auto = withContext(Dispatchers.IO) {
+                            reconciliationFor(mode).autoMatchSameTransactions(documentId = outcome.documentId)
+                        }
+                        autoMatched = auto.matchedPairs
+                        autoAmbiguous = auto.ambiguousWallets
+                        autoUnmatched = auto.unmatchedWallets
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        autoError = error.message ?: "未知错误"
+                    }
+                }
+                val autoMessage = when {
+                    autoError != null -> "；跨来源自动匹配未完成：$autoError"
+                    autoMatched == 0 && autoAmbiguous == 0 && autoUnmatched == 0 -> ""
+                    else -> buildString {
+                        append("；跨来源自动匹配 $autoMatched 组")
+                        if (autoAmbiguous > 0) append("，$autoAmbiguous 组候选不唯一保留未匹配")
+                        if (autoUnmatched > 0) append("，$autoUnmatched 笔无可核对招行候选")
+                    }
+                }
                 _state.value = when (outcome) {
                     is ConfirmOutcome.Committed -> _state.value.copy(
                         busy = false,
                         preview = null,
                         tab = FinanceTab.TRANSACTIONS,
                         statusMessage = "已确认导入：新增 ${outcome.insertedEvents} 条候选事件" +
-                            if (outcome.skippedExisting > 0) "，跳过 ${outcome.skippedExisting} 条已存在记录" else "",
+                            (if (outcome.skippedExisting > 0) "，跳过 ${outcome.skippedExisting} 条已存在记录" else "") +
+                            autoMessage,
                     )
                     is ConfirmOutcome.AlreadyCommitted -> _state.value.copy(
                         busy = false,
@@ -626,24 +821,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 仅 Debug 构建可见：进入完全隔离的虚构演示库。 */
     fun enterDemoMode() {
-        if (!BuildConfig.DEBUG || _state.value.busy || _state.value.preview != null || _refundReview.value.busyKey != null || _reconciliation.value?.busy == true) return
+        if (!BuildConfig.DEBUG || _state.value.busy || _state.value.preview != null ||
+            _refundReview.value.busyKey != null || _refundReview.value.autoMatching ||
+            _sameTransactions.value.busy ||
+            _reconciliation.value?.busy == true
+        ) {
+            return
+        }
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true, demoNotice = "正在准备演示数据…")
             try {
                 val result = withContext(Dispatchers.IO) { demo().seedIfEmpty() }
+                // 演示库同样跑一次自动匹配，便于验证「支付宝*招商银行」组合标签；
+                // 演示素材是虚构数据，真实账本不受影响。
+                val autoMatched = try {
+                    withContext(Dispatchers.IO) {
+                        demo().reconciliation.autoMatchSameTransactions()
+                    }.matchedPairs
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // 自动匹配失败不应阻止演示库启动；整理页会显示待匹配候选。
+                    0
+                }
                 closeReconciliation()
                 demoMode.value = true
                 _excludeSelfTransfers.value = readSummaryExclusion(true)
                 _summaryMode.value = readSummaryMode(true)
                 refundReviewJob?.cancel()
                 _refundReview.value = RefundReviewFeed(demoMode = true)
+                sameTransactionJob?.cancel()
+                _sameTransactions.value = SameTransactionFeed(demoMode = true)
                 changeFilters(TransactionFilters())
                 _state.value = _state.value.copy(
                     busy = false,
                     demoMode = true,
                     preview = null,
                     tab = FinanceTab.TRANSACTIONS,
-                    demoNotice = "演示账本已有 ${result.events} 条虚构交易，个人账本单独保存。",
+                    demoNotice = "演示账本已有 ${result.events} 条虚构交易" +
+                        (if (autoMatched > 0) "（自动匹配 $autoMatched 组跨来源同笔）" else "") +
+                        "，个人账本单独保存。",
                     enrichmentBusy = false,
                     enrichmentNotice = null,
                     statusMessage = "演示模式已开启（虚构数据）",
@@ -661,13 +878,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exitDemoMode() {
-        if (_state.value.busy || _state.value.preview != null || _reconciliation.value?.busy == true || _refundReview.value.busyKey != null) return
+        if (_state.value.busy || _state.value.preview != null || _reconciliation.value?.busy == true ||
+            _refundReview.value.busyKey != null || _refundReview.value.autoMatching ||
+            _sameTransactions.value.busy
+        ) {
+            return
+        }
         closeReconciliation()
         demoMode.value = false
         _excludeSelfTransfers.value = readSummaryExclusion(false)
         _summaryMode.value = readSummaryMode(false)
         refundReviewJob?.cancel()
         _refundReview.value = RefundReviewFeed()
+        sameTransactionJob?.cancel()
+        _sameTransactions.value = SameTransactionFeed()
         changeFilters(TransactionFilters())
         _state.value = _state.value.copy(
             demoMode = false,

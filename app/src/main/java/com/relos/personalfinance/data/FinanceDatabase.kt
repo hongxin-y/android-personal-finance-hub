@@ -263,7 +263,7 @@ interface FinanceDao {
     /**
      * v0.5 常规规范列表：筛选语义与 [transactionsFlow] 相同，但
      * - 已确认「同一笔交易」的银行影子（secondary）**不出现**；
-     * - `providerId = CMB` 时，已配对的**钱包规范记录**也会命中（界面展示 支付宝 · 招商银行）；
+     * - `providerId = CMB` 时，已配对的**钱包规范记录**也会命中（界面展示 支付宝*招商银行）；
      * - 搜索范围包含规范记录自己的 merchant/paymentMethod 与其银行来源的展示文本；
      * - 去影子在 SQL 里完成，所以 [limit] 是「去掉影子之后」的条数，不会被影子占满。
      *
@@ -577,6 +577,19 @@ interface FinanceDao {
         """,
     )
     suspend fun eventsNeedingMetadata(documentId: String): List<NormalizedEventEntity>
+
+    /**
+     * 指定源文档写入的事件 ID。v0.7 自动匹配用它限定「本次新导入的记录」，
+     * 避免用户取消关联后，下一次导入其他账单又把旧配对自动写回。
+     */
+    @Query(
+        """
+        SELECT e.eventId FROM normalized_events e
+        LEFT JOIN raw_records r ON r.rawId = e.rawId
+        WHERE e.documentId = :documentId OR r.documentId = :documentId
+        """,
+    )
+    suspend fun eventIdsForDocument(documentId: String): List<String>
 
     /**
      * 补齐展示元数据：只写展示字段 + 建议分类 + 版本号。

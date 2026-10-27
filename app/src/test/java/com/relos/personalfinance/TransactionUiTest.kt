@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.onNodeWithTag
 import com.relos.personalfinance.data.DataQuality
@@ -61,6 +62,56 @@ class TransactionUiTest {
         compose.onNodeWithContentDescription("展开统计与筛选").performClick()
         compose.onNodeWithContentDescription("统计排除本人互转").assertIsDisplayed()
         compose.onNodeWithText("参与 4 笔", substring = true).assertIsDisplayed()
+    }
+
+    /**
+     * 用户 v0.7 要求：收起/展开的**主路径是滚动交易列表**，不是拖动统计卡上的横杠。
+     * 这里完全不碰卡片横杠：上滑列表收起，回到列表顶部（下拉）自动恢复完整标题与筛选。
+     */
+    @Test
+    fun scrollingTheListCollapsesAndReturningToTopRestoresTitleAndFilters() {
+        compose.setContent {
+            FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, stats = sampleSummary(income = "120.00")) }
+        }
+        // 展开态：完整标题、筛选、收入金额与滚动提示都在。
+        compose.onNodeWithTag("summary-card-expanded").assertIsDisplayed()
+        compose.onNodeWithText("账单").assertIsDisplayed()
+        compose.onNodeWithText("全部平台  ⌄").assertIsDisplayed()
+        compose.onNodeWithText("上滑交易列表收起为仅收入/支出 · 回到列表顶部恢复完整标题与筛选").assertIsDisplayed()
+        compose.onNodeWithText("¥120.00").assertIsDisplayed()
+
+        // 上滑交易列表 -> 统计卡收起为仅收入/支出，标题与筛选隐藏。
+        compose.onNodeWithTag("transaction-list").performTouchInput { swipeUp() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("summary-card-compact").assertIsDisplayed()
+        compose.onNodeWithContentDescription("展开统计与筛选").assertIsDisplayed()
+        compose.onNodeWithText("账单").assertDoesNotExist()
+        compose.onNodeWithText("全部平台  ⌄").assertDoesNotExist()
+        compose.onNodeWithText("收入").assertIsDisplayed()
+        compose.onNodeWithText("¥120.00").assertIsDisplayed()
+        saveScreenshot("summary-collapsed-by-scroll.png")
+
+        // 回到列表顶部（继续下拉）-> 自动恢复完整标题与筛选，无需拖动卡片横杠。
+        compose.onNodeWithTag("transaction-list").performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("summary-card-expanded").assertIsDisplayed()
+        compose.onNodeWithText("账单").assertIsDisplayed()
+        compose.onNodeWithText("全部平台  ⌄").assertIsDisplayed()
+        compose.onNodeWithContentDescription("收起统计与筛选").assertIsDisplayed()
+        saveScreenshot("summary-expanded-by-scroll.png")
+    }
+
+    /** 可访问性补充：点击/拖动卡片横杠仍可切换，但不作为主路径。 */
+    @Test
+    fun cardToggleRemainsAvailableAsAccessibilitySupplement() {
+        compose.setContent {
+            FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, stats = sampleSummary()) }
+        }
+        compose.onNodeWithTag("summary-collapse-toggle").assertIsDisplayed()
+        compose.onNodeWithTag("summary-collapse-toggle").performClick()
+        compose.onNodeWithTag("summary-card-compact").assertIsDisplayed()
+        compose.onNodeWithTag("summary-collapse-toggle").performClick()
+        compose.onNodeWithTag("summary-card-expanded").assertIsDisplayed()
     }
 
     @Test
@@ -208,9 +259,9 @@ class TransactionUiTest {
         matchingCount = 5, months = listOf("2026-10", "2026-09"), loading = false,
     )
 
-    private fun sampleSummary(exclude: Boolean = true) = TransactionSummary(
+    private fun sampleSummary(exclude: Boolean = true, income: String = "0.00") = TransactionSummary(
         matchingCount = 5, includedCount = if (exclude) 4 else 5, excludedSelfTransferCount = if (exclude) 1 else 0,
-        currencies = listOf(CurrencySummary("CNY", "0.00", if (exclude) "88.50" else "588.50", if (exclude) 4 else 5)),
+        currencies = listOf(CurrencySummary("CNY", income, if (exclude) "88.50" else "588.50", if (exclude) 4 else 5)),
     )
 
     private fun sampleEvent() = EventWithProvenance(

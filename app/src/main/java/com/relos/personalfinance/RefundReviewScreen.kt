@@ -32,7 +32,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.RefundMatch
 import com.relos.personalfinance.data.RefundSuggestion
+import com.relos.personalfinance.data.UnmatchedRefund
 
 data class RefundReviewFeed(
     val demoMode: Boolean = false,
@@ -41,26 +43,78 @@ data class RefundReviewFeed(
     val busyKey: String? = null,
     val error: String? = null,
     val message: String? = null,
+    val matches: List<RefundMatch> = emptyList(),
+    val unmatched: List<UnmatchedRefund> = emptyList(),
+    val autoMatching: Boolean = false,
 )
 
 @Composable
-internal fun RefundReviewScreen(feed: RefundReviewFeed, onRefresh: () -> Unit, onConfirm: (RefundSuggestion) -> Unit, onManual: (EventWithProvenance) -> Unit) {
+internal fun RefundReviewScreen(
+    feed: RefundReviewFeed,
+    onRefresh: () -> Unit,
+    onConfirm: (RefundSuggestion) -> Unit,
+    onManual: (EventWithProvenance) -> Unit,
+    onAutoMatch: () -> Unit = {},
+) {
     var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
     LazyColumn(Modifier.fillMaxSize().testTag("refund-suggestions"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("退款匹配", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = onRefresh, enabled = !feed.loading && feed.busyKey == null) { Text("刷新候选") }
+                TextButton(onClick = onRefresh, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null) { Text("刷新候选") }
             }
             Text("按店名、金额和时间寻找之前的付款，确认后抵扣净支出。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (feed.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        item {
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("自动匹配退款", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "按现有退款规则一次确认确定性候选：同平台、同币种、同标准店名、时间窗与剩余额度都符合；" +
+                            "同店同额多候选只选唯一最近的一笔付款，最近距离并列时保留待核对（不按 eventId 任意挑一笔）；" +
+                            "金额不同或超出剩余额度的同样不自动。没有候选的退款会在下方单独显示。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = onAutoMatch,
+                        enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null,
+                        modifier = Modifier.fillMaxWidth().testTag("refund-auto-match"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text(if (feed.autoMatching) "正在匹配…" else "全部自动匹配退款")
+                    }
+                }
+            }
+        }
+        if (feed.loading || feed.autoMatching) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         feed.error?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) } }
         feed.message?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) } }
-        if (!feed.loading && feed.suggestions.isEmpty()) item {
+        if (feed.matches.isNotEmpty()) {
+            item { Text("已匹配退款（${feed.matches.size} 组）", style = MaterialTheme.typography.titleMedium) }
+            items(feed.matches, key = { it.linkId }) { match ->
+                RefundMatchCard(match)
+            }
+        }
+        if (feed.unmatched.isNotEmpty()) {
+            item {
+                Text(
+                    "未匹配退款（${feed.unmatched.size} 笔）",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            items(feed.unmatched, key = { it.refund.eventId }) { unmatched ->
+                UnmatchedRefundCard(unmatched, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, onManual = onManual)
+            }
+        }
+        if (feed.suggestions.isNotEmpty()) {
+            item { Text("待核对候选（${feed.suggestions.size} 组）", style = MaterialTheme.typography.titleMedium) }
+        }
+        if (!feed.loading && !feed.autoMatching && feed.suggestions.isEmpty() && feed.matches.isEmpty() && feed.unmatched.isEmpty()) item {
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("暂未找到待确认的退款 / 付款对", style = MaterialTheme.typography.titleMedium)
+                    Text("暂未找到退款 / 付款对", style = MaterialTheme.typography.titleMedium)
                     Text("需要同时导入退款和此前的付款记录。可以从账单里的任一条退款进入详情，手动核对其他候选；不同店名、币种或缺少可确认时间的记录不会强行配对。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -77,14 +131,14 @@ internal fun RefundReviewScreen(feed: RefundReviewFeed, onRefresh: () -> Unit, o
                         Text("原记录有待复核标记。请核对原账单；本次确认只确认这组退款关系，保留原始标记。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { selected = suggestion }, enabled = feed.busyKey == null && !feed.loading, modifier = Modifier.weight(1f).testTag("refund-confirm:${suggestion.payment.eventId}/${suggestion.refund.eventId}")) { Text("核对并确认") }
-                        TextButton(onClick = { onManual(suggestion.refund) }, enabled = feed.busyKey == null && !feed.loading) { Text("查看其他候选") }
+                        Button(onClick = { selected = suggestion }, enabled = feed.busyKey == null && !feed.loading && !feed.autoMatching, modifier = Modifier.weight(1f).testTag("refund-confirm:${suggestion.payment.eventId}/${suggestion.refund.eventId}")) { Text("核对并确认") }
+                        TextButton(onClick = { onManual(suggestion.refund) }, enabled = feed.busyKey == null && !feed.loading && !feed.autoMatching) { Text("查看其他候选") }
                     }
                 }
             }
         }
         item {
-            Text("同店同额可能有多笔，候选不会自动抵扣。确认后可在交易详情 → 交易整理中取消。这里展示有限数量的候选，完整历史仍在账单中。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("自动匹配只写入确定性候选；同店同额可能有多笔，金额不同或排序并列的仍需核对。确认后可在交易详情 → 交易整理中取消。这里展示有限数量的候选，完整历史仍在账单中。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("自己账户间转账：回到账单，点击每笔右侧的“标记自己转账”。", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
     }
@@ -101,6 +155,42 @@ internal fun RefundReviewScreen(feed: RefundReviewFeed, onRefresh: () -> Unit, o
             confirmButton = { TextButton(onClick = { selected = null; onConfirm(suggestion) }) { Text("确认退款抵扣") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("返回核对") } },
         )
+    }
+}
+
+@Composable
+private fun RefundMatchCard(match: RefundMatch) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.testTag("refund-matched:${match.linkId}"),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("已抵扣 · 不计收入", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            PairRow("原付款", match.payment)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            PairRow("退款", match.refund)
+        }
+    }
+}
+
+@Composable
+private fun UnmatchedRefundCard(
+    unmatched: UnmatchedRefund,
+    enabled: Boolean,
+    onManual: (EventWithProvenance) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.testTag("refund-unmatched:${unmatched.refund.eventId}"),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("未匹配退款", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onErrorContainer)
+            PairRow("退款", unmatched.refund)
+            Text(unmatched.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+            TextButton(onClick = { onManual(unmatched.refund) }, enabled = enabled) { Text("手动核对候选") }
+        }
     }
 }
 

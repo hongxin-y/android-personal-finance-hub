@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.importer.ImportPreview
 
@@ -75,6 +76,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val reconciliation by vm.reconciliation.collectAsStateWithLifecycle()
     val summaryMode by vm.summaryMode.collectAsStateWithLifecycle()
     val rawRefundReview by vm.refundReview.collectAsStateWithLifecycle()
+    val rawSameTransactions by vm.sameTransactions.collectAsStateWithLifecycle()
     val rawFxPanel by vm.fxPanel.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
@@ -88,6 +90,8 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val visibleSummary = if (rawSummary.demoMode == state.demoMode && rawSummary.filters == filters && rawSummary.excludeSelfTransfers == excludeSelfTransfers && rawSummary.mode == summaryMode) rawSummary
         else SummarySnapshot(state.demoMode, filters, excludeSelfTransfers, mode = summaryMode)
     val refundReview = if (rawRefundReview.demoMode == state.demoMode) rawRefundReview else RefundReviewFeed(demoMode = state.demoMode)
+    val sameTransactions = if (rawSameTransactions.demoMode == state.demoMode) rawSameTransactions
+        else SameTransactionFeed(demoMode = state.demoMode)
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     var pickerProvider by rememberSaveable { mutableStateOf<ProviderKey?>(null) }
@@ -149,7 +153,18 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         onFxOpen = { fxOpen = true; if (fxPanel == null) vm.convertCurrency("CNY") },
                         onFxClear = vm::clearFxConversion,
                     )
-                    FinanceTab.ORGANIZE -> RefundReviewScreen(refundReview, { vm.refreshRefundSuggestions() }, vm::confirmRefundSuggestion, vm::openReconciliation)
+                    FinanceTab.ORGANIZE -> OrganizeScreen(
+                        sameTransactions = sameTransactions,
+                        refunds = refundReview,
+                        onSameRefresh = { vm.refreshSameTransactions() },
+                        onAutoMatch = vm::autoMatchSameTransactions,
+                        onUnlinkSameTransaction = vm::unlinkSameTransaction,
+                        onManualSameTransaction = { event -> vm.openReconciliation(event, LinkKind.SAME_TRANSACTION) },
+                        onRefundRefresh = { vm.refreshRefundSuggestions() },
+                        onConfirmRefund = vm::confirmRefundSuggestion,
+                        onManualRefund = vm::openReconciliation,
+                        onAutoMatchRefund = vm::autoMatchRefunds,
+                    )
                     FinanceTab.IMPORT -> ImportTab(state, visibleSnapshot.counts, vm) { provider ->
                         pickerProvider = provider
                         picker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))

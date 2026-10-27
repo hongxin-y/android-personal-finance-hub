@@ -432,6 +432,11 @@ data class EligibleFlow(val direction: FlowDirection, val amount: BigDecimal)
  *   充值成功 / 提现成功 / 退款成功 / 成功 / 已完成；
  * - 白名单之外的任何状态一律进「不可信」桶，例如「提交成功」「申请成功」「受理成功」
  *   「不成功」「成功率未知」「部分成功」都**不是**已完成的资金流水证据；
+ * - v0.7 钱包**入账**完成措辞（只在 `direction = IN` 且 `providerId` 是微信/支付宝时生效）：
+ *   微信账单把「转账/红包已入账到零钱」写成 `已存入零钱`，另有 `已领取` / `已到账`
+ *   这类只描述「钱已到我账上」的措辞。它们不含失败/待处理/部分等矛盾词，方向又必须是 IN，
+ *   因此可以安全地计入收入。这条**不放宽出账方向**：`已转账` 等出账措辞仍按不可信处理，
+ *   避免把「转账给他人」凭空变成消费；`UNKNOWN` 方向与 `NEEDS_REVIEW` 质量一律不计；
  * - 矛盾词（失败 / 关闭 / 取消 / 撤销 / 待 / 处理中 / 进行中 / 未成功 / 未支付 /
  *   未完成 / 未到账 / 冻结 / 异常 / 部分）作为纵深防御再拦一次；
  * - 招商银行 CSV 常没有状态列，解析器写成「未知」：**仅** `providerId = CMB` 且方向、
@@ -450,6 +455,20 @@ object StatementFlowEligibility {
     private val CONTRADICTORY_WORDS = listOf(
         "失败", "关闭", "取消", "撤销", "待", "处理中", "进行中",
         "未成功", "未支付", "未完成", "未到账", "冻结", "异常", "部分",
+    )
+
+    /**
+     * 钱包（微信/支付宝）账单里**只描述「钱已经进到我账上」**的完成措辞。
+     *
+     * 微信个人账单把「转账/红包已入账」写成 `已存入零钱`；`已领取` / `已到账` 同理。
+     * 这些措辞都逐字匹配、且只在 `direction = IN` 且来源是微信/支付宝时生效
+     * （`已收钱` 同时也在主白名单里，这里重复列出只为说明入账语义）：
+     * - 出账方向（如微信转出后显示 `已转账`）不在这个集合里，仍按不可信处理；
+     * - 任何含失败/待处理/部分等矛盾词的文本先被 [containsContradictoryWording] 拦掉；
+     * - 方向 UNKNOWN 或质量 NEEDS_REVIEW 的记录在 [evaluate] 里已经提前返回 null。
+     */
+    private val WALLET_INFLOW_COMPLETED = setOf(
+        "已存入零钱", "已领取", "已到账", "已收钱",
     )
 
     /** 招商银行无状态列时的解析器占位值。 */
@@ -477,10 +496,30 @@ object StatementFlowEligibility {
             // 唯一例外：招行文件没有状态列时按已发生的银行流水计入。
             return row.providerId == ProviderKey.CMB.name && status == CMB_ABSENT_STATUS
         }
-        if (!isExplicitlyCompleted(status)) return false
+        if (!isExplicitlyCompleted(status) && !isWalletInflowCompleted(row, status, direction)) return false
         val refundWording = status.contains("退款") || row.eventType == "REFUND"
         if (refundWording && direction != FlowDirection.IN) return false
         return true
+    }
+
+    /**
+     * 钱包入账方向的完成措辞（见 [WALLET_INFLOW_COMPLETED]）。
+     *
+     * 只对微信/支付宝的 **IN** 记录生效，所以不会把「转账给他人」的出账、未知方向或
+     * 待复核记录当成收入；文本仍要过一遍矛盾词防线。
+     */
+    fun isWalletInflowCompleted(
+        row: TransactionSummaryRow,
+        status: String,
+        direction: FlowDirection,
+    ): Boolean {
+        if (direction != FlowDirection.IN) return false
+        if (row.providerId != ProviderKey.WECHAT.name && row.providerId != ProviderKey.ALIPAY.name) {
+            return false
+        }
+        val text = status.trim()
+        if (text.isEmpty() || containsContradictoryWording(text)) return false
+        return text in WALLET_INFLOW_COMPLETED
     }
 
     /**

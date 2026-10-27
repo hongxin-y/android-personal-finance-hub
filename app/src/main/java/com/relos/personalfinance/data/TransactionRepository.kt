@@ -105,7 +105,7 @@ class TransactionRepository(
                 if (dao.eventExists(eventId) <= 0) return@withTransaction
                 if (decision == SelfTransferDecision.SELF && dao.eventLinkCountOf(eventId) > 0) {
                     throw ReconciliationException(
-                        "这笔记录已有退款或跨平台关联，请先取消关联再标记本人账户互转",
+                        "这笔记录已有退款或跨来源关联，请先取消关联再标记本人账户互转",
                     )
                 }
                 if (decision == null) {

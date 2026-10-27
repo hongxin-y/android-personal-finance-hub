@@ -1,0 +1,363 @@
+package com.relos.personalfinance
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.RefundSuggestion
+import com.relos.personalfinance.data.SameTransactionAmbiguity
+import com.relos.personalfinance.data.SameTransactionPair
+import com.relos.personalfinance.data.SameTransactionPending
+
+/** 整理页的两个工具：跨来源同笔（默认）与退款匹配。 */
+internal enum class OrganizeMode(val label: String) {
+    SAME_TRANSACTION("跨来源同笔"),
+    REFUND("退款匹配"),
+}
+
+/**
+ * 整理页「跨来源同笔」的只读 UI 状态。
+ *
+ * - [pairs]：已确认（自动或手动）的钱包↔招行配对，显示组合来源标签；
+ * - [ambiguous]：有多个招行候选、或一笔招行流水对应多笔钱包记录的记录，**保留未匹配**；
+ * - [unmatchedWallets]：没有任何符合硬条件的招行候选的钱包记录（单独一列，最多 20 笔）；
+ * - [unmatchedWalletCount]：这类钱包记录的总数。
+ */
+data class SameTransactionFeed(
+    val demoMode: Boolean = false,
+    val loading: Boolean = true,
+    val busy: Boolean = false,
+    val pairs: List<SameTransactionPair> = emptyList(),
+    val pending: List<SameTransactionPending> = emptyList(),
+    val ambiguous: List<SameTransactionAmbiguity> = emptyList(),
+    val unmatchedWallets: List<EventWithProvenance> = emptyList(),
+    val unmatchedWalletCount: Int = 0,
+    val error: String? = null,
+    val message: String? = null,
+)
+
+/**
+ * 交易整理页：顶部切换「跨来源同笔 / 退款匹配」，两个工具互不混淆。
+ *
+ * 跨来源同笔只接受：钱包 primary + 招行 secondary、同币种、金额完全一致、方向一致、
+ * 支付语义可核对、时间窗内且候选双向唯一。商户显示名可以不同。
+ */
+@Composable
+internal fun OrganizeScreen(
+    sameTransactions: SameTransactionFeed,
+    refunds: RefundReviewFeed,
+    onSameRefresh: () -> Unit,
+    onAutoMatch: () -> Unit,
+    onUnlinkSameTransaction: (String) -> Unit,
+    onManualSameTransaction: (EventWithProvenance) -> Unit,
+    onRefundRefresh: () -> Unit,
+    onConfirmRefund: (RefundSuggestion) -> Unit,
+    onManualRefund: (EventWithProvenance) -> Unit,
+    onAutoMatchRefund: () -> Unit = {},
+) {
+    var mode by remember { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OrganizeMode.entries.forEach { candidate ->
+                FilterChip(
+                    selected = mode == candidate,
+                    onClick = { mode = candidate },
+                    label = { Text(candidate.label) },
+                    modifier = Modifier.testTag("organize-mode:${candidate.name}"),
+                )
+            }
+        }
+        when (mode) {
+            OrganizeMode.SAME_TRANSACTION -> SameTransactionReviewScreen(
+                feed = sameTransactions,
+                onRefresh = onSameRefresh,
+                onAutoMatch = onAutoMatch,
+                onUnlink = onUnlinkSameTransaction,
+                onManual = onManualSameTransaction,
+            )
+
+            OrganizeMode.REFUND -> RefundReviewScreen(
+                feed = refunds,
+                onRefresh = onRefundRefresh,
+                onConfirm = onConfirmRefund,
+                onManual = onManualRefund,
+                onAutoMatch = onAutoMatchRefund,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SameTransactionReviewScreen(
+    feed: SameTransactionFeed,
+    onRefresh: () -> Unit,
+    onAutoMatch: () -> Unit,
+    onUnlink: (String) -> Unit,
+    onManual: (EventWithProvenance) -> Unit,
+) {
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("same-transaction-review"),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("跨来源同笔", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                TextButton(onClick = onRefresh, enabled = !feed.loading && !feed.busy) { Text("刷新") }
+            }
+            Text(
+                "支付宝/微信钱包记录与招商银行扣款代表同一笔交易时，显示为「支付宝*招商银行」并只统计一次。" +
+                    "商户显示名可以不同；必须来源角色（钱包↔招行）、币种、金额、时间、方向和支付语义一致，且候选唯一。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        item {
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("自动匹配", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "只写入双向唯一的配对：一笔钱包记录只有一个招行候选，且这笔招行流水也只对应这一笔钱包记录。" +
+                            "多个候选（或一笔流水对应多笔钱包记录）时保留未匹配，交给下面手动核对。" +
+                            "已取消的配对会回到“待匹配”；再次点击本按钮会重新写入。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = onAutoMatch,
+                        enabled = !feed.loading && !feed.busy,
+                        modifier = Modifier.fillMaxWidth().testTag("same-auto-match"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text(if (feed.busy) "正在匹配…" else "全部自动匹配跨来源同笔")
+                    }
+                }
+            }
+        }
+        if (feed.loading || feed.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        feed.error?.let { error ->
+            item { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        }
+        feed.message?.let { message ->
+            item { Text(message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) }
+        }
+        if (!feed.loading && feed.pairs.isEmpty() && feed.pending.isEmpty() && feed.ambiguous.isEmpty()) {
+            item {
+                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("暂无可整理的跨来源记录", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "先导入支付宝/微信和招商银行账单。只有支付语义可核对、金额/币种/方向/时间都一致且候选唯一的记录会自动匹配；" +
+                                "商户名不同不影响判断。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        if (feed.pairs.isNotEmpty()) {
+            item { Text("已匹配 ${feed.pairs.size} 组", style = MaterialTheme.typography.titleMedium) }
+            items(feed.pairs, key = { it.linkId }) { pair ->
+                MatchedPairCard(pair, enabled = !feed.busy, onUnlink = onUnlink)
+            }
+        }
+        if (feed.pending.isNotEmpty()) {
+            item {
+                Text(
+                    "待匹配 · 候选唯一（${feed.pending.size} 组）",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            items(feed.pending, key = { "${it.wallet.eventId}/${it.bank.eventId}" }) { pending ->
+                PendingPairCard(pending, enabled = !feed.busy, onManual = onManual)
+            }
+        }
+        if (feed.ambiguous.isNotEmpty()) {
+            item {
+                Text(
+                    "候选不唯一 · 保留未匹配（${feed.ambiguous.size} 组）",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            items(feed.ambiguous, key = { it.wallet.eventId }) { ambiguity ->
+                AmbiguousPairCard(ambiguity, enabled = !feed.busy, onManual = onManual)
+            }
+        }
+        if (feed.unmatchedWallets.isNotEmpty()) {
+            item {
+                Text(
+                    "未匹配 · 无招行候选（${feed.unmatchedWalletCount} 笔）",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("same-unmatched-title"),
+                )
+            }
+            items(feed.unmatchedWallets, key = { "unmatched-${it.eventId}" }) { wallet ->
+                UnmatchedWalletCard(wallet)
+            }
+        }
+        if (feed.unmatchedWalletCount > feed.unmatchedWallets.size) {
+            item {
+                Text(
+                    "另有 ${feed.unmatchedWalletCount - feed.unmatchedWallets.size} 笔未匹配钱包记录未在此列出。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("same-unmatched-more"),
+                )
+            }
+        }
+        if (feed.unmatchedWalletCount > 0) {
+            item {
+                Text(
+                    "这 ${feed.unmatchedWalletCount} 笔钱包记录没有同时满足来源、币种、金额、时间、方向和支付语义的招行候选，" +
+                        "仍按原始记录参与统计；导入对应的招商银行流水后可再刷新。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("same-unmatched-count"),
+                )
+            }
+        }
+        item {
+            Text(
+                "自动匹配只新增关联，不删除、不改写任何原始金额/方向/状态/商户/指纹。取消关联后恢复两条原始记录与原始统计。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MatchedPairCard(
+    pair: SameTransactionPair,
+    enabled: Boolean,
+    onUnlink: (String) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.testTag("same-matched:${pair.wallet.eventId}/${pair.bank.eventId}"),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    TransactionPresentation.sourceLabel(pair.wallet),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text("只计一次", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+            OriginalTransactionContent(pair.wallet)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            OriginalTransactionContent(pair.bank)
+            pair.reasons.forEach {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+            TextButton(
+                onClick = { onUnlink(pair.linkId) },
+                enabled = enabled,
+                modifier = Modifier.testTag("same-unlink:${pair.linkId}"),
+            ) { Text("取消此关联") }
+        }
+    }
+}
+
+@Composable
+private fun PendingPairCard(
+    pending: SameTransactionPending,
+    enabled: Boolean,
+    onManual: (EventWithProvenance) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.testTag("same-pending:${pending.wallet.eventId}/${pending.bank.eventId}"),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("候选唯一 · 尚未匹配", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            OriginalTransactionContent(pending.wallet)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            OriginalTransactionContent(pending.bank)
+            pending.reasons.forEach {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+            TextButton(onClick = { onManual(pending.wallet) }, enabled = enabled) { Text("手动核对并确认") }
+        }
+    }
+}
+
+@Composable
+private fun UnmatchedWalletCard(wallet: EventWithProvenance) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.testTag("same-unmatched:${wallet.eventId}"),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("未匹配 · 无招行候选", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OriginalTransactionContent(wallet)
+        }
+    }
+}
+
+@Composable
+private fun AmbiguousPairCard(
+    ambiguity: SameTransactionAmbiguity,
+    enabled: Boolean,
+    onManual: (EventWithProvenance) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.testTag("same-ambiguous:${ambiguity.wallet.eventId}"),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("未匹配 · 候选不唯一", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onErrorContainer)
+            OriginalTransactionContent(ambiguity.wallet)
+            Text(ambiguity.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+            Text("招商银行候选", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+            ambiguity.candidates.forEach { candidate ->
+                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OriginalTransactionContent(candidate)
+                    }
+                }
+            }
+            TextButton(onClick = { onManual(ambiguity.wallet) }, enabled = enabled) { Text("手动核对候选") }
+        }
+    }
+}

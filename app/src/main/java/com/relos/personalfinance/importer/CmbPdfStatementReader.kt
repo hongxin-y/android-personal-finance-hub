@@ -30,7 +30,7 @@ internal object CmbPdfStatementReader {
                 val extractor = GlyphExtractor()
                 val events = ArrayList<ParsedEvent>()
                 val rawRows = ArrayList<RawRow>()
-                val warnings = mutableListOf("招行 PDF 仅提供记账日期，没有具体时刻及交易流水号；跨文件同日同金额可能重复，需复核。", "银行资金流水含理财申赎、还款等资金移动，请标记本人互转或匹配跨平台记录后再看净支出。")
+                val warnings = mutableListOf("招行 PDF 仅提供记账日期，没有具体时刻及交易流水号；跨文件同日同金额可能重复，需复核。", "银行资金流水含理财申赎、还款等资金移动，请标记本人互转或匹配跨来源记录后再看净支出。")
                 val previousBalance = mutableMapOf<String, BigDecimal>()
                 var balanceMismatches = 0
                 for (pageIndex in 0 until document.numberOfPages) {

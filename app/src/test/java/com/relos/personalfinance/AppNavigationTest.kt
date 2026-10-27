@@ -1,13 +1,16 @@
 package com.relos.personalfinance
 
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -22,6 +25,7 @@ import com.relos.personalfinance.data.SummaryMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -74,6 +78,21 @@ class AppNavigationTest {
             !vm.transactions.value.loading && vm.transactions.value.demoMode && vm.transactions.value.events.isNotEmpty()
         }
         return vm
+    }
+
+    /**
+     * 等待 ViewModel 的后台任务完成：Robolectric 的主 Looper 需要显式 idle，
+     * 仅靠 Compose waitUntil 不会推进从 IO 恢复的协程。
+     */
+    private fun awaitState(description: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 15_000_000_000L
+        while (System.nanoTime() < deadline) {
+            compose.runOnIdle { }
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        throw AssertionError("等待超时：$description")
     }
 
     private fun exitDemo(vm: MainViewModel) {
@@ -131,48 +150,80 @@ class AppNavigationTest {
     }
 
     @Test
-    fun appConfirmsRefundAndBankSourceAndCanUndoTheBankLink() {
+    fun autoMatchedBankSourceShowsCombinedLabelAndCanBeUndoneAndRematched() {
         val vm = enterDemo()
-        val originalCount = vm.transactions.value.matchingCount
         val purchase = vm.transactions.value.events.single { it.nativeId == "DEMO-RECON-P1" }
-        // 用真实 ViewModel 打开选定交易，之后点击实际整理界面，写入真实 Room 演示库。
-        compose.runOnIdle { vm.openReconciliation(purchase) }
-        fun awaitSheet(kind: LinkKind, linkCount: Int) {
-            compose.waitUntil(15_000) {
-                compose.onAllNodes(hasText("交易整理")).fetchSemanticsNodes()
-                val sheet = vm.reconciliation.value
-                sheet != null && !sheet.loading && !sheet.busy && sheet.kind == kind && sheet.links.size == linkCount
-            }
+        // 演示库导入后会自动匹配唯一跨来源同笔：钱包记录已带 CMB 资金来源。
+        awaitState("钱包记录已带 CMB 资金来源") {
+            !vm.transactions.value.loading &&
+                vm.transactions.value.events.any { it.eventId == purchase.eventId && it.fundingProviderId == "CMB" }
         }
-        awaitSheet(LinkKind.REFUND, 0)
-        compose.onAllNodesWithText("演示退款商店（虚构）").onLast().performScrollTo().performClick()
-        compose.onNodeWithText("确认退款抵扣").performScrollTo().performClick()
-        awaitSheet(LinkKind.REFUND, 1)
-        compose.onNodeWithText("跨平台同笔").performScrollTo().performClick()
-        awaitSheet(LinkKind.SAME_TRANSACTION, 1)
-        compose.onAllNodesWithText("演示退款商店（虚构）").onLast().performScrollTo().performClick()
-        compose.onNodeWithText("确认同一笔交易").performScrollTo().performClick()
-        awaitSheet(LinkKind.SAME_TRANSACTION, 2)
-        compose.waitUntil(15_000) {
-            compose.onAllNodes(hasText("交易整理")).fetchSemanticsNodes()
-            vm.transactions.value.events.any { it.eventId == purchase.eventId && it.fundingProviderId == "CMB" && it.netExpenseDecimal == "0.00" } &&
-                vm.transactions.value.matchingCount == originalCount - 1
+        val matchedCount = vm.transactions.value.matchingCount
+        compose.onNodeWithText("交易整理").performClick()
+        compose.waitUntil(5_000) { vm.state.value.tab == FinanceTab.ORGANIZE }
+        awaitState("整理页加载跨来源配对") {
+            !vm.sameTransactions.value.loading &&
+                vm.sameTransactions.value.pairs.any { it.wallet.nativeId == "DEMO-RECON-P1" }
         }
-        val bankLink = checkNotNull(vm.reconciliation.value).links.single { it.link.kind == "SAME_TRANSACTION" }.link.linkId
-        compose.runOnIdle { vm.unlinkReconciliation(bankLink) }
-        awaitSheet(LinkKind.SAME_TRANSACTION, 1)
-        compose.waitUntil(15_000) {
-            compose.onAllNodes(hasText("交易整理")).fetchSemanticsNodes()
-            vm.transactions.value.matchingCount == originalCount && vm.transactions.value.events.any { it.eventId == purchase.eventId && it.fundingProviderId == null && it.netExpenseDecimal == "0.00" }
+        val pair = vm.sameTransactions.value.pairs.single { it.wallet.nativeId == "DEMO-RECON-P1" }
+        compose.onNodeWithTag("same-transaction-review")
+            .performScrollToNode(hasTestTag("same-matched:${pair.wallet.eventId}/${pair.bank.eventId}"))
+        compose.onNode(
+            hasText("支付宝*招商银行") and
+                hasAnyAncestor(hasTestTag("same-matched:${pair.wallet.eventId}/${pair.bank.eventId}")),
+        ).assertIsDisplayed()
+
+        compose.onNodeWithTag("same-transaction-review")
+            .performScrollToNode(hasTestTag("same-unlink:${pair.linkId}"))
+        compose.onNodeWithTag("same-unlink:${pair.linkId}").performClick()
+        awaitState("取消关联后恢复两条原始记录") {
+            !vm.sameTransactions.value.loading && !vm.sameTransactions.value.busy &&
+                vm.sameTransactions.value.pairs.none { it.wallet.nativeId == "DEMO-RECON-P1" } &&
+                vm.transactions.value.matchingCount == matchedCount + 1
+        }
+        val afterUndo = vm.transactions.value.events.single { it.nativeId == "DEMO-RECON-P1" }
+        assertNull(afterUndo.fundingProviderId)
+
+        compose.onNodeWithTag("same-transaction-review").performScrollToNode(hasTestTag("same-auto-match"))
+        compose.onNodeWithTag("same-auto-match").performClick()
+        awaitState("自动匹配重新写入唯一配对") {
+            !vm.sameTransactions.value.loading && !vm.sameTransactions.value.busy &&
+                vm.transactions.value.matchingCount == matchedCount &&
+                vm.transactions.value.events.any { it.nativeId == "DEMO-RECON-P1" && it.fundingProviderId == "CMB" }
         }
         assertEquals(0, runBlocking { FinanceDatabase.get(compose.activity.applicationContext).dao().eventCount() })
-        compose.runOnIdle { vm.closeReconciliation() }
+        exitDemo(vm)
+    }
+
+    @Test
+    fun refundAutoMatchButtonConfirmsDeterministicPairsAndShowsMatchedAndUnmatched() {
+        val vm = enterDemo()
+        compose.onNodeWithText("交易整理").performClick()
+        compose.onNodeWithText("退款匹配").performClick()
+        awaitState("退款候选加载") {
+            !vm.refundReview.value.loading && vm.refundReview.value.suggestions.isNotEmpty()
+        }
+        compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-auto-match"))
+        compose.onNodeWithTag("refund-auto-match").performClick()
+        awaitState("退款自动匹配完成") {
+            !vm.refundReview.value.autoMatching && !vm.refundReview.value.loading &&
+                vm.refundReview.value.matches.isNotEmpty()
+        }
+        val feed = vm.refundReview.value
+        assertEquals(3, feed.matches.size)
+        assertTrue(feed.suggestions.isEmpty())
+        assertTrue(feed.unmatched.isEmpty())
+        compose.onNodeWithTag("refund-suggestions")
+            .performScrollToNode(hasTestTag("refund-matched:${feed.matches.first().linkId}"))
+        compose.onNodeWithText("已匹配退款（3 组）").assertExists()
+        assertEquals(0, runBlocking { FinanceDatabase.get(compose.activity.applicationContext).dao().eventCount() })
         exitDemo(vm)
     }
 
     @Test
     fun refundReviewTabFindsPrefixRefundAndConfirmsWithoutChangingItsOriginalDirection() {
         val vm = enterDemo()
+        compose.onNodeWithText("交易整理").performClick()
         compose.onNodeWithText("退款匹配").performClick()
         compose.waitUntil(15_000) {
             compose.onAllNodes(hasText("退款匹配")).fetchSemanticsNodes()

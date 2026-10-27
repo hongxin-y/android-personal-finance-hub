@@ -1,6 +1,7 @@
 package com.relos.personalfinance
 
 import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.RefundRecognition
 import com.relos.personalfinance.data.SummaryMode
 import java.math.BigDecimal
@@ -49,9 +50,27 @@ internal object TransactionPresentation {
         return sign + currencyAmount(net, event.currency)
     }
 
-    fun sourceLabel(event: EventWithProvenance): String = listOfNotNull(
-        providerText(event.providerId), event.fundingProviderId?.let(::providerText),
-    ).distinct().joinToString(" · ")
+    /**
+     * 组合来源标签里的**渠道简称**：微信支付 -> 微信，支付宝 -> 支付宝，招商银行 -> 招商银行。
+     *
+     * 只用于已确认跨来源同笔的组合标签，单来源仍显示完整平台名（[providerText]）。
+     */
+    private fun brandLabel(providerId: String): String = when (providerId) {
+        ProviderKey.WECHAT.name -> "微信"
+        else -> providerText(providerId)
+    }
+
+    /**
+     * 来源标签：单来源显示平台名；已确认跨来源同笔时显示组合标签
+     * （「支付宝*招商银行」/「微信*招商银行」）。`*` 表示两份原始记录合并为同一笔，
+     * 常规列表只计一次。
+     */
+    fun sourceLabel(event: EventWithProvenance): String {
+        val own = providerText(event.providerId)
+        val funding = event.fundingProviderId?.let(::providerText)
+        if (funding == null || funding == own) return own
+        return "${brandLabel(event.providerId)}*$funding"
+    }
 
     fun refundLabel(event: EventWithProvenance, mode: SummaryMode = SummaryMode.PERSONAL): String? = when {
         mode == SummaryMode.CASH_FLOW && (event.refundParentEventId != null || event.netExpenseDecimal != null) -> "退款已关联 · 按原额显示"

@@ -47,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,6 +78,41 @@ import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.data.CapitalTransferRules
 import com.relos.personalfinance.data.RefundRecognition
 
+/** 手势滚动（用户拖动 + 惯性）才触发统计卡收起/展开；程序化滚动不触发。 */
+private fun NestedScrollSource.isUserScroll(): Boolean =
+    this == NestedScrollSource.UserInput || this == NestedScrollSource.Fling
+
+/**
+ * 顶部统计卡收起/展开的**纯逻辑**状态机（无 Compose/Android 依赖，可直接单测）。
+ *
+ * 交互主路径是交易列表的滚动，而不是拖动统计卡上的横杠：
+ * - 列表向上滚（手指上滑、内容上移，`deltaY < 0`）累计到阈值 -> 收起为「仅收入/支出」；
+ * - 列表到顶后继续下拉（剩余 `deltaY > 0`）累计到阈值 -> 恢复完整标题与筛选；
+ * - 反方向滚动立即清零累计，避免「上滑一半再下滑」误触发；
+ * - 卡片上的点击/横杠拖拽只是可访问性补充，走 [SummaryScrollCollapse.toggle]。
+ */
+internal object SummaryScrollCollapse {
+    /** 一次滚动累计的结果：新的累计距离、是否切换了状态。 */
+    data class Step(val accumulated: Float, val changed: Boolean)
+
+    fun accumulate(
+        collapsed: Boolean,
+        accumulated: Float,
+        deltaY: Float,
+        thresholdPx: Float,
+    ): Step {
+        if (thresholdPx <= 0f) return Step(0f, false)
+        // 未收起时只认「向上滚」（deltaY < 0）去收起；已收起时只认「向下拉」（deltaY > 0）去展开。
+        val wanted = if (collapsed) deltaY > 0f else deltaY < 0f
+        if (!wanted) return Step(0f, false)
+        val total = accumulated + kotlin.math.abs(deltaY)
+        return if (total >= thresholdPx) Step(0f, true) else Step(total, false)
+    }
+
+    /** 点击/横杠拖拽（可访问性补充）：直接切换并清空累计。 */
+    fun toggle(collapsed: Boolean): Boolean = !collapsed
+}
+
 @Composable
 internal fun TransactionsScreen(
     feed: TransactionFeed,
@@ -102,21 +138,46 @@ internal fun TransactionsScreen(
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var compact by rememberSaveable { mutableStateOf(false) }
-    var headerDrag by androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val scrollAccumulator = remember { floatArrayOf(0f) }
     val threshold = with(LocalDensity.current) { 40.dp.toPx() }
+    val collapseEnabled = stats != null || statsLoading
+
+    // 主路径：交易列表滚动。
+    // - 列表向上滚（手指上滑）累计到阈值 -> 统计卡收起为「仅收入/支出」；
+    // - 列表已经到顶后继续下拉的剩余距离累计到阈值 -> 恢复完整标题与筛选。
+    // 两条路径都只由 LazyColumn 的 nested scroll 触发，不需要拖动卡片横杠。
     val headerScroll = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-            if ((stats != null || statsLoading) && source == NestedScrollSource.UserInput && available.y < 0 && !compact) {
-                headerDrag += available.y
-                if (headerDrag < -threshold) { compact = true; headerDrag = 0f; return Offset(0f, available.y) }
+            if (!collapseEnabled || !source.isUserScroll()) return Offset.Zero
+            if (compact || available.y >= 0f) {
+                scrollAccumulator[0] = 0f
+                return Offset.Zero
             }
+            val step = SummaryScrollCollapse.accumulate(
+                collapsed = false,
+                accumulated = scrollAccumulator[0],
+                deltaY = available.y,
+                thresholdPx = threshold,
+            )
+            scrollAccumulator[0] = step.accumulated
+            if (step.changed) compact = true
+            // 不吞掉滚动距离：统计卡收起的同时列表继续自然滚动。
             return Offset.Zero
         }
+
         override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-            if (source == NestedScrollSource.UserInput && available.y > 0 && compact) {
-                headerDrag += available.y
-                if (headerDrag > threshold) { compact = false; headerDrag = 0f; return Offset(0f, available.y) }
+            // 列表到顶后继续下拉的剩余距离才会出现在 available.y > 0 里（短列表同样适用）。
+            if (!collapseEnabled || !compact || !source.isUserScroll() || available.y <= 0f) {
+                return Offset.Zero
             }
+            val step = SummaryScrollCollapse.accumulate(
+                collapsed = true,
+                accumulated = scrollAccumulator[0],
+                deltaY = available.y,
+                thresholdPx = threshold,
+            )
+            scrollAccumulator[0] = step.accumulated
+            if (step.changed) compact = false
             return Offset.Zero
         }
     }
@@ -133,7 +194,7 @@ internal fun TransactionsScreen(
                 Text("看清每一笔交易", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row {
-                TextButton(onClick = onOrganize) { Text("退款匹配") }
+                TextButton(onClick = onOrganize) { Text("交易整理") }
                 TextButton(onClick = onImport) { Text("＋ 导入账单", fontWeight = FontWeight.SemiBold) }
             }
         }
@@ -206,7 +267,11 @@ internal fun TransactionsScreen(
                 feed.months.size > 1 -> "全部月份：${feed.months.last()} 至 ${feed.months.first()}"
                 else -> "当前筛选范围"
             }
-            FlowSummaryCard(stats, statsLoading, excludeSelfTransfers, onExcludeSelfTransfers, summaryMode, onSummaryMode, scope, fxPanel, onFxOpen, onFxClear, compact, { compact = it; headerDrag = 0f })
+            FlowSummaryCard(
+                stats, statsLoading, excludeSelfTransfers, onExcludeSelfTransfers, summaryMode, onSummaryMode,
+                scope, fxPanel, onFxOpen, onFxClear, compact,
+                onCompactChange = { compact = SummaryScrollCollapse.toggle(compact); scrollAccumulator[0] = 0f },
+            )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         when {
@@ -230,7 +295,10 @@ internal fun TransactionsScreen(
                     Text(if (filters == TransactionFilters()) "导入第一份账单" else "清除筛选")
                 }
             }
-            else -> LazyColumn(Modifier.fillMaxSize().testTag("transaction-list"), contentPadding = PaddingValues(bottom = 16.dp)) {
+            else -> LazyColumn(
+                Modifier.fillMaxSize().testTag("transaction-list"),
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
                 feed.events.groupBy { TransactionPresentation.dayKey(it.occurredAtText) }.forEach { (day, records) ->
                     item(key = "day-$day") {
                         Text(
@@ -379,7 +447,7 @@ internal fun TransactionDetailsSheet(event: EventWithProvenance, onDismiss: () -
                 explanation.value?.reasons?.forEach { reason -> Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             CapitalTransferRules.reason(event)?.let { reason -> Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
-            OutlinedButton(onClick = onReconcile, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("交易整理 · 退款与跨平台关联") }
+            OutlinedButton(onClick = onReconcile, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("交易整理 · 跨来源与退款") }
             DetailLine("分类", TransactionCategory.fromId(event.effectiveCategory).label, onClick = onEditCategory)
             DetailLine("分类来源", when (event.effectiveCategoryOrigin) { "MANUAL" -> "手动设置"; "BILL" -> "账单提供"; "RULE" -> "本地规则建议，可修改"; else -> "尚未分类" })
             DetailLine("本人互转标记", when (event.selfTransferDecision) {

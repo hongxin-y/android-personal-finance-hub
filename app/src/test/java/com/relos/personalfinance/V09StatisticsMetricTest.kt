@@ -5,6 +5,9 @@ import com.relos.personalfinance.data.StatisticsDateRange
 import com.relos.personalfinance.data.StatisticsDay
 import com.relos.personalfinance.data.StatisticsHeatmapMetric
 import com.relos.personalfinance.data.StatisticsHeatmapBuilder
+import com.relos.personalfinance.data.StatisticsFilters
+import com.relos.personalfinance.data.StatisticsRange
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,5 +71,25 @@ class V09StatisticsMetricTest {
         assertEquals("120.10", value(income, "2026-10-01"))
         assertEquals("20.10", value(expense, "2026-10-01"))
         assertEquals("-80.00", value(net, "2026-10-02"))
+    }
+
+    @Test
+    fun heatmapRangeCanFollowStatisticsOrUseAnIndependentCustomWindow() {
+        val today = LocalDate.of(2026, 10, 27)
+        val follows = StatisticsFilters(
+            range = StatisticsRange.LAST_30_DAYS,
+            heatmapRange = null,
+        ).resolvedHeatmapRange(today)
+        assertEquals("2026-09-28", follows?.from)
+        assertEquals("2026-10-27", follows?.to)
+
+        val custom = StatisticsFilters(
+            range = StatisticsRange.LAST_7_DAYS,
+            heatmapRange = StatisticsRange.CUSTOM,
+            heatmapCustomFrom = "2026-01-01",
+            heatmapCustomTo = "2026-03-31",
+        ).resolvedHeatmapRange(today)
+        assertEquals("2026-01-01", custom?.from)
+        assertEquals("2026-03-31", custom?.to)
     }
 }

@@ -63,6 +63,7 @@ import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.data.TransactionCategory
 import java.math.BigDecimal
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneOffset
 
 /**
@@ -135,7 +136,7 @@ internal fun StatisticsScreen(
             )
         }
         item {
-            HeatmapControls(snapshot = snapshot, filters = filters, onFilters = onFilters)
+            HeatmapControls(snapshot = snapshot, filters = filters, dateRange = feed.dateRange, onFilters = onFilters)
         }
         item {
             HeatmapCard(
@@ -169,10 +170,49 @@ internal fun StatisticsScreen(
 private fun HeatmapControls(
     snapshot: StatisticsSnapshot,
     filters: StatisticsFilters,
+    dateRange: StatisticsDateRange?,
     onFilters: (StatisticsFilters) -> Unit,
 ) {
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("热力图时间跨度", style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterMenu(
+                    label = filters.heatmapRange?.label ?: "跟随统计时间段",
+                    options = listOf(null to "跟随统计时间段") + StatisticsRange.entries.map { it.name to it.label },
+                    selected = filters.heatmapRange?.name,
+                    onSelected = { id ->
+                        val selected = id?.let { value -> StatisticsRange.entries.firstOrNull { it.name == value } }
+                        onFilters(
+                            filters.copy(
+                                heatmapRange = selected,
+                                heatmapCustomFrom = if (selected == StatisticsRange.CUSTOM) filters.heatmapCustomFrom else "",
+                                heatmapCustomTo = if (selected == StatisticsRange.CUSTOM) filters.heatmapCustomTo else "",
+                            ),
+                        )
+                    },
+                )
+                val actualRange = filters.resolvedHeatmapRange(LocalDate.now(), dateRange)
+                Text(
+                    if (actualRange == null) "按样本全部日期" else actualRange.label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (filters.heatmapRange == StatisticsRange.CUSTOM) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DateField("开始日期", filters.heatmapCustomFrom) { onFilters(filters.copy(heatmapCustomFrom = it)) }
+                    Text("至", style = MaterialTheme.typography.bodySmall)
+                    DateField("结束日期", filters.heatmapCustomTo) { onFilters(filters.copy(heatmapCustomTo = it)) }
+                }
+                if (!filters.heatmapCustomRangeValid()) {
+                    Text(
+                        "热力图自定义时间段需要两个日期且开始不晚于结束。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
             Text("热力图指标", style = MaterialTheme.typography.titleSmall)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatisticsHeatmapMetric.entries.forEach { metric ->
@@ -537,8 +577,9 @@ private val HEATMAP_COLORS = listOf(
 
 @Composable
 private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateRange?, loading: Boolean, filters: StatisticsFilters) {
-    val heatmap = remember(snapshot, dateRange, filters.heatmapMetric, filters.heatmapCurrency) {
-        StatisticsHeatmapBuilder.build(snapshot.days, dateRange, metric = filters.heatmapMetric, currency = filters.heatmapCurrency ?: snapshot.currencies.firstOrNull()?.currency)
+    val heatmapRange = filters.resolvedHeatmapRange(LocalDate.now(), dateRange)
+    val heatmap = remember(snapshot, heatmapRange, filters.heatmapMetric, filters.heatmapCurrency) {
+        StatisticsHeatmapBuilder.build(snapshot.days, heatmapRange, metric = filters.heatmapMetric, currency = filters.heatmapCurrency ?: snapshot.currencies.firstOrNull()?.currency)
     }
     Surface(
         Modifier.fillMaxWidth().testTag("statistics-heatmap"),

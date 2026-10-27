@@ -57,6 +57,10 @@ data class StatisticsFilters(
     val mode: SummaryMode = SummaryMode.PERSONAL,
     val heatmapMetric: StatisticsHeatmapMetric = StatisticsHeatmapMetric.COUNT,
     val heatmapCurrency: String? = null,
+    /** 热力图独立时间段；null = 跟随统计页整体时间段。 */
+    val heatmapRange: StatisticsRange? = null,
+    val heatmapCustomFrom: String = "",
+    val heatmapCustomTo: String = "",
 ) {
     /** 下推到 SQL 的日期范围；`null` = 全部（不做日期过滤）。 */
     fun resolvedRange(today: LocalDate = LocalDate.now()): StatisticsDateRange? =
@@ -67,6 +71,27 @@ data class StatisticsFilters(
         StatisticsRanges.parseIso(customFrom)?.let { from ->
             StatisticsRanges.parseIso(customTo)?.let { to -> !from.isAfter(to) }
         } ?: false
+
+    /** 热力图自定义日期是否有效。 */
+    fun heatmapCustomRangeValid(): Boolean =
+        StatisticsRanges.parseIso(heatmapCustomFrom)?.let { from ->
+            StatisticsRanges.parseIso(heatmapCustomTo)?.let { to -> !from.isAfter(to) }
+        } ?: false
+
+    /** 热力图实际使用的日期范围；独立范围为空时沿用统计页范围。 */
+    fun resolvedHeatmapRange(
+        today: LocalDate = LocalDate.now(),
+        fallback: StatisticsDateRange? = resolvedRange(today),
+    ): StatisticsDateRange? = heatmapRange?.let {
+        StatisticsRanges.resolve(
+            StatisticsFilters(
+                range = it,
+                customFrom = heatmapCustomFrom,
+                customTo = heatmapCustomTo,
+            ),
+            today,
+        )
+    } ?: fallback
 
     /** 有实际作用的筛选项数量（用于「清除筛选」按钮的可见性）。 */
     fun activeCount(today: LocalDate = LocalDate.now()): Int {

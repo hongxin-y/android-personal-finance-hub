@@ -225,7 +225,8 @@ interface FinanceDao {
                t.decision AS selfTransferDecision,
                e.merchant AS merchant, e.product AS product, e.note AS note,
                e.transactionType AS transactionType, e.sourceCategory AS sourceCategory,
-               e.paymentMethod AS paymentMethod
+               e.paymentMethod AS paymentMethod,
+               COALESCE(m.categoryId, e.suggestedCategory) AS effectiveCategory
         FROM normalized_events e
         LEFT JOIN raw_records r ON r.rawId = e.rawId
         LEFT JOIN source_documents d ON d.documentId = COALESCE(e.documentId, r.documentId)
@@ -327,6 +328,31 @@ interface FinanceDao {
                          COALESCE(fp.note, '') || ' ' || COALESCE(fp.paymentMethod, '') || ' ' ||
                          COALESCE(fp.providerId, '')),
                    lower(:search)) > 0)
+          AND (:merchant IS NULL OR :merchant = '' OR
+               instr(lower(COALESCE(e.merchant, '')), lower(:merchant)) > 0)
+          AND (:direction IS NULL OR :direction = '' OR e.direction = :direction)
+          AND (:dateFrom IS NULL OR :dateFrom = '' OR
+               CASE
+                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
+                        AND substr(e.occurredAtText, 5, 1) <> '-'
+                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
+                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
+               END >= :dateFrom)
+          AND (:dateTo IS NULL OR :dateTo = '' OR
+               CASE
+                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
+                        AND substr(e.occurredAtText, 5, 1) <> '-'
+                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
+                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
+               END <= :dateTo)
+          AND (:selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
+               (COALESCE(t.decision, '') = '' AND (
+                   instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
+                   instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
+                   instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
+                   instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
+                   (instr(e.product, '朝朝宝') > 0 AND
+                    (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)))))
         ORDER BY e.occurredAtText DESC, e.eventId ASC
         LIMIT :limit
         """,
@@ -337,6 +363,11 @@ interface FinanceDao {
         month: String?,
         search: String,
         limit: Int,
+        merchant: String?,
+        direction: String?,
+        dateFrom: String?,
+        dateTo: String?,
+        selfTransferOnly: Boolean,
     ): Flow<List<EventWithProvenance>>
 
     /** 与 [reconciledTransactionsFlow] 完全相同的筛选，返回全库匹配条数（不受 LIMIT 影响）。 */
@@ -347,6 +378,7 @@ interface FinanceDao {
         LEFT JOIN raw_records r ON r.rawId = e.rawId
         LEFT JOIN source_documents d ON d.documentId = COALESCE(e.documentId, r.documentId)
         LEFT JOIN event_categories m ON m.eventId = e.eventId
+        LEFT JOIN event_transfers t ON t.eventId = e.eventId
         LEFT JOIN event_links sl ON sl.kind = 'SAME_TRANSACTION' AND sl.primaryEventId = e.eventId
         LEFT JOIN normalized_events fp ON fp.eventId = sl.secondaryEventId
         WHERE NOT EXISTS (
@@ -377,6 +409,31 @@ interface FinanceDao {
                          COALESCE(fp.note, '') || ' ' || COALESCE(fp.paymentMethod, '') || ' ' ||
                          COALESCE(fp.providerId, '')),
                    lower(:search)) > 0)
+          AND (:merchant IS NULL OR :merchant = '' OR
+               instr(lower(COALESCE(e.merchant, '')), lower(:merchant)) > 0)
+          AND (:direction IS NULL OR :direction = '' OR e.direction = :direction)
+          AND (:dateFrom IS NULL OR :dateFrom = '' OR
+               CASE
+                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
+                        AND substr(e.occurredAtText, 5, 1) <> '-'
+                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
+                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
+               END >= :dateFrom)
+          AND (:dateTo IS NULL OR :dateTo = '' OR
+               CASE
+                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
+                        AND substr(e.occurredAtText, 5, 1) <> '-'
+                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
+                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
+               END <= :dateTo)
+          AND (:selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
+               (COALESCE(t.decision, '') = '' AND (
+                   instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
+                   instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
+                   instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
+                   instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
+                   (instr(e.product, '朝朝宝') > 0 AND
+                    (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)))))
         """,
     )
     fun reconciledMatchingCountFlow(
@@ -384,6 +441,11 @@ interface FinanceDao {
         categoryId: String?,
         month: String?,
         search: String,
+        merchant: String?,
+        direction: String?,
+        dateFrom: String?,
+        dateTo: String?,
+        selfTransferOnly: Boolean,
     ): Flow<Int>
 
     /**
@@ -426,7 +488,8 @@ interface FinanceDao {
                t.decision AS selfTransferDecision,
                e.merchant AS merchant, e.product AS product, e.note AS note,
                e.transactionType AS transactionType, e.sourceCategory AS sourceCategory,
-               e.paymentMethod AS paymentMethod
+               e.paymentMethod AS paymentMethod,
+               COALESCE(m.categoryId, e.suggestedCategory) AS effectiveCategory
         FROM normalized_events e
         LEFT JOIN raw_records r ON r.rawId = e.rawId
         LEFT JOIN source_documents d ON d.documentId = COALESCE(e.documentId, r.documentId)
@@ -462,6 +525,31 @@ interface FinanceDao {
                          COALESCE(fp.note, '') || ' ' || COALESCE(fp.paymentMethod, '') || ' ' ||
                          COALESCE(fp.providerId, '')),
                    lower(:search)) > 0)
+          AND (:merchant IS NULL OR :merchant = '' OR
+               instr(lower(COALESCE(e.merchant, '')), lower(:merchant)) > 0)
+          AND (:direction IS NULL OR :direction = '' OR e.direction = :direction)
+          AND (:dateFrom IS NULL OR :dateFrom = '' OR
+               CASE
+                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
+                        AND substr(e.occurredAtText, 5, 1) <> '-'
+                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
+                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
+               END >= :dateFrom)
+          AND (:dateTo IS NULL OR :dateTo = '' OR
+               CASE
+                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
+                        AND substr(e.occurredAtText, 5, 1) <> '-'
+                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
+                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
+               END <= :dateTo)
+          AND (:selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
+               (COALESCE(t.decision, '') = '' AND (
+                   instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
+                   instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
+                   instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
+                   instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
+                   (instr(e.product, '朝朝宝') > 0 AND
+                    (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)))))
         ORDER BY e.occurredAtText DESC, e.eventId ASC
         """,
     )
@@ -470,6 +558,11 @@ interface FinanceDao {
         categoryId: String?,
         month: String?,
         search: String,
+        merchant: String?,
+        direction: String?,
+        dateFrom: String?,
+        dateTo: String?,
+        selfTransferOnly: Boolean,
     ): Flow<List<TransactionSummaryRow>>
 
     /**
@@ -486,6 +579,7 @@ interface FinanceDao {
         LEFT JOIN raw_records r ON r.rawId = c.rawId
         LEFT JOIN source_documents d ON d.documentId = COALESCE(c.documentId, r.documentId)
         LEFT JOIN event_categories m ON m.eventId = c.eventId
+        LEFT JOIN event_transfers t ON t.eventId = c.eventId
         LEFT JOIN event_links sl ON sl.kind = 'SAME_TRANSACTION' AND sl.primaryEventId = c.eventId
         LEFT JOIN normalized_events fp ON fp.eventId = sl.secondaryEventId
         WHERE sh.kind = 'SAME_TRANSACTION'
@@ -514,6 +608,31 @@ interface FinanceDao {
                          COALESCE(fp.note, '') || ' ' || COALESCE(fp.paymentMethod, '') || ' ' ||
                          COALESCE(fp.providerId, '')),
                    lower(:search)) > 0)
+          AND (:merchant IS NULL OR :merchant = '' OR
+               instr(lower(COALESCE(c.merchant, '')), lower(:merchant)) > 0)
+          AND (:direction IS NULL OR :direction = '' OR c.direction = :direction)
+          AND (:dateFrom IS NULL OR :dateFrom = '' OR
+               CASE
+                   WHEN c.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
+                        AND substr(c.occurredAtText, 5, 1) <> '-'
+                   THEN substr(c.occurredAtText, 1, 4) || '-' || substr(c.occurredAtText, 5, 2) || '-' || substr(c.occurredAtText, 7, 2)
+                   ELSE substr(replace(replace(replace(c.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
+               END >= :dateFrom)
+          AND (:dateTo IS NULL OR :dateTo = '' OR
+               CASE
+                   WHEN c.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
+                        AND substr(c.occurredAtText, 5, 1) <> '-'
+                   THEN substr(c.occurredAtText, 1, 4) || '-' || substr(c.occurredAtText, 5, 2) || '-' || substr(c.occurredAtText, 7, 2)
+                   ELSE substr(replace(replace(replace(c.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
+               END <= :dateTo)
+          AND (:selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
+               (COALESCE(t.decision, '') = '' AND (
+                   instr(c.transactionType, '朝朝宝转入') > 0 OR instr(c.transactionType, '转入朝朝宝') > 0 OR
+                   instr(c.transactionType, '朝朝宝转出') > 0 OR instr(c.transactionType, '转出朝朝宝') > 0 OR
+                   instr(c.product, '朝朝宝转入') > 0 OR instr(c.product, '转入朝朝宝') > 0 OR
+                   instr(c.product, '朝朝宝转出') > 0 OR instr(c.product, '转出朝朝宝') > 0 OR
+                   (instr(c.product, '朝朝宝') > 0 AND
+                    (instr(c.transactionType, '转入') > 0 OR instr(c.transactionType, '转出') > 0)))))
         """,
     )
     fun reconciledSourceCountFlow(
@@ -521,6 +640,11 @@ interface FinanceDao {
         categoryId: String?,
         month: String?,
         search: String,
+        merchant: String?,
+        direction: String?,
+        dateFrom: String?,
+        dateTo: String?,
+        selfTransferOnly: Boolean,
     ): Flow<Int>
 
     @Query("SELECT COUNT(*) FROM normalized_events WHERE eventId = :eventId")

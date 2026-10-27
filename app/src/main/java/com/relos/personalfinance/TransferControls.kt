@@ -70,7 +70,7 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean, exc
         shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface,
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // 可访问性补充：点击/拖拽这条横杠也能切换，但主路径是上下滚动交易列表。
+            // 可访问性补充：点击/拖拽这条横杠也能切换；v0.8 主路径是拖动卡片下方的分界线。
             Box(Modifier.fillMaxWidth().height(20.dp)
                 .testTag("summary-collapse-toggle")
                 .semantics { contentDescription = if (compact) "展开统计与筛选" else "收起统计与筛选" }

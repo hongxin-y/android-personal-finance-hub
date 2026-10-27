@@ -136,6 +136,11 @@ data class TransactionSummaryRow(
     val transactionType: String = "",
     val sourceCategory: String = "",
     val paymentMethod: String = "",
+    /**
+     * v0.8：实际生效分类（`COALESCE(手动分类, 建议分类)`），统计页按分类汇总与筛选使用；
+     * 默认空串保证既有纯函数调用方不改也能编译。
+     */
+    val effectiveCategory: String = "",
 )
 
 
@@ -143,7 +148,9 @@ data class TransactionSummaryRow(
  * 流水汇总的纯计算器（无数据库、无 Android 依赖，便于逐条验证边界）。
  *
  * 分桶是**顺序**的，一条记录只进一个桶（[SummaryMode.PERSONAL]）：
- * 1. 勾选排除 + 用户手动 [SelfTransferDecision.SELF] -> `excludedSelfTransferCount`；
+ * 1. 勾选排除 + 本人互转语义（[SelfTransferProjection]：用户手动 [SelfTransferDecision.SELF]，
+ *    v0.8 起还包括朝朝宝转入/转出的自动语义）-> `excludedSelfTransferCount`；
+ *    手动 SELF 在两种口径都排除，朝朝宝自动语义只在个人收支口径排除；
  * 2. 已确认抵扣的退款（[RefundLinkRow.secondaryEventId]）-> `excludedReconciledCount`（不计收入）；
  * 3. 明确退款线索的未匹配入账（[RefundRecognition]）-> `pendingRefundCount`（不计收入，
  *    金额见 [CurrencySummary.pendingRefundDecimal]）；方向 UNKNOWN 的退款线索仍进
@@ -152,6 +159,8 @@ data class TransactionSummaryRow(
  *    `capitalIn/capitalOut`；摘要明确是本金但方向 UNKNOWN、状态已完成、金额/币种/日期有效 ->
  *    仍进 `excludedCapitalTransferCount`，金额记入 `capitalUnknownDecimal`（**不猜方向**）；
  *    其余（失败/无效日期币种金额/方向不明且无明确本金摘要）仍按不可信处理；
+ *    v0.8：未勾选「排除本人互转」时，朝朝宝转入/转出仍落在这里（保持 v0.7 口径，
+ *    不会因为去掉自动语义就虚增个人收支）；
  * 5. 否则不可信（[StatementFlowEligibility] / [ReconciliationRules.refundParentAmount] 返回 null）
  *    -> `excludedUncertainCount`；
  * 6. 其余 -> `includedCount`，并按方向/币种精确累加。有退款抵扣的原消费按**净支出**
@@ -163,7 +172,8 @@ data class TransactionSummaryRow(
  * `excludedReconciledCount` / `excludedCapitalTransferCount` / `pendingRefundCount` 恒为 0，
  * 三个解释金额也恒为 `"0.00"`；已确认退款的原消费按**原额**（不净额抵扣）计入，
  * 只有它的状态歧义（如「已全额退款」）在**已确认关联**时才按已支付原额纳入。
- * 「排除本人账户互转」勾选在两种口径下都仍然生效。
+ * 「排除本人账户互转」勾选在两种口径下都仍然生效：手动 SELF 两种口径都排除，
+ * v0.8 的朝朝宝自动语义只在个人收支口径排除（资金流水按原始方向计入，一笔不丢）。
  *
  * v0.5 补充：退款抵扣额来自**全部**已确认退款（跨月也算），因此与当前列表可见范围无关；
  * 匹配到的退款行本身不再计收入。
@@ -203,8 +213,11 @@ object TransactionSummaryCalculator {
         for (index in rows.indices) {
             if (index % CANCELLATION_CHECK_INTERVAL == 0) checkCancellation()
             val row = rows[index]
-            val decision = SelfTransferDecision.fromIdOrNull(row.selfTransferDecision)
-            if (excludeSelfTransfers && decision == SelfTransferDecision.SELF) {
+            // v0.8：本人互转语义统一由 [SelfTransferProjection] 判定（手动 SELF 或朝朝宝自动语义）。
+            // 勾选排除时：手动 SELF 两种口径都排除；朝朝宝自动语义只在个人收支口径排除，
+            // 资金流水仍按原方向计入（见 excludedFromSummary）。
+            val selfStatus = SelfTransferProjection.of(row)
+            if (SelfTransferProjection.excludedFromSummary(selfStatus, excludeSelfTransfers, mode)) {
                 excludedSelf++
                 continue
             }

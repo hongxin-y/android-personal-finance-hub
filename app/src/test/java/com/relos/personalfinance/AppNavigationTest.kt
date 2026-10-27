@@ -112,8 +112,11 @@ class AppNavigationTest {
         compose.onNodeWithText("确认为本人账户互转").performClick()
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
+            // v0.8：排除桶里除「你刚标记的这笔」之外，还可能包含朝朝宝转入/转出的自动语义
+            // （演示素材含 2 笔），资金流水口径下自动语义不排除，因此这里只要求「至少 1 笔」，
+            // 具体的金额增减仍由下面的断言逐笔校验。
             vm.transactions.value.events.any { it.selfTransferDecision == "SELF" } &&
-                !vm.summary.value.loading && vm.summary.value.value?.excludedSelfTransferCount == 1
+                !vm.summary.value.loading && (vm.summary.value.value?.excludedSelfTransferCount ?: 0) >= 1
         }
         val excluded = checkNotNull(vm.summary.value.value)
         val marked = vm.transactions.value.events.single { it.selfTransferDecision == "SELF" }

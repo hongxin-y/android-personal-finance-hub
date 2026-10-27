@@ -16,6 +16,10 @@ import com.relos.personalfinance.data.TransactionSummary
 import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.ReconciliationRepository
 import com.relos.personalfinance.data.RefundSuggestion
+import com.relos.personalfinance.data.StatisticsDateRange
+import com.relos.personalfinance.data.StatisticsFilters
+import com.relos.personalfinance.data.StatisticsRange
+import com.relos.personalfinance.data.StatisticsSnapshot
 import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.data.TransactionSummaryRow
 import com.relos.personalfinance.data.RefundLinkRow
@@ -53,11 +57,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 enum class FinanceTab(val label: String) {
     TRANSACTIONS("账单"),
+
+    /** v0.8：独立统计页（时间段 / 来源 / 方向 / 商户 / 分类 / 口径 / 币种 + 图表）。 */
+    STATISTICS("统计"),
     ORGANIZE("整理"),
     IMPORT("导入"),
     HISTORY("记录"),
@@ -78,11 +86,21 @@ data class MainUiState(
     val notice: String? = null,
 )
 
+/**
+ * 交易列表筛选条件。
+ *
+ * v0.8 追加 [merchant] 与 [selfTransferOnly]，都**有默认值**，旧调用方（`TransactionFilters()`
+ * 或只传部分字段）无需改动；两者都下推 SQL，列表、条数与汇总使用完全相同的条件。
+ */
 data class TransactionFilters(
     val providerId: String? = null,
     val categoryId: String? = null,
     val month: String? = null,
     val search: String = "",
+    /** v0.8：只看某个商户（大小写不敏感子串匹配账单「交易对方」字段）。 */
+    val merchant: String? = null,
+    /** v0.8：只看本人互转（手动 SELF 或朝朝宝转入/转出）。 */
+    val selfTransferOnly: Boolean = false,
 )
 
 data class TransactionFeed(
@@ -105,6 +123,23 @@ data class SummarySnapshot(
 )
 
 data class DatabaseCounts(val events: Int = 0, val documents: Int = 0, val attempts: Int = 0)
+
+/**
+ * v0.8 统计页状态。
+ *
+ * [filters] 里已经包含生效的日期区间（[StatisticsFilters.resolvedRange] 由 ViewModel 解析），
+ * [snapshot] 是**同一套 SQL 筛选**下的聚合结果；切换演示模式时 [demoMode] 不匹配的快照不显示。
+ */
+data class StatisticsFeed(
+    val demoMode: Boolean = false,
+    val filters: StatisticsFilters = StatisticsFilters(),
+    val dateRange: StatisticsDateRange? = null,
+    val snapshot: StatisticsSnapshot = StatisticsSnapshot(),
+    val loading: Boolean = true,
+    /** 自定义区间无效时的中文提示（此时不下推日期条件，避免误显示「全部」）。 */
+    val rangeNotice: String? = null,
+)
+
 data class RecordExplanationState(val eventId: String, val value: ReviewExplanation? = null, val loading: Boolean = true)
 
 /** 给整个数据库快照加上模式，切换时不展示另一数据库缓存的数据。 */
@@ -158,6 +193,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _summaryMode = MutableStateFlow(readSummaryMode(false))
     val summaryMode: StateFlow<SummaryMode> = _summaryMode.asStateFlow()
 
+    /**
+     * v0.8 统计页筛选：与列表筛选**互相独立**（统计页有自己的时间段/方向/商户条件）。
+     * 默认沿用「排除本人互转」与统计口径的已保存偏好。
+     */
+    private val _statisticsFilters = MutableStateFlow(
+        StatisticsFilters(
+            excludeSelfTransfers = readSummaryExclusion(false),
+            mode = readSummaryMode(false),
+        ),
+    )
+    val statisticsFilters: StateFlow<StatisticsFilters> = _statisticsFilters.asStateFlow()
+    private val _statisticsFx = MutableStateFlow<FxPanelState?>(null)
+    val statisticsFx: StateFlow<FxPanelState?> = _statisticsFx.asStateFlow()
+    private var statisticsFxJob: Job? = null
+    private val statisticsFxSequence = AtomicLong(0)
+
     private fun exclusionPreferenceKey(mode: Boolean) = if (mode) "exclude_self_demo" else "exclude_self_main"
     private fun readSummaryExclusion(mode: Boolean) = summaryPreferences.getBoolean(exclusionPreferenceKey(mode), true)
     private fun summaryModeKey(demo: Boolean) = if (demo) "summary_mode_demo" else "summary_mode_main"
@@ -179,8 +230,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.flatMapLatest { (mode, filter, limit) ->
         val dao = daoFor(mode)
         combine(
-            transactionsFor(mode).observeTransactions(filter.providerId, filter.categoryId, filter.month, filter.search.trim(), limit),
-            transactionsFor(mode).observeMatchingCount(filter.providerId, filter.categoryId, filter.month, filter.search.trim()),
+            transactionsFor(mode).observeTransactions(
+                filter.providerId, filter.categoryId, filter.month, filter.search.trim(), limit,
+                filter.merchant, selfTransferOnly = filter.selfTransferOnly,
+            ),
+            transactionsFor(mode).observeMatchingCount(
+                filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
+                filter.merchant, selfTransferOnly = filter.selfTransferOnly,
+            ),
             dao.availableMonthsFlow(),
         ) { events, count, months -> TransactionFeed(mode, filter, events, count, months, limit, false) }
             .onStart { emit(TransactionFeed(demoMode = mode, filters = filter, limit = limit)) }
@@ -190,10 +247,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SummarySnapshot(demo, filter, exclude, mode = mode)
     }.flatMapLatest { request ->
         val filter = request.filters
-        transactionsFor(request.demoMode).observeSummary(filter.providerId, filter.categoryId, filter.month, filter.search.trim(), request.excludeSelfTransfers, mode = request.mode)
+        transactionsFor(request.demoMode).observeSummary(
+            filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
+            request.excludeSelfTransfers, mode = request.mode,
+            merchant = filter.merchant, selfTransferOnly = filter.selfTransferOnly,
+        )
             .map { request.copy(value = it, loading = false) }
             .onStart { emit(request) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SummarySnapshot())
+
+    /**
+     * v0.8 统计页数据流。
+     *
+     * - 日期区间在这里解析（`today` 注入，便于纯函数测试固定日期）；
+     * - 所有筛选（平台 / 分类 / 商户 / 方向 / 起止日期）都下推 SQL，与列表使用同一段条件；
+     * - 自定义区间无效时不下推日期条件并给出中文提示，避免悄悄变成「全部」。
+     */
+    val statistics: StateFlow<StatisticsFeed> = combine(demoMode, _statisticsFilters) { demo, filters ->
+        demo to filters
+    }.flatMapLatest { (demo, filters) ->
+        val today = LocalDate.now()
+        val dateRange = filters.resolvedRange(today)
+        val notice = if (filters.range == StatisticsRange.CUSTOM && dateRange == null) {
+            "自定义时间段无效（需要 yyyy-MM-dd 且开始不晚于结束），暂不按日期筛选"
+        } else {
+            null
+        }
+        transactionsFor(demo).observeStatistics(
+            providerId = filters.providerId,
+            categoryId = filters.categoryId,
+            merchant = filters.merchant,
+            direction = filters.direction,
+            dateFrom = dateRange?.from,
+            dateTo = dateRange?.to,
+            excludeSelfTransfers = filters.excludeSelfTransfers,
+            mode = filters.mode,
+        )
+            .map { StatisticsFeed(demo, filters, dateRange, it, loading = false, rangeNotice = notice) }
+            .onStart { emit(StatisticsFeed(demo, filters, dateRange, loading = true, rangeNotice = notice)) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatisticsFeed())
 
     init {
         enrichTransactions(false)
@@ -203,6 +295,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         clearFxConversion()
         displayLimit.value = 200
         _filters.value = filters
+    }
+
+    /** v0.8 统计页筛选变更（同时清理统计页的历史汇率结果，避免用旧范围展示折算额）。 */
+    fun changeStatisticsFilters(filters: StatisticsFilters) {
+        clearStatisticsFx()
+        _statisticsFilters.value = filters
+    }
+
+    /** v0.8 清除统计页全部筛选（保留已保存的「排除本人互转」与口径偏好）。 */
+    fun resetStatisticsFilters() {
+        val current = _statisticsFilters.value
+        changeStatisticsFilters(
+            StatisticsFilters(
+                excludeSelfTransfers = current.excludeSelfTransfers,
+                mode = current.mode,
+            ),
+        )
+    }
+
+    /** v0.8 从一笔交易快速只看该商户（列表筛选，下推 SQL）。 */
+    fun filterByMerchant(merchant: String) {
+        val trimmed = merchant.trim()
+        if (trimmed.isEmpty()) return
+        changeFilters(_filters.value.copy(merchant = trimmed))
+        _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
+    }
+
+    /** v0.8 统计页跳转：带上商户条件打开交易列表（口径保持一致）。 */
+    fun openTransactionsForMerchant(merchant: String) {
+        changeFilters(TransactionFilters(merchant = merchant.trim().ifBlank { null }))
+        _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
     }
 
     fun loadMoreTransactions() {
@@ -249,7 +372,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fxJob = viewModelScope.launch {
             try {
                 var refreshRequested = forceRefresh
-                combine(dao.reconciledSummaryRowsFlow(filters.providerId, filters.categoryId, filters.month, filters.search.trim()), dao.refundLinkRowsFlow()) { rows, refunds -> FxLedgerInput(rows, refunds) }
+                combine(
+                    dao.reconciledSummaryRowsFlow(
+                        filters.providerId, filters.categoryId, filters.month, filters.search.trim(),
+                        filters.merchant, null, null, null, filters.selfTransferOnly,
+                    ),
+                    dao.refundLinkRowsFlow(),
+                ) { rows, refunds -> FxLedgerInput(rows, refunds) }
                     .distinctUntilChanged()
                     .collectLatest { input ->
                         if (fxSequence.get() == sequence) _fxPanel.value = FxPanelState(demo, target)
@@ -274,6 +403,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (fxSequence.get() == sequence) _fxPanel.value = FxPanelState(demo, target, loading = false, error = "折算未完成：${error.message ?: "请重试"}；仍保留各原币种统计")
+            }
+        }
+    }
+
+    fun clearStatisticsFx() {
+        statisticsFxSequence.incrementAndGet()
+        statisticsFxJob?.cancel()
+        _statisticsFx.value = null
+    }
+
+    /**
+     * v0.8 统计页的「统一币种（历史汇率）」：**用户点击后才请求**，范围与统计页筛选逐条一致。
+     *
+     * - 使用与统计页相同的 SQL 筛选（平台/分类/商户/方向/起止日期）与口径/排除开关；
+     * - 逐条复用 [TransactionSummaryCalculator] 判定是否计入，金额按交易日折算；
+     * - 结果只用于显示折算合计，原币种统计始终保留（不覆盖、不联网上传账本）。
+     */
+    fun convertStatisticsCurrency(target: String = "CNY", forceRefresh: Boolean = false) {
+        clearStatisticsFx()
+        val sequence = statisticsFxSequence.get()
+        val demo = demoMode.value
+        val filters = _statisticsFilters.value
+        val dateRange = filters.resolvedRange(LocalDate.now())
+        val dao = daoFor(demo)
+        _statisticsFx.value = FxPanelState(demoMode = demo, targetCurrency = target)
+        statisticsFxJob = viewModelScope.launch {
+            try {
+                var refreshRequested = forceRefresh
+                combine(
+                    dao.reconciledSummaryRowsFlow(
+                        filters.providerId, filters.categoryId, null, "",
+                        filters.merchant.trim().ifBlank { null },
+                        filters.direction, dateRange?.from, dateRange?.to, false,
+                    ),
+                    dao.refundLinkRowsFlow(),
+                ) { rows, refunds -> FxLedgerInput(rows, refunds) }
+                    .distinctUntilChanged()
+                    .collectLatest { input ->
+                        if (statisticsFxSequence.get() == sequence) {
+                            _statisticsFx.value = FxPanelState(demo, target)
+                        }
+                        val contributions = withContext(Dispatchers.Default) {
+                            val byParent = input.refunds.groupBy { it.primaryEventId }
+                            val bySecondary = input.refunds.groupBy { it.secondaryEventId }
+                            input.rows.mapIndexedNotNull { index, row ->
+                                if (index % 128 == 0) coroutineContext.ensureActive()
+                                val relevant = (byParent[row.eventId].orEmpty() + bySecondary[row.eventId].orEmpty()).distinct()
+                                val one = TransactionSummaryCalculator.calculate(
+                                    listOf(row), filters.excludeSelfTransfers, refunds = relevant, mode = filters.mode,
+                                )
+                                if (one.includedCount == 0) null else one.currencies.firstOrNull()?.let { totals ->
+                                    FxContribution(
+                                        row.eventId,
+                                        EventTimeParser.parse(row.occurredAtText)?.date?.toString().orEmpty(),
+                                        totals.currency,
+                                        totals.incomeDecimal,
+                                        totals.expenseDecimal,
+                                    )
+                                }
+                            }
+                        }
+                        val result = forexRepository.convert(contributions, target, refreshRequested) { progress ->
+                            if (statisticsFxSequence.get() == sequence) {
+                                _statisticsFx.value = _statisticsFx.value?.copy(progress = progress)
+                            }
+                        }
+                        refreshRequested = false
+                        if (statisticsFxSequence.get() == sequence) {
+                            _statisticsFx.value = FxPanelState(demo, target, loading = false, result = result)
+                        }
+                    }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (statisticsFxSequence.get() == sequence) {
+                    _statisticsFx.value = FxPanelState(
+                        demo, target, loading = false,
+                        error = "折算未完成：${error.message ?: "请重试"}；仍保留各原币种统计",
+                    )
+                }
             }
         }
     }

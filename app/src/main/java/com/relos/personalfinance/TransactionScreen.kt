@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
@@ -46,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -73,6 +77,7 @@ import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.TransactionSummary
+import com.relos.personalfinance.data.SelfTransferProjection
 import com.relos.personalfinance.data.SelfTransferRules
 import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.data.CapitalTransferRules
@@ -85,7 +90,8 @@ private fun NestedScrollSource.isUserScroll(): Boolean =
 /**
  * 顶部统计卡收起/展开的**纯逻辑**状态机（无 Compose/Android 依赖，可直接单测）。
  *
- * 交互主路径是交易列表的滚动，而不是拖动统计卡上的横杠：
+ * v0.8 主路径是**拖动统计卡与交易列表之间的分界线**（见 [SummaryDividerGesture]）；
+ * 这里的滚动累计只作辅助：
  * - 列表向上滚（手指上滑、内容上移，`deltaY < 0`）累计到阈值 -> 收起为「仅收入/支出」；
  * - 列表到顶后继续下拉（剩余 `deltaY > 0`）累计到阈值 -> 恢复完整标题与筛选；
  * - 反方向滚动立即清零累计，避免「上滑一半再下滑」误触发；
@@ -113,6 +119,56 @@ internal object SummaryScrollCollapse {
     fun toggle(collapsed: Boolean): Boolean = !collapsed
 }
 
+/**
+ * v0.8：统计卡与交易列表之间**分界线/把手**的拖拽状态机（纯函数，可直接单测）。
+ *
+ * 交互契约（用户最新要求）：
+ * - **向上拖**（`deltaY < 0`）累计到阈值 -> 收起统计卡；
+ * - **向下拖**（`deltaY > 0`）累计到阈值 -> 展开统计卡；
+ * - 方向与当前状态不一致（已收起还继续向上拖 / 已展开还继续向下拖）时清零累计，
+ *   不会「拖一半反向」误触发；
+ * - 阈值按像素传入（界面用 `24.dp`），`thresholdPx <= 0` 时永不触发（防御除零/误配）；
+ * - 点击分界线仍可切换（无障碍路径），但**主路径是拖拽**：用户不需要点按钮，
+ *   也不需要在列表里滚到顶再下拉。
+ */
+internal object SummaryDividerGesture {
+    /** 分界线把手的高度（dp）：可拖拽区域要足够大，便于手指按住。 */
+    const val HANDLE_HEIGHT_DP = 28
+
+    /** 触发折叠/展开的拖拽阈值（dp）。 */
+    const val THRESHOLD_DP = 24
+
+    /** 一次拖拽累计的结果：新的累计距离、是否切换了状态。 */
+    data class Step(val accumulated: Float, val changed: Boolean)
+
+    /**
+     * @param collapsed 当前是否已收起
+     * @param accumulated 上一次累计的拖拽距离（像素，正负按本次方向）
+     * @param deltaY 本次拖拽的纵向位移（像素；向上为负）
+     * @param thresholdPx 触发阈值（像素）
+     */
+    fun drag(collapsed: Boolean, accumulated: Float, deltaY: Float, thresholdPx: Float): Step {
+        if (thresholdPx <= 0f) return Step(0f, false)
+        if (deltaY == 0f) return Step(accumulated, false)
+        val wantsCollapse = deltaY < 0f
+        // 与目标方向不一致（已经收起还要收起 / 已经展开还要展开）-> 清零，不累计。
+        if (wantsCollapse == collapsed) return Step(0f, false)
+        val total = accumulated + kotlin.math.abs(deltaY)
+        return if (total >= thresholdPx) Step(0f, true) else Step(total, false)
+    }
+
+    /** 点击分界线（无障碍路径）：直接切换。 */
+    fun click(collapsed: Boolean): Boolean = !collapsed
+
+    /** 分界线的无障碍说明：明确「向上拖收起 / 向下拖展开」这条主路径。 */
+    fun contentDescription(collapsed: Boolean): String =
+        if (collapsed) {
+            "统计与交易列表分界线：向下拖动展开统计与筛选（也可点击）"
+        } else {
+            "统计与交易列表分界线：向上拖动收起统计与筛选（也可点击）"
+        }
+}
+
 @Composable
 internal fun TransactionsScreen(
     feed: TransactionFeed,
@@ -124,6 +180,8 @@ internal fun TransactionsScreen(
     onEvent: (EventWithProvenance) -> Unit,
     onCategory: (EventWithProvenance) -> Unit,
     onLoadMore: () -> Unit,
+    /** v0.8：从一笔交易快速只看该商户（下推 SQL，与汇总使用同一条件）。 */
+    onMerchantFilter: (String) -> Unit = {},
     stats: TransactionSummary? = null,
     statsLoading: Boolean = false,
     excludeSelfTransfers: Boolean = true,
@@ -142,10 +200,10 @@ internal fun TransactionsScreen(
     val threshold = with(LocalDensity.current) { 40.dp.toPx() }
     val collapseEnabled = stats != null || statsLoading
 
-    // 主路径：交易列表滚动。
+    // v0.8 辅助路径：交易列表滚动（主路径是拖动下方的分界线 SummaryDivider）。
     // - 列表向上滚（手指上滑）累计到阈值 -> 统计卡收起为「仅收入/支出」；
     // - 列表已经到顶后继续下拉的剩余距离累计到阈值 -> 恢复完整标题与筛选。
-    // 两条路径都只由 LazyColumn 的 nested scroll 触发，不需要拖动卡片横杠。
+    // 两条路径都只由 LazyColumn 的 nested scroll 触发，用户不需要滚到最顶再点按钮。
     val headerScroll = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
             if (!collapseEnabled || !source.isUserScroll()) return Offset.Zero
@@ -212,6 +270,16 @@ internal fun TransactionsScreen(
                 selected = filters.categoryId,
                 onSelected = { onFilters(filters.copy(categoryId = it)) },
             )
+            Spacer(Modifier.width(8.dp))
+            // v0.8：本人互转语义（手动 SELF 或朝朝宝转入/转出）的一键过滤入口。
+            FilterChip(
+                selected = filters.selfTransferOnly,
+                onClick = { onFilters(filters.copy(selfTransferOnly = !filters.selfTransferOnly)) },
+                label = { Text("本人互转", fontSize = 12.sp) },
+                modifier = Modifier
+                    .testTag("filter-self-transfer-toggle")
+                    .semantics { contentDescription = "只看本人互转（含朝朝宝转入转出）" },
+            )
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { searchOpen = !searchOpen }, modifier = Modifier.semantics { contentDescription = "搜索交易" }) {
                 LedgerIcon("search", MaterialTheme.colorScheme.onSurfaceVariant)
@@ -251,6 +319,31 @@ internal fun TransactionsScreen(
                 TextButton(onClick = { onFilters(TransactionFilters()) }, contentPadding = PaddingValues(start = 10.dp)) { Text("重置", fontSize = 12.sp) }
             }
         }
+        // v0.8：商户筛选与「只看本人互转」都下推 SQL；点 chip 上的 ✕ 或「重置」恢复全部。
+        if (filters.merchant != null || filters.selfTransferOnly) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                filters.merchant?.let { merchant ->
+                    FilterChip(
+                        selected = true,
+                        onClick = { onFilters(filters.copy(merchant = null)) },
+                        label = { Text("商户：$merchant ✕") },
+                        modifier = Modifier.testTag("filter-chip-merchant"),
+                    )
+                }
+                if (filters.selfTransferOnly) {
+                    FilterChip(
+                        selected = true,
+                        onClick = { onFilters(filters.copy(selfTransferOnly = false)) },
+                        label = { Text("只看本人互转 ✕") },
+                        modifier = Modifier.testTag("filter-chip-self-transfer"),
+                    )
+                }
+            }
+        }
         if (enriching || !enrichmentNotice.isNullOrBlank()) {
             Text(
                 if (enriching) "正在补全已导入账单的交易说明…" else enrichmentNotice.orEmpty(),
@@ -273,7 +366,9 @@ internal fun TransactionsScreen(
                 onCompactChange = { compact = SummaryScrollCollapse.toggle(compact); scrollAccumulator[0] = 0f },
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        // v0.8 主路径：拖动这条分界线收起/展开统计与筛选（向上拖收起、向下拖展开），
+        // 列表回到顶部只是辅助路径，不需要再点按钮。
+        SummaryDivider(compact = compact, onCompactChange = { compact = it; scrollAccumulator[0] = 0f })
         when {
             feed.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
@@ -309,7 +404,14 @@ internal fun TransactionsScreen(
                         )
                     }
                     items(records, key = { it.eventId }) { event ->
-                        TransactionRow(event = event, onClick = { onEvent(event) }, onCategory = { onCategory(event) }, onSelfTransfer = { onSelfTransfer(event) }, summaryMode = summaryMode)
+                        TransactionRow(
+                            event = event,
+                            onClick = { onEvent(event) },
+                            onCategory = { onCategory(event) },
+                            onSelfTransfer = { onSelfTransfer(event) },
+                            onMerchant = { onMerchantFilter(event.merchant) },
+                            summaryMode = summaryMode,
+                        )
                     }
                 }
                 if (feed.events.size < feed.matchingCount) {
@@ -323,6 +425,58 @@ internal fun TransactionsScreen(
                     Text("点击分类标签可修改 · 交易记录尚未对账", Modifier.fillMaxWidth().padding(22.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+        }
+    }
+}
+
+/**
+ * v0.8：统计卡与交易列表之间的**可拖动分界线/把手**（主路径）。
+ *
+ * - 向上拖 -> 收起统计卡（[SummaryDividerGesture.drag]）；向下拖 -> 展开；
+ * - 点击同样可切换（无障碍路径），说明文字明确「主路径是拖这条分界线」；
+ * - `testTag = "summary-divider"`，`contentDescription` 随状态变化，便于无障碍与测试。
+ */
+@Composable
+private fun SummaryDivider(compact: Boolean, onCompactChange: (Boolean) -> Unit) {
+    val threshold = with(LocalDensity.current) { SummaryDividerGesture.THRESHOLD_DP.dp.toPx() }
+    var accumulated = remember { mutableFloatStateOf(0f) }
+    val height = SummaryDividerGesture.HANDLE_HEIGHT_DP.dp
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(MaterialTheme.colorScheme.background)
+            .testTag("summary-divider")
+            .semantics { contentDescription = SummaryDividerGesture.contentDescription(compact) }
+            .clickable(role = Role.Button, onClickLabel = if (compact) "展开统计" else "收起统计") {
+                accumulated.floatValue = 0f
+                onCompactChange(SummaryDividerGesture.click(compact))
+            }
+            .pointerInput(compact) {
+                detectVerticalDragGestures(
+                    onDragStart = { accumulated.floatValue = 0f },
+                    onDragEnd = { accumulated.floatValue = 0f },
+                    onDragCancel = { accumulated.floatValue = 0f },
+                ) { change, delta ->
+                    val step = SummaryDividerGesture.drag(compact, accumulated.floatValue, delta, threshold)
+                    accumulated.floatValue = step.accumulated
+                    if (step.changed) {
+                        change.consume()
+                        accumulated.floatValue = 0f
+                        onCompactChange(!compact)
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.width(46.dp).height(4.dp).background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp)))
+            Text(
+                if (compact) "向下拖展开" else "向上拖收起",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Box(Modifier.width(46.dp).height(4.dp).background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp)))
         }
     }
 }
@@ -347,7 +501,14 @@ private fun FilterMenu(label: String, options: List<Pair<String?, String>>, sele
 }
 
 @Composable
-private fun TransactionRow(event: EventWithProvenance, onClick: () -> Unit, onCategory: () -> Unit, onSelfTransfer: () -> Unit, summaryMode: SummaryMode) {
+private fun TransactionRow(
+    event: EventWithProvenance,
+    onClick: () -> Unit,
+    onCategory: () -> Unit,
+    onSelfTransfer: () -> Unit,
+    onMerchant: () -> Unit,
+    summaryMode: SummaryMode,
+) {
     val category = TransactionCategory.fromId(event.effectiveCategory)
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
         Column {
@@ -358,7 +519,18 @@ private fun TransactionRow(event: EventWithProvenance, onClick: () -> Unit, onCa
                 CategoryAvatar(category)
                 Spacer(Modifier.width(13.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(TransactionPresentation.title(event), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // v0.8：点商户名即可「只看该商户」（下推 SQL，可与来源/分类/月份/搜索叠加）。
+                    val merchant = event.merchant.trim()
+                    Text(
+                        TransactionPresentation.title(event),
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (merchant.isEmpty()) Modifier else Modifier
+                            .clickable(role = Role.Button, onClickLabel = "只看该商户", onClick = onMerchant)
+                            .semantics { contentDescription = "只看商户 $merchant" }
+                            .testTag("merchant-filter:${event.eventId}"),
+                    )
                     val subtitle = TransactionPresentation.subtitle(event)
                     val capital = summaryMode == SummaryMode.PERSONAL && !RefundRecognition.isRefund(event) && CapitalTransferRules.isCapitalTransfer(event)
                     Text(if (capital) "资金划转 · $subtitle" else subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -384,9 +556,16 @@ private fun TransactionRow(event: EventWithProvenance, onClick: () -> Unit, onCa
                     TransactionPresentation.refundLabel(event, summaryMode)?.let { label ->
                         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 2)
                     }
-                    val hasTransferBadge = event.selfTransferDecision == "SELF" || SelfTransferRules.suggestion(event) != null
+                    // v0.8：朝朝宝转入/转出带上自动 SELF 语义（只在读取时投影，未改写 event_transfers）。
+                    val selfStatus = SelfTransferProjection.of(event)
+                    val hasTransferBadge = selfStatus.isSelf || SelfTransferRules.suggestion(event) != null
                     Text(
-                            if (event.selfTransferDecision == "SELF") "本人互转 ✓" else if (hasTransferBadge) "疑似本人互转 ›" else "标记自己转账 ›",
+                            when {
+                                selfStatus.manual == com.relos.personalfinance.data.SelfTransferDecision.SELF -> "本人互转 ✓"
+                                selfStatus.isAutomaticOnly -> "本人互转（朝朝宝）✓"
+                                hasTransferBadge -> "疑似本人互转 ›"
+                                else -> "标记自己转账 ›"
+                            },
                             Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(7.dp))
                                 .clickable(role = Role.Button, onClickLabel = "设置自己账户间转账", onClick = onSelfTransfer)
                                 .semantics { contentDescription = "修改本人互转标记：${TransactionPresentation.title(event)}" }
@@ -431,7 +610,16 @@ internal fun CategoryAvatar(category: TransactionCategory, modifier: Modifier = 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TransactionDetailsSheet(event: EventWithProvenance, onDismiss: () -> Unit, onEditCategory: () -> Unit, onEditSelfTransfer: () -> Unit = {}, onReconcile: () -> Unit = {}, explanation: RecordExplanationState? = null) {
+internal fun TransactionDetailsSheet(
+    event: EventWithProvenance,
+    onDismiss: () -> Unit,
+    onEditCategory: () -> Unit,
+    onEditSelfTransfer: () -> Unit = {},
+    onReconcile: () -> Unit = {},
+    explanation: RecordExplanationState? = null,
+    /** v0.8：只看该商户（商户为空时不显示按钮）。 */
+    onMerchantFilter: (() -> Unit)? = null,
+) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             CategoryAvatar(TransactionCategory.fromId(event.effectiveCategory), Modifier.align(Alignment.CenterHorizontally))
@@ -453,7 +641,8 @@ internal fun TransactionDetailsSheet(event: EventWithProvenance, onDismiss: () -
             DetailLine("本人互转标记", when (event.selfTransferDecision) {
                 "SELF" -> "已确认为本人账户互转"
                 "NOT_SELF" -> "已确认为非本人互转"
-                else -> if (SelfTransferRules.suggestion(event) != null) "疑似本人互转，待你确认" else "未标记，点击设置"
+                else -> SelfTransferProjection.of(event).label
+                    ?: if (SelfTransferRules.suggestion(event) != null) "疑似本人互转，待你确认" else "未标记，点击设置"
             }, onClick = onEditSelfTransfer)
             DetailLine("交易时间", event.occurredAtText)
             DetailLine("平台", TransactionPresentation.sourceLabel(event))
@@ -463,6 +652,13 @@ internal fun TransactionDetailsSheet(event: EventWithProvenance, onDismiss: () -
             if (event.paymentMethod.isNotBlank()) DetailLine("支付方式", event.paymentMethod)
             if (event.transactionType.isNotBlank()) DetailLine("交易类型", event.transactionType)
             if (event.sourceCategory.isNotBlank()) DetailLine("账单分类", event.sourceCategory)
+            if (onMerchantFilter != null && event.merchant.isNotBlank()) {
+                Button(
+                    onClick = onMerchantFilter,
+                    modifier = Modifier.fillMaxWidth().testTag("detail-merchant-filter"),
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("只看该商户（${event.merchant}）") }
+            }
             if (event.quality == DataQuality.NEEDS_REVIEW.name) {
                 Text("原始复核标记保留。若为退款，可先确认退款与付款关系；修改用途分类不会改变原始收支或自动删除记录。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
             }
@@ -517,6 +713,11 @@ internal fun LedgerIcon(kind: String, color: Color, modifier: Modifier = Modifie
             "import" -> { line(.18f, .58f, .18f, .84f); line(.18f, .84f, .82f, .84f); line(.82f, .84f, .82f, .58f); line(.5f, .12f, .5f, .65f); line(.32f, .46f, .5f, .65f); line(.68f, .46f, .5f, .65f) }
             "history" -> { drawCircle(color, radius = w * .36f, style = Stroke(w * .075f)); line(.5f, .27f, .5f, .51f); line(.5f, .51f, .68f, .61f) }
             "organize" -> { line(.15f, .28f, .8f, .28f); line(.62f, .1f, .8f, .28f); line(.8f, .28f, .62f, .46f); line(.85f, .72f, .2f, .72f); line(.2f, .72f, .38f, .54f); line(.2f, .72f, .38f, .9f) }
+            // v0.8 统计 tab：三根高低不同的柱子（自绘，不引入图标依赖）。
+            "stats" -> {
+                line(.14f, .84f, .86f, .84f)
+                line(.28f, .84f, .28f, .52f); line(.5f, .84f, .5f, .26f); line(.72f, .84f, .72f, .64f)
+            }
             else -> { line(.24f, .19f, .76f, .19f); line(.24f, .19f, .24f, .82f); line(.76f, .19f, .76f, .82f); line(.24f, .82f, .76f, .82f); line(.38f, .39f, .62f, .39f); line(.38f, .57f, .62f, .57f) }
         }
     }

@@ -1,0 +1,438 @@
+package com.relos.personalfinance.data
+
+import java.math.BigDecimal
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeParseException
+
+/**
+ * v0.8 统计页的时间段选项（纯数据 + 纯函数，便于单测）。
+ *
+ * 只提供「能落地」的区间：全部 / 最近 7 天 / 最近 30 天 / 本月 / 上月 / 自定义起止日期。
+ * 区间一律是**闭区间** `from..to`（含首尾两天），格式 `yyyy-MM-dd`，直接下推到 SQL。
+ */
+enum class StatisticsRange(val label: String) {
+    ALL("全部"),
+    LAST_7_DAYS("最近 7 天"),
+    LAST_30_DAYS("最近 30 天"),
+    THIS_MONTH("本月"),
+    LAST_MONTH("上月"),
+    CUSTOM("自定义"),
+}
+
+/** 统计页使用的闭区间日期范围（`yyyy-MM-dd`）。 */
+data class StatisticsDateRange(val from: String, val to: String) {
+    /** 面向用户的简短说明。 */
+    val label: String get() = "$from 至 $to"
+}
+
+/**
+ * 统计页筛选条件。
+ *
+ * - 全部字段都有默认值，旧调用方（v0.7 及以前）无需改动即可编译；
+ * - [range] 决定下推到 SQL 的起止日期；[CUSTOM] 用 [customFrom] / [customTo]；
+ * - [direction] 只接受 `IN` / `OUT`（null = 全部），与 DAO 的 `e.direction` 逐字比较；
+ * - [merchant] 是**商户字段**的大小写不敏感子串匹配（DAO 用 `instr(lower(...))`）；
+ * - [excludeSelfTransfers] / [mode] 与顶部统计卡使用同一套语义（[TransactionSummaryCalculator]）。
+ */
+data class StatisticsFilters(
+    val range: StatisticsRange = StatisticsRange.ALL,
+    val customFrom: String = "",
+    val customTo: String = "",
+    val providerId: String? = null,
+    val direction: String? = null,
+    val merchant: String = "",
+    val categoryId: String? = null,
+    val excludeSelfTransfers: Boolean = true,
+    val mode: SummaryMode = SummaryMode.PERSONAL,
+) {
+    /** 下推到 SQL 的日期范围；`null` = 全部（不做日期过滤）。 */
+    fun resolvedRange(today: LocalDate = LocalDate.now()): StatisticsDateRange? =
+        StatisticsRanges.resolve(this, today)
+
+    /** 自定义区间当前是否有效（起止都能解析且 from <= to）。 */
+    fun customRangeValid(): Boolean =
+        StatisticsRanges.parseIso(customFrom)?.let { from ->
+            StatisticsRanges.parseIso(customTo)?.let { to -> !from.isAfter(to) }
+        } ?: false
+
+    /** 有实际作用的筛选项数量（用于「清除筛选」按钮的可见性）。 */
+    fun activeCount(today: LocalDate = LocalDate.now()): Int {
+        var count = 0
+        if (range != StatisticsRange.ALL) count++
+        if (!providerId.isNullOrBlank()) count++
+        if (!direction.isNullOrBlank()) count++
+        if (merchant.isNotBlank()) count++
+        if (!categoryId.isNullOrBlank()) count++
+        return count
+    }
+}
+
+/** 时间段解析（纯函数；`today` 由调用方注入，测试可固定日期）。 */
+object StatisticsRanges {
+    fun parseIso(text: String): LocalDate? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return null
+        return try {
+            LocalDate.parse(trimmed)
+        } catch (_: DateTimeParseException) {
+            null
+        }
+    }
+
+    fun iso(date: LocalDate): String = date.toString()
+
+    fun resolve(filters: StatisticsFilters, today: LocalDate): StatisticsDateRange? =
+        when (filters.range) {
+            StatisticsRange.ALL -> null
+            StatisticsRange.LAST_7_DAYS -> StatisticsDateRange(iso(today.minusDays(6)), iso(today))
+            StatisticsRange.LAST_30_DAYS -> StatisticsDateRange(iso(today.minusDays(29)), iso(today))
+            StatisticsRange.THIS_MONTH -> monthRange(YearMonth.from(today))
+            StatisticsRange.LAST_MONTH -> monthRange(YearMonth.from(today).minusMonths(1))
+            StatisticsRange.CUSTOM -> custom(filters.customFrom, filters.customTo)
+        }
+
+    /** 自定义区间：任一端无法解析或起止倒置时返回 null（不猜测、不放宽）。 */
+    fun custom(from: String, to: String): StatisticsDateRange? {
+        val start = parseIso(from) ?: return null
+        val end = parseIso(to) ?: return null
+        if (start.isAfter(end)) return null
+        return StatisticsDateRange(iso(start), iso(end))
+    }
+
+    fun monthRange(month: YearMonth): StatisticsDateRange =
+        StatisticsDateRange(iso(month.atDay(1)), iso(month.atEndOfMonth()))
+}
+
+/** 单一币种的统计金额（**绝不跨币种相加**）。 */
+data class StatisticsAmount(
+    val currency: String,
+    val incomeDecimal: String = "0.00",
+    val expenseDecimal: String = "0.00",
+    val count: Int = 0,
+) {
+    val isEmpty: Boolean
+        get() = count == 0 &&
+            (BigDecimal(incomeDecimal).signum() == 0) &&
+            (BigDecimal(expenseDecimal).signum() == 0)
+}
+
+/** 按天聚合：热力图的一格。 */
+data class StatisticsDay(
+    val date: String,
+    val includedCount: Int,
+    val amounts: List<StatisticsAmount> = emptyList(),
+) {
+    val hasKnownDate: Boolean get() = date != StatisticsCalculator.UNKNOWN_DATE_LABEL
+}
+
+/** 按分类或商户聚合：柱状/列表图的一行。 */
+data class StatisticsGroup(
+    val key: String,
+    val label: String,
+    val includedCount: Int,
+    val amounts: List<StatisticsAmount> = emptyList(),
+) {
+    /** 主币种（第一行）的支出，用于排序与柱长。 */
+    val primaryExpense: BigDecimal
+        get() = amounts.firstOrNull()?.let { BigDecimal(it.expenseDecimal) } ?: BigDecimal.ZERO
+
+    val primaryIncome: BigDecimal
+        get() = amounts.firstOrNull()?.let { BigDecimal(it.incomeDecimal) } ?: BigDecimal.ZERO
+}
+
+/**
+ * 统计页的一次计算结果（纯数据）。
+ *
+ * 恒等式：`sampleCount = includedCount + 各类排除数`，其中 `sampleCount` 是**与列表完全
+ * 相同的 SQL 筛选**命中的原始记录数；`includedCount` 与顶部统计卡的同口径 `includedCount`
+ * 一致（都来自 [TransactionSummaryCalculator]）。
+ */
+data class StatisticsSnapshot(
+    val sampleCount: Int = 0,
+    val includedCount: Int = 0,
+    val excludedSelfTransferCount: Int = 0,
+    /** 被排除的本人互转金额（按币种、按原始方向；解释用，不混币）。 */
+    val selfTransferAmounts: List<StatisticsAmount> = emptyList(),
+    val days: List<StatisticsDay> = emptyList(),
+    val categories: List<StatisticsGroup> = emptyList(),
+    val merchants: List<StatisticsGroup> = emptyList(),
+    val currencies: List<CurrencySummary> = emptyList(),
+    val summary: TransactionSummary = TransactionSummary(),
+    /** 样本里能识别的最早/最晚日期（`yyyy-MM-dd`，无法识别时为空串）。 */
+    val minDate: String = "",
+    val maxDate: String = "",
+) {
+    /** 没有任何命中记录（界面显示可读的空状态）。 */
+    val isEmpty: Boolean get() = sampleCount == 0
+
+    /** 有命中记录、但全部被排除或不可信。 */
+    val hasNoIncluded: Boolean get() = sampleCount > 0 && includedCount == 0
+}
+
+/**
+ * 统计页的纯计算器（无数据库、无 Android 依赖）。
+ *
+ * 复用 [TransactionSummaryCalculator] 做**逐条**判定，因此：
+ * - 个人收支 / 资金流水两种口径、本人互转排除（含 v0.8 朝朝宝自动语义）、退款抵扣
+ *   都与顶部统计卡逐条一致，不会出现「卡片 100、统计页 120」；
+ * - 金额全部 [BigDecimal]，**币种分别累计**：每个币种一行，绝不跨币种相加；
+ * - 只统计 `includedCount` 计入的记录；被排除的本人互转单独累计条数与金额（解释用）。
+ */
+object StatisticsCalculator {
+    /** 商户为空时的分组标签。 */
+    const val UNKNOWN_MERCHANT_LABEL = "（未提供商户）"
+
+    /** 日期无法识别时的分组标签（这类记录不进热力图，但仍在样本里）。 */
+    const val UNKNOWN_DATE_LABEL = "（日期无法识别）"
+
+    /** 与 [TransactionSummaryCalculator] 相同的取消检查间隔。 */
+    const val CANCELLATION_CHECK_INTERVAL = TransactionSummaryCalculator.CANCELLATION_CHECK_INTERVAL
+
+    fun calculate(
+        rows: List<TransactionSummaryRow>,
+        refunds: List<RefundLinkRow> = emptyList(),
+        excludeSelfTransfers: Boolean = true,
+        mode: SummaryMode = SummaryMode.PERSONAL,
+        checkCancellation: () -> Unit = {},
+    ): StatisticsSnapshot {
+        val refundsByParent = refunds.groupBy { it.primaryEventId }
+        val refundsBySecondary = refunds.groupBy { it.secondaryEventId }
+        val dayTotals = LinkedHashMap<String, MutableTotals>()
+        val categoryTotals = LinkedHashMap<String, MutableTotals>()
+        val merchantTotals = LinkedHashMap<String, MutableTotals>()
+        val selfTotals = LinkedHashMap<String, MutableTotals>()
+
+        for (index in rows.indices) {
+            val row = rows[index]
+            if (index % CANCELLATION_CHECK_INTERVAL == 0) checkCancellation()
+            val relevant = (refundsByParent[row.eventId].orEmpty() + refundsBySecondary[row.eventId].orEmpty()).distinct()
+            val one = TransactionSummaryCalculator.calculate(
+                rows = listOf(row),
+                excludeSelfTransfers = excludeSelfTransfers,
+                refunds = relevant,
+                mode = mode,
+            )
+            if (one.excludedSelfTransferCount > 0) {
+                val eligible = StatementFlowEligibility.evaluate(row)
+                if (eligible != null) {
+                    selfTotals.getOrPut(row.currency.trim()) { MutableTotals() }
+                        .add(row.currency.trim(), eligible.direction, eligible.amount)
+                }
+                continue
+            }
+            if (one.includedCount == 0) continue
+            val currencyTotals = one.currencies.firstOrNull() ?: continue
+            val currency = currencyTotals.currency.trim()
+            val income = BigDecimal(currencyTotals.incomeDecimal)
+            val expense = BigDecimal(currencyTotals.expenseDecimal)
+            val date = EventTimeParser.parse(row.occurredAtText)?.date?.toString().orEmpty()
+                .ifBlank { UNKNOWN_DATE_LABEL }
+            dayTotals.getOrPut(date) { MutableTotals() }.add(currency, income, expense)
+            val category = row.effectiveCategory.trim()
+            categoryTotals.getOrPut(category.ifBlank { TransactionCategory.UNCATEGORIZED.name }) { MutableTotals() }
+                .add(currency, income, expense)
+            val merchant = row.merchant.trim()
+            merchantTotals.getOrPut(merchant.ifBlank { UNKNOWN_MERCHANT_LABEL }) { MutableTotals() }
+                .add(currency, income, expense)
+        }
+
+        val summary = TransactionSummaryCalculator.calculate(
+            rows = rows,
+            excludeSelfTransfers = excludeSelfTransfers,
+            refunds = refunds,
+            mode = mode,
+            checkCancellation = checkCancellation,
+        )
+
+        val days = dayTotals.entries
+            .sortedBy { it.key }
+            .map { (date, totals) ->
+                StatisticsDay(date = date, includedCount = totals.count, amounts = totals.toAmounts())
+            }
+        val knownDates = days.filter { it.hasKnownDate }.map { it.date }
+
+        return StatisticsSnapshot(
+            sampleCount = rows.size,
+            includedCount = summary.includedCount,
+            excludedSelfTransferCount = summary.excludedSelfTransferCount,
+            selfTransferAmounts = selfTotals.map { (currency, totals) -> totals.toAmount(currency) },
+            days = days,
+            categories = categoryTotals.map { (key, totals) -> groupOf(key, key, totals) }.sortedWith(GROUP_ORDER),
+            merchants = merchantTotals.map { (key, totals) -> groupOf(key, key, totals) }.sortedWith(GROUP_ORDER),
+            currencies = summary.currencies,
+            summary = summary,
+            minDate = knownDates.firstOrNull().orEmpty(),
+            maxDate = knownDates.lastOrNull().orEmpty(),
+        )
+    }
+
+    private fun groupOf(key: String, label: String, totals: MutableTotals): StatisticsGroup =
+        StatisticsGroup(
+            key = key,
+            label = if (key == UNKNOWN_MERCHANT_LABEL) key else label,
+            includedCount = totals.count,
+            amounts = totals.toAmounts(),
+        )
+
+    /** 排序：先按支出（第一币种）降序，再按收入降序，再按笔数降序，最后按名称。 */
+    private val GROUP_ORDER = compareByDescending<StatisticsGroup> { it.primaryExpense }
+        .thenByDescending { it.primaryIncome }
+        .thenByDescending { it.includedCount }
+        .thenBy { it.key }
+
+    /** 柱状图长度比例（0f..1f）：金额 <= 0 或上限 <= 0 时为 0f。 */
+    fun barFraction(amount: BigDecimal, max: BigDecimal): Float {
+        if (max.signum() <= 0 || amount.signum() <= 0) return 0f
+        val ratio = amount.divide(max, java.math.MathContext.DECIMAL64).toFloat()
+        return ratio.coerceIn(0f, 1f)
+    }
+
+    private class MutableTotals {
+        var count: Int = 0
+        private val income = LinkedHashMap<String, BigDecimal>()
+        private val expense = LinkedHashMap<String, BigDecimal>()
+
+        fun add(currency: String, direction: FlowDirection, amount: BigDecimal) {
+            when (direction) {
+                FlowDirection.IN -> income[currency] = (income[currency] ?: BigDecimal.ZERO).add(amount)
+                FlowDirection.OUT -> expense[currency] = (expense[currency] ?: BigDecimal.ZERO).add(amount)
+            }
+            count++
+        }
+
+        fun add(currency: String, incomeAmount: BigDecimal, expenseAmount: BigDecimal) {
+            if (incomeAmount.signum() != 0) income[currency] = (income[currency] ?: BigDecimal.ZERO).add(incomeAmount)
+            if (expenseAmount.signum() != 0) expense[currency] = (expense[currency] ?: BigDecimal.ZERO).add(expenseAmount)
+            count++
+        }
+
+        fun toAmounts(): List<StatisticsAmount> {
+            val currencies = (income.keys + expense.keys).toSortedSet()
+            return currencies.map { toAmount(it) }
+        }
+
+        fun toAmount(currency: String): StatisticsAmount = StatisticsAmount(
+            currency = currency,
+            incomeDecimal = TransactionSummaryCalculator.formatDecimal(income[currency] ?: BigDecimal.ZERO),
+            expenseDecimal = TransactionSummaryCalculator.formatDecimal(expense[currency] ?: BigDecimal.ZERO),
+            count = count,
+        )
+    }
+}
+
+/** 热力图一格。 */
+data class HeatmapCell(
+    val date: String,
+    val count: Int,
+    /** 0 = 无记录；1..4 为颜色分级（GitHub 风格）。 */
+    val level: Int,
+)
+
+/** 热力图一列（一周，周一到周日；窗口外的日期为 null）。 */
+data class HeatmapWeek(val index: Int, val cells: List<HeatmapCell?>)
+
+/** 热力图的月份标签：`weekIndex` 是标签所在的列。 */
+data class HeatmapMonthLabel(val weekIndex: Int, val label: String)
+
+/** 热力图模型（纯数据，Compose 只负责画）。 */
+data class StatisticsHeatmap(
+    val weeks: List<HeatmapWeek> = emptyList(),
+    val monthLabels: List<HeatmapMonthLabel> = emptyList(),
+    val maxCount: Int = 0,
+    val totalCount: Int = 0,
+    val firstDate: String = "",
+    val lastDate: String = "",
+    /** 窗口被截断（历史超过 [StatisticsHeatmapBuilder.MAX_WEEKS] 周）时为 true。 */
+    val truncated: Boolean = false,
+) {
+    val isEmpty: Boolean get() = weeks.isEmpty()
+}
+
+/**
+ * GitHub 风格热力图的布局计算（纯函数）。
+ *
+ * - 颜色分级按**当日计入笔数**（多币种时金额不可相加，笔数是唯一可跨币种比较的量）；
+ * - 周一开始，每周一列，最多 [MAX_WEEKS] 列（超出时保留最近的部分并标记 `truncated`）；
+ * - 月份标签落在「该周包含某月 1 号」的列上，因此标签不会挤在一起。
+ */
+object StatisticsHeatmapBuilder {
+    /** 4 级颜色 + 0 级（无记录）。 */
+    const val LEVELS = 4
+
+    /** 最多显示 53 周（约一年），更早的历史请在统计页选更窄的时间段。 */
+    const val MAX_WEEKS = 53
+
+    /** 当日笔数 -> 颜色级别：0 笔 = 0 级，最多的一档 = 4 级。 */
+    fun levelOf(count: Int, maxCount: Int): Int {
+        if (count <= 0) return 0
+        if (maxCount <= 1) return 1
+        val scaled = 1 + ((count - 1) * (LEVELS - 1)) / (maxCount - 1)
+        return scaled.coerceIn(1, LEVELS)
+    }
+
+    fun build(
+        days: List<StatisticsDay>,
+        range: StatisticsDateRange? = null,
+        today: LocalDate = LocalDate.now(),
+    ): StatisticsHeatmap {
+        val counts = days.filter { it.hasKnownDate }.associate { it.date to it.includedCount }
+        val known = counts.keys.sorted()
+        val window = when {
+            range != null -> StatisticsRanges.parseIso(range.from) to StatisticsRanges.parseIso(range.to)
+            known.isNotEmpty() -> StatisticsRanges.parseIso(known.first()) to StatisticsRanges.parseIso(known.last())
+            else -> today.minusDays(29) to today
+        }
+        var start = window.first ?: return StatisticsHeatmap()
+        var end = window.second ?: return StatisticsHeatmap()
+        if (start.isAfter(end)) return StatisticsHeatmap()
+        var truncated = false
+        val totalDays = java.time.temporal.ChronoUnit.DAYS.between(start, end) + 1
+        if (totalDays > MAX_WEEKS * 7) {
+            start = end.minusDays(MAX_WEEKS * 7L - 1)
+            truncated = true
+        }
+        val alignedStart = start.with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val maxCount = counts.values.maxOrNull() ?: 0
+        val weeks = ArrayList<HeatmapWeek>()
+        val labels = ArrayList<HeatmapMonthLabel>()
+        var cursor = alignedStart
+        var weekIndex = 0
+        var lastLabelMonth: YearMonth? = null
+        while (!cursor.isAfter(end)) {
+            val cells = ArrayList<HeatmapCell?>(7)
+            var labelMonth: YearMonth? = null
+            for (offset in 0..6) {
+                val date = cursor.plusDays(offset.toLong())
+                if (date.isBefore(start) || date.isAfter(end)) {
+                    cells += null
+                    continue
+                }
+                val iso = date.toString()
+                val count = counts[iso] ?: 0
+                cells += HeatmapCell(date = iso, count = count, level = levelOf(count, maxCount))
+                if (date.dayOfMonth == 1) labelMonth = YearMonth.from(date)
+            }
+            // 第一列也补一个月份标签，否则开头可能没有月份说明。
+            if (weekIndex == 0) labelMonth = labelMonth ?: YearMonth.from(cursor)
+            val month = labelMonth
+            if (month != null && month != lastLabelMonth) {
+                labels += HeatmapMonthLabel(weekIndex, "${month.monthValue}月")
+                lastLabelMonth = month
+            }
+            weeks += HeatmapWeek(weekIndex, cells)
+            weekIndex++
+            cursor = cursor.plusWeeks(1)
+        }
+        return StatisticsHeatmap(
+            weeks = weeks,
+            monthLabels = labels,
+            maxCount = maxCount,
+            totalCount = counts.values.sum(),
+            firstDate = start.toString(),
+            lastDate = end.toString(),
+            truncated = truncated,
+        )
+    }
+}

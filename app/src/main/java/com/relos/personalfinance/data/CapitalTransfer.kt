@@ -25,6 +25,10 @@ package com.relos.personalfinance.data
  *   「投资」「提现」「充值」等通用词，所以普通转账给他人、支付方式写着招行、金额大、
  *   分类为 INVESTMENT 都不会被排除；
  * - 纯函数：不写库、不改原始字段，只在统计解释层使用。
+ *
+ * v0.8 补充：`朝朝宝转入/朝朝宝转出` 这类**账户间转账**在个人收支口径下由
+ * [SelfTransferProjection] 归入「本人互转排除桶」（而不是资金划转桶），本对象继续负责
+ * 「这是不是本金/资金划转」的判定，两者共用同一套费用/收益保护；资金流水口径不变。
  */
 object CapitalTransferRules {
     /**
@@ -47,6 +51,39 @@ object CapitalTransferRules {
     fun isCapitalTransfer(row: TransactionSummaryRow): Boolean = reason(row) != null
 
     /**
+     * v0.8：**朝朝宝转入/转出 = 本人账户互转**（自动语义，不落库）。
+     *
+     * 与 [reasonForSummary] 共用同一套「独立费用 / 独立收益」保护：
+     * - `朝朝宝转入`、`朝朝宝转出`、`转入朝朝宝`、`转出朝朝宝` 命中 → 返回中文理由；
+     * - `朝朝宝转出手续费`、`朝朝宝收益` 等明确费用/收益摘要 → 返回 null（是真实收支）；
+     * - `朝朝宝转出（含手续费）` 这类「含…」补充说明不改变性质 → 仍是本人互转；
+     * - 普通「转账」、商户名、金额大小**都不参与**判定。
+     *
+     * 只返回理由，不写库、不改原始字段：是否需要排除由
+     * [SelfTransferProjection.excludedFromSummary] 按口径决定。
+     */
+    fun chaoChaoBaoSelfTransferReason(transactionType: String, product: String): String? {
+        val structured = "${transactionType.trim()} ${product.trim()}".trim()
+        if (structured.isEmpty()) return null
+        val independent = structured.replace(UNSPLIT_AMOUNT_WORDING, "")
+        if (FEE_WORDS.any { independent.contains(it) }) return null
+        if (INCOME_WORDS.any { independent.contains(it) }) return null
+        SELF_TRANSFER_PHRASES.firstOrNull { structured.contains(it) }?.let { phrase ->
+            return "朝朝宝转入/转出视为本人账户互转（账单摘要「$phrase」）"
+        }
+        // 拆分字段：商品说明「朝朝宝」+ 交易类型/摘要「转入」「转出」。
+        if (!product.contains("朝朝宝")) return null
+        val action = SELF_TRANSFER_ACTIONS.firstOrNull { transactionType.contains(it) } ?: return null
+        return "朝朝宝转入/转出视为本人账户互转（商品「朝朝宝」+ 摘要「$action」）"
+    }
+
+    fun isChaoChaoBaoSelfTransfer(event: EventWithProvenance): Boolean =
+        chaoChaoBaoSelfTransferReason(event.transactionType, event.product) != null
+
+    fun isChaoChaoBaoSelfTransfer(row: TransactionSummaryRow): Boolean =
+        chaoChaoBaoSelfTransferReason(row.transactionType, row.product) != null
+
+    /**
      * 结构化摘要入口（**唯一**判定实现）。
      *
      * @param transactionType 交易类型 / 银行摘要（结构化字段，参与判定）
@@ -62,7 +99,7 @@ object CapitalTransferRules {
         val structured = "${transactionType.trim()} ${product.trim()}".trim()
         if (structured.isEmpty()) return null
         // 整体申赎里“含收益/含手续费”并非独立费用或收益；不能把全额本金计入收支。
-        val independent = structured.replace(Regex("(?:包含|含有|含)(?:收益|利息|手续费|费用)|本金(?:及|与|和|、)(?:收益|利息|费用)|本息(?:合计|总额)"), "")
+        val independent = structured.replace(UNSPLIT_AMOUNT_WORDING, "")
         // 1) 明确费用摘要：真实支出，绝不因为含本金动作词而被排除。
         FEE_WORDS.firstOrNull { independent.contains(it) }?.let { return null }
         // 2) 独立明确收益摘要：真实收入，绝不因为含资本动作词而被排除。
@@ -97,6 +134,26 @@ object CapitalTransferRules {
     }
 
     private class Rule(val label: String, val phrases: List<String>)
+
+    /**
+     * 「含收益/含手续费」这类**补充说明**：出现在结构化摘要里不代表独立的费用或收益条目。
+     * 整体申赎（本金与收益/费用未拆分）仍按本金/本人互转处理。
+     */
+    private val UNSPLIT_AMOUNT_WORDING =
+        Regex("(?:包含|含有|含)(?:收益|利息|手续费|费用)|本金(?:及|与|和|、)(?:收益|利息|费用)|本息(?:合计|总额)")
+
+    /**
+     * v0.8 朝朝宝本人互转动作词（与 [SelfTransferFilterSql.PHRASES] 保持一致）。
+     *
+     * 只收「转入/转出」的完整措辞：`朝朝宝申购`/`朝朝宝赎回` 仍按本金划转处理
+     * （产品申赎不是账户间转账），避免把理财申赎语义混进本人互转。
+     */
+    private val SELF_TRANSFER_PHRASES = listOf(
+        "朝朝宝转入", "转入朝朝宝", "朝朝宝转出", "转出朝朝宝",
+    )
+
+    /** 拆分字段判定用的朝朝宝动作词（只认转入/转出）。 */
+    private val SELF_TRANSFER_ACTIONS = listOf("转入", "转出")
 
     /**
      * 明确费用措辞：出现在结构化摘要里就是真实支出（手续费、申赎费、佣金…）。

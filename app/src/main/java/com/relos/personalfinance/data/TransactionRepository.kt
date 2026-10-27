@@ -139,6 +139,11 @@ class TransactionRepository(
      *
      * @param mode v0.6 统计口径（默认 [SummaryMode.PERSONAL] 个人收支；
      *   [SummaryMode.CASH_FLOW] 为去重后的资金流水）。
+     * @param merchant v0.8 商户子串筛选（大小写不敏感，作用在账单「交易对方」字段），
+     *   与列表 [observeTransactions] 使用**同一段 SQL 条件**；
+     * @param direction v0.8 收支方向筛选（`IN` / `OUT`；null 或空串 = 全部）；
+     * @param dateFrom / @param dateTo v0.8 闭区间日期筛选（`yyyy-MM-dd`；null 或空串 = 不限）；
+     * @param selfTransferOnly v0.8「只看本人互转」（手动 SELF 或朝朝宝转入/转出）。
      */
     fun observeSummary(
         providerId: String?,
@@ -147,13 +152,29 @@ class TransactionRepository(
         search: String,
         excludeSelfTransfers: Boolean,
         mode: SummaryMode = SummaryMode.PERSONAL,
+        merchant: String? = null,
+        direction: String? = null,
+        dateFrom: String? = null,
+        dateTo: String? = null,
+        selfTransferOnly: Boolean = false,
     ): Flow<TransactionSummary> {
         val dao = database.dao()
         val trimmed = search.trim()
+        // 商户筛选统一在这里归一化：空白一律视为「不筛选」，避免 `'   '` 变成匹配不到任何记录的条件。
+        val merchantFilter = merchant?.trim()?.takeUnless { it.isEmpty() }
+        val dateFilter = dateFrom?.trim()?.takeUnless { it.isEmpty() }
+        val toFilter = dateTo?.trim()?.takeUnless { it.isEmpty() }
+        val directionFilter = direction?.trim()?.takeUnless { it.isEmpty() }
         return combine(
-            dao.reconciledSummaryRowsFlow(providerId, categoryId, month, trimmed),
+            dao.reconciledSummaryRowsFlow(
+                providerId, categoryId, month, trimmed,
+                merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
+            ),
             dao.refundLinkRowsFlow(),
-            dao.reconciledSourceCountFlow(providerId, categoryId, month, trimmed),
+            dao.reconciledSourceCountFlow(
+                providerId, categoryId, month, trimmed,
+                merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
+            ),
         ) { rows, refunds, deduplicatedSources -> SummaryInput(rows, refunds, deduplicatedSources) }
             .map { input ->
                 // 先取出调用方协程上下文（挂起函数），再交给纯计算器做协作取消检查：
@@ -178,6 +199,48 @@ class TransactionRepository(
     )
 
     /**
+     * v0.8 统计页数据：**同一套 SQL 筛选**（平台 / 分类 / 商户 / 方向 / 起止日期）下的
+     * 按天、按分类、按商户与按币种聚合。
+     *
+     * 硬约束：
+     * - 筛选全部下推 SQL（[FinanceDao.reconciledSummaryRowsFlow]），不在 UI 内存过滤；
+     * - 逐条判定复用 [TransactionSummaryCalculator]，因此与顶部统计卡的口径/排除完全一致；
+     * - 币种分别累计，不做汇率换算；需要统一币种时由界面显式触发历史汇率（用户点击才请求）；
+     * - 不写任何表，不改原始事件。
+     */
+    fun observeStatistics(
+        providerId: String? = null,
+        categoryId: String? = null,
+        merchant: String? = null,
+        direction: String? = null,
+        dateFrom: String? = null,
+        dateTo: String? = null,
+        excludeSelfTransfers: Boolean = true,
+        mode: SummaryMode = SummaryMode.PERSONAL,
+    ): Flow<StatisticsSnapshot> {
+        val dao = database.dao()
+        return combine(
+            dao.reconciledSummaryRowsFlow(
+                providerId, categoryId, null, "",
+                merchant?.trim()?.takeUnless { it.isEmpty() },
+                direction, dateFrom, dateTo, false,
+            ),
+            dao.refundLinkRowsFlow(),
+        ) { rows, refunds -> rows to refunds }
+            .map { (rows, refunds) ->
+                val callerContext = currentCoroutineContext()
+                StatisticsCalculator.calculate(
+                    rows = rows,
+                    refunds = refunds,
+                    excludeSelfTransfers = excludeSelfTransfers,
+                    mode = mode,
+                    checkCancellation = { callerContext.ensureActive() },
+                )
+            }
+            .flowOn(Dispatchers.Default)
+    }
+
+    /**
      * v0.5 常规规范交易列表：已确认「同一笔交易」的银行影子不显示（详情仍可查看/取消），
      * 退款抵扣的原消费带上净支出投影，已抵扣退款带上原消费 ID（界面据此说明「不计收入」）。
      *
@@ -191,9 +254,21 @@ class TransactionRepository(
         month: String?,
         search: String,
         limit: Int,
+        merchant: String? = null,
+        direction: String? = null,
+        dateFrom: String? = null,
+        dateTo: String? = null,
+        selfTransferOnly: Boolean = false,
     ): Flow<List<EventWithProvenance>> =
         database.dao()
-            .reconciledTransactionsFlow(providerId, categoryId, month, search.trim(), limit)
+            .reconciledTransactionsFlow(
+                providerId, categoryId, month, search.trim(), limit,
+                merchant?.trim()?.takeUnless { it.isEmpty() },
+                direction?.trim()?.takeUnless { it.isEmpty() },
+                dateFrom?.trim()?.takeUnless { it.isEmpty() },
+                dateTo?.trim()?.takeUnless { it.isEmpty() },
+                selfTransferOnly,
+            )
             .map { rows -> withRefundProjection(rows) }
             .flowOn(Dispatchers.IO)
 
@@ -203,9 +278,21 @@ class TransactionRepository(
         categoryId: String?,
         month: String?,
         search: String,
+        merchant: String? = null,
+        direction: String? = null,
+        dateFrom: String? = null,
+        dateTo: String? = null,
+        selfTransferOnly: Boolean = false,
     ): Flow<Int> =
         database.dao()
-            .reconciledMatchingCountFlow(providerId, categoryId, month, search.trim())
+            .reconciledMatchingCountFlow(
+                providerId, categoryId, month, search.trim(),
+                merchant?.trim()?.takeUnless { it.isEmpty() },
+                direction?.trim()?.takeUnless { it.isEmpty() },
+                dateFrom?.trim()?.takeUnless { it.isEmpty() },
+                dateTo?.trim()?.takeUnless { it.isEmpty() },
+                selfTransferOnly,
+            )
             .flowOn(Dispatchers.IO)
 
     /**

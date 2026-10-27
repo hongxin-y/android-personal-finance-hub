@@ -78,6 +78,9 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val rawRefundReview by vm.refundReview.collectAsStateWithLifecycle()
     val rawSameTransactions by vm.sameTransactions.collectAsStateWithLifecycle()
     val rawFxPanel by vm.fxPanel.collectAsStateWithLifecycle()
+    val statisticsFilters by vm.statisticsFilters.collectAsStateWithLifecycle()
+    val rawStatistics by vm.statistics.collectAsStateWithLifecycle()
+    val rawStatisticsFx by vm.statisticsFx.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
     val feed = if (rawFeed.demoMode == state.demoMode && rawFeed.filters == filters) rawFeed
@@ -86,7 +89,11 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     var categoryEdit by remember { mutableStateOf<EventWithProvenance?>(null) }
     var transferEdit by remember { mutableStateOf<EventWithProvenance?>(null) }
     var fxOpen by remember { mutableStateOf(false) }
+    var statisticsFxOpen by remember { mutableStateOf(false) }
     val fxPanel = rawFxPanel?.takeIf { it.demoMode == state.demoMode }
+    val statisticsFx = rawStatisticsFx?.takeIf { it.demoMode == state.demoMode }
+    val statistics = if (rawStatistics.demoMode == state.demoMode && rawStatistics.filters == statisticsFilters) rawStatistics
+        else StatisticsFeed(state.demoMode, statisticsFilters)
     val visibleSummary = if (rawSummary.demoMode == state.demoMode && rawSummary.filters == filters && rawSummary.excludeSelfTransfers == excludeSelfTransfers && rawSummary.mode == summaryMode) rawSummary
         else SummarySnapshot(state.demoMode, filters, excludeSelfTransfers, mode = summaryMode)
     val refundReview = if (rawRefundReview.demoMode == state.demoMode) rawRefundReview else RefundReviewFeed(demoMode = state.demoMode)
@@ -104,7 +111,9 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     LaunchedEffect(state.notice) {
         state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() }
     }
-    LaunchedEffect(state.demoMode) { details = null; categoryEdit = null; transferEdit = null; fxOpen = false }
+    LaunchedEffect(state.demoMode) {
+        details = null; categoryEdit = null; transferEdit = null; fxOpen = false; statisticsFxOpen = false
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -116,7 +125,13 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                     NavigationBarItem(
                         selected = state.tab == tab,
                         onClick = { vm.selectTab(tab) },
-                        icon = { LedgerIcon(when (tab) { FinanceTab.IMPORT -> "import"; FinanceTab.HISTORY -> "history"; FinanceTab.ORGANIZE -> "organize"; else -> "transactions" }, if (state.tab == tab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
+                        icon = { LedgerIcon(when (tab) {
+                            FinanceTab.IMPORT -> "import"
+                            FinanceTab.HISTORY -> "history"
+                            FinanceTab.ORGANIZE -> "organize"
+                            FinanceTab.STATISTICS -> "stats"
+                            else -> "transactions"
+                        }, if (state.tab == tab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
                         label = { Text(tab.label) },
                         colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer),
                     )
@@ -141,6 +156,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         onEvent = { details = it; vm.explainRecord(it) },
                         onCategory = { categoryEdit = it },
                         onLoadMore = vm::loadMoreTransactions,
+                        onMerchantFilter = vm::filterByMerchant,
                         stats = visibleSummary.value,
                         statsLoading = visibleSummary.loading,
                         excludeSelfTransfers = excludeSelfTransfers,
@@ -152,6 +168,16 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         fxPanel = fxPanel,
                         onFxOpen = { fxOpen = true; if (fxPanel == null) vm.convertCurrency("CNY") },
                         onFxClear = vm::clearFxConversion,
+                    )
+                    FinanceTab.STATISTICS -> StatisticsScreen(
+                        feed = statistics,
+                        onFilters = vm::changeStatisticsFilters,
+                        onReset = vm::resetStatisticsFilters,
+                        onOpenMerchant = vm::openTransactionsForMerchant,
+                        onFxOpen = {
+                            statisticsFxOpen = true
+                            if (statisticsFx == null) vm.convertStatisticsCurrency("CNY")
+                        },
                     )
                     FinanceTab.ORGANIZE -> OrganizeScreen(
                         sameTransactions = sameTransactions,
@@ -176,7 +202,15 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     }
     details?.let { original ->
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
-        TransactionDetailsSheet(event, onDismiss = { details = null }, onEditCategory = { details = null; categoryEdit = event }, onEditSelfTransfer = { details = null; transferEdit = event }, onReconcile = { details = null; vm.openReconciliation(event) }, explanation = recordExplanation)
+        TransactionDetailsSheet(
+            event,
+            onDismiss = { details = null },
+            onEditCategory = { details = null; categoryEdit = event },
+            onEditSelfTransfer = { details = null; transferEdit = event },
+            onReconcile = { details = null; vm.openReconciliation(event) },
+            explanation = recordExplanation,
+            onMerchantFilter = { details = null; vm.filterByMerchant(event.merchant) },
+        )
     }
     categoryEdit?.let { original ->
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
@@ -196,6 +230,13 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
         ReconciliationSheet(current, vm::closeReconciliation, vm::setReconciliationKind, vm::searchReconciliation, vm::confirmReconciliation, vm::unlinkReconciliation)
     }
     if (fxOpen) FxConversionSheet(fxPanel, visibleSummary.value?.currencies?.map { it.currency }.orEmpty(), onDismiss = { fxOpen = false }, onConvert = vm::convertCurrency, onClear = { fxOpen = false; vm.clearFxConversion() })
+    if (statisticsFxOpen) FxConversionSheet(
+        statisticsFx,
+        statistics.snapshot.currencies.map { it.currency },
+        onDismiss = { statisticsFxOpen = false },
+        onConvert = vm::convertStatisticsCurrency,
+        onClear = { statisticsFxOpen = false; vm.clearStatisticsFx() },
+    )
 }
 
 @Composable

@@ -25,6 +25,7 @@
 - `docs/v08_statistics_filters.md`：v0.8 朝朝宝本人互转规则、商户筛选、统计页图表与真机未验证边界。
 - `docs/v08_labor_result.md`：v0.8 执行与验收结果（逐项证据、测试与构建事实）。
 - `docs/verification_v08.md`：v0.8 最终独立验证、APK 校验值与未验证边界。
+- `docs/verification_v09.md`：v0.9 测试、lint、APK 校验值与未验证边界。
 - `docs/environment_installation.md`：环境安装、下载校验和手机准备记录。
 - `docs/labor_review.md`：Labor Agent 代码复核和构建证据。
 - `scripts/Enter-AndroidEnvironment.ps1`：为现有 PowerShell 会话加载 JDK/SDK 环境。

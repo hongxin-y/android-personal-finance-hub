@@ -3,7 +3,7 @@
 本目录包含可行性研究、PoC 方案和 Android 本地账单工程。微信/支付宝支持 CSV/TSV/XLSX，招商银行另适配六列文字流水 PDF；账户 API 和完整账务对账仍未完成。
 
 当前版本 **0.9.1（versionCode 10 / Room 5）**：在 v0.9 统计与整理基础上，GitHub 风格热力图新增独立时间跨度控制，支持跟随统计范围、快捷范围和自定义起止日期；同时保留「金额 / 净收入 / 收入 / 支出」指标，并要求选择币种后才按该币种着色和显示金额。账单明细新增「全部收支 / 仅收入 / 仅支出」方向筛选，列表、条数与顶部汇总共享同一段 SQL 条件。朝朝宝自动识别在界面上与普通「本人互转」统一显示，可从详情取消或改标记。整理页的「已匹配」和退款已匹配区可折叠；退款与跨来源待核对区提供一键确认全部唯一候选，失败或候选不唯一的项目保持待核对。保留 v0.8 的时间段、来源、商户、分类筛选、历史汇率折算和跨币种分开展示约束；
-交易列表新增**按商户过滤**（点商户名 / 详情按钮 / 统计页商户行即可只看该商户，可与来源、分类、月份、搜索叠加，清除即恢复），该条件与列表条数、汇总**使用同一段 SQL**。顶部统计卡与交易列表之间的**分界线可拖动**（向上拖收起、向下拖展开，带 contentDescription 与 testTag，点击仅作无障碍补充），不再需要滚到最顶再点按钮。**313 个联合测试通过（2 项可选联网/样本测试跳过）**，手机真实格式、真实账单与网络仍需验收。旧事件、分类、原始方向、指纹和关联不改写，Room schema 未变。见 [v0.9 UI、热力图与整理验收](docs/v09_ui_and_reconciliation.md)、[v0.8 执行与验收](docs/v08_labor_result.md)、[v0.8 统计与筛选说明](docs/v08_statistics_filters.md)；[v0.7](docs/v07_labor_result.md)、[v0.6](docs/verification_v06.md)、[v0.5](docs/verification_v05.md)、[v0.3](docs/verification_v03.md) 和 [v0.2](docs/verification_v02.md) 保留为历史记录。
+交易列表新增**按商户过滤**（点商户名 / 详情按钮 / 统计页商户行即可只看该商户，可与来源、分类、月份、搜索叠加，清除即恢复），该条件与列表条数、汇总**使用同一段 SQL**。顶部统计卡与交易列表之间的**分界线可拖动**（向上拖收起、向下拖展开，带 contentDescription 与 testTag，点击仅作无障碍补充），不再需要滚到最顶再点按钮。**314 个联合测试通过（2 项可选联网/样本测试跳过）**，手机真实格式、真实账单与网络仍需验收。旧事件、分类、原始方向、指纹和关联不改写，Room schema 未变。见 [v0.9 UI、热力图与整理验收](docs/v09_ui_and_reconciliation.md)、[v0.8 执行与验收](docs/v08_labor_result.md)、[v0.8 统计与筛选说明](docs/v08_statistics_filters.md)；[v0.7](docs/v07_labor_result.md)、[v0.6](docs/verification_v06.md)、[v0.5](docs/verification_v05.md)、[v0.3](docs/verification_v03.md) 和 [v0.2](docs/verification_v02.md) 保留为历史记录。
 
 ## 目录
 

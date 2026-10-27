@@ -82,7 +82,7 @@ internal fun ReconciliationSheet(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilterChip(selected = state.kind == LinkKind.REFUND, onClick = { if (!state.busy) onKind(LinkKind.REFUND) }, label = { Text("匹配退款") }, enabled = !state.busy)
-                FilterChip(selected = state.kind == LinkKind.SAME_TRANSACTION, onClick = { if (!state.busy) onKind(LinkKind.SAME_TRANSACTION) }, label = { Text("跨来源同笔") }, enabled = !state.busy)
+                FilterChip(selected = state.kind == LinkKind.SAME_TRANSACTION, onClick = { if (!state.busy) onKind(LinkKind.SAME_TRANSACTION) }, label = { Text("跨商户匹配") }, enabled = !state.busy)
             }
             Text(
                 if (state.kind == LinkKind.REFUND) "把退款与原消费关联。支持部分或多次退款，净支出归原消费月份，退款不再计为收入。"

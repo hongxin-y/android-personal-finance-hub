@@ -36,7 +36,7 @@ import com.relos.personalfinance.data.SameTransactionPending
 
 /** 整理页的两个工具：跨来源同笔（默认）与退款匹配。 */
 internal enum class OrganizeMode(val label: String) {
-    SAME_TRANSACTION("跨来源同笔"),
+    SAME_TRANSACTION("跨商户匹配"),
     REFUND("退款匹配"),
 }
 
@@ -131,7 +131,7 @@ private fun SameTransactionReviewScreen(
     ) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("跨来源同笔", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                Text("跨商户匹配（跨来源同笔）", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 TextButton(onClick = onRefresh, enabled = !feed.loading && !feed.busy) { Text("刷新") }
             }
             Text(
@@ -158,7 +158,7 @@ private fun SameTransactionReviewScreen(
                         modifier = Modifier.fillMaxWidth().testTag("same-auto-match"),
                         shape = RoundedCornerShape(14.dp),
                     ) {
-                        Text(if (feed.busy) "正在匹配…" else "全部自动匹配跨来源同笔")
+                        Text(if (feed.busy) "正在匹配…" else "全部自动匹配跨商户")
                     }
                 }
             }

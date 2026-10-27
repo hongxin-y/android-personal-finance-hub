@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -258,30 +259,40 @@ internal fun TransactionsScreen(
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterMenu(
-                label = filters.providerId?.let(::providerText) ?: "全部平台",
-                options = listOf(null to "全部平台") + ProviderKey.entries.map { it.name to it.label },
-                selected = filters.providerId,
-                onSelected = { onFilters(filters.copy(providerId = it)) },
-            )
-            Spacer(Modifier.width(8.dp))
-            FilterMenu(
-                label = filters.categoryId?.let { TransactionCategory.fromId(it).label } ?: "全部分类",
-                options = listOf(null to "全部分类") + TransactionCategory.entries.map { it.name to it.label },
-                selected = filters.categoryId,
-                onSelected = { onFilters(filters.copy(categoryId = it)) },
-            )
-            Spacer(Modifier.width(8.dp))
-            // v0.8：本人互转语义（手动 SELF 或朝朝宝转入/转出）的一键过滤入口。
-            FilterChip(
-                selected = filters.selfTransferOnly,
-                onClick = { onFilters(filters.copy(selfTransferOnly = !filters.selfTransferOnly)) },
-                label = { Text("本人互转", fontSize = 12.sp) },
-                modifier = Modifier
-                    .testTag("filter-self-transfer-toggle")
-                    .semantics { contentDescription = "只看本人互转（含朝朝宝转入转出）" },
-            )
-            Spacer(Modifier.weight(1f))
+            Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilterMenu(
+                        label = when (filters.direction) { "IN" -> "仅收入 +"; "OUT" -> "仅支出 −"; else -> "全部收支" },
+                        options = listOf(null to "全部收支", "IN" to "仅收入 +", "OUT" to "仅支出 −"),
+                        selected = filters.direction,
+                        onSelected = { onFilters(filters.copy(direction = it)) },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    FilterMenu(
+                        label = filters.providerId?.let(::providerText) ?: "全部平台",
+                        options = listOf(null to "全部平台") + ProviderKey.entries.map { it.name to it.label },
+                        selected = filters.providerId,
+                        onSelected = { onFilters(filters.copy(providerId = it)) },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    FilterMenu(
+                        label = filters.categoryId?.let { TransactionCategory.fromId(it).label } ?: "全部分类",
+                        options = listOf(null to "全部分类") + TransactionCategory.entries.map { it.name to it.label },
+                        selected = filters.categoryId,
+                        onSelected = { onFilters(filters.copy(categoryId = it)) },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    // v0.8：本人互转语义（手动 SELF 或朝朝宝转入/转出）的一键过滤入口。
+                    FilterChip(
+                        selected = filters.selfTransferOnly,
+                        onClick = { onFilters(filters.copy(selfTransferOnly = !filters.selfTransferOnly)) },
+                        label = { Text("本人互转", fontSize = 12.sp) },
+                        modifier = Modifier
+                            .testTag("filter-self-transfer-toggle")
+                            .semantics { contentDescription = "只看本人互转（含朝朝宝转入转出）" },
+                    )
+                }
+            }
             IconButton(onClick = { searchOpen = !searchOpen }, modifier = Modifier.semantics { contentDescription = "搜索交易" }) {
                 LedgerIcon("search", MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -304,13 +315,6 @@ internal fun TransactionsScreen(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FilterMenu(
-                label = when (filters.direction) { "IN" -> "仅收入"; "OUT" -> "仅支出"; else -> "全部收支" },
-                options = listOf(null to "全部收支", "IN" to "仅收入", "OUT" to "仅支出"),
-                selected = filters.direction,
-                onSelected = { onFilters(filters.copy(direction = it)) },
-            )
-            Spacer(Modifier.width(8.dp))
             FilterMenu(
                 label = filters.month?.replace("-", "年")?.plus("月") ?: "全部月份",
                 options = listOf(null to "全部月份") + feed.months.map { it to it.replace("-", "年") + "月" },

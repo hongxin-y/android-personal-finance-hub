@@ -62,6 +62,8 @@ internal fun RefundReviewScreen(
 ) {
     var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
     var matchesExpanded by remember { mutableStateOf(true) }
+    var suggestionsExpanded by remember { mutableStateOf(true) }
+    var unmatchedExpanded by remember { mutableStateOf(true) }
     LazyColumn(Modifier.fillMaxSize().testTag("refund-suggestions"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -113,22 +115,44 @@ internal fun RefundReviewScreen(
         }
         if (feed.suggestions.isNotEmpty()) {
             item {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().testTag("refund-suggestions-toggle")
+                        .clickable { suggestionsExpanded = !suggestionsExpanded }
+                        .semantics { contentDescription = if (suggestionsExpanded) "收起待核对候选 ${feed.suggestions.size} 组" else "展开待核对候选 ${feed.suggestions.size} 组" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text("待核对候选（${feed.suggestions.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     Button(onClick = onConfirmAll, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, modifier = Modifier.testTag("refund-confirm-all"), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("一键确认全部唯一候选") }
+                    Text(if (suggestionsExpanded) "⌃" else "⌄", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            if (suggestionsExpanded) {
+                items(feed.suggestions, key = { "suggestion-${it.payment.eventId}/${it.refund.eventId}" }) { suggestion ->
+                    RefundSuggestionCard(
+                        suggestion = suggestion,
+                        enabled = feed.busyKey == null && !feed.loading && !feed.autoMatching,
+                        onConfirm = { selected = suggestion },
+                        onManual = { onManual(suggestion.refund) },
+                    )
                 }
             }
         }
         if (feed.unmatched.isNotEmpty()) {
             item {
-                Text(
-                    "未匹配退款（${feed.unmatched.size} 笔）",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
+                Row(
+                    Modifier.fillMaxWidth().testTag("refund-unmatched-toggle")
+                        .clickable { unmatchedExpanded = !unmatchedExpanded }
+                        .semantics { contentDescription = if (unmatchedExpanded) "收起未匹配退款 ${feed.unmatched.size} 笔" else "展开未匹配退款 ${feed.unmatched.size} 笔" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("未匹配退款（${feed.unmatched.size} 笔）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+                    Text(if (unmatchedExpanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
+                }
             }
-            items(feed.unmatched, key = { it.refund.eventId }) { unmatched ->
-                UnmatchedRefundCard(unmatched, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, onManual = onManual)
+            if (unmatchedExpanded) {
+                items(feed.unmatched, key = { it.refund.eventId }) { unmatched ->
+                    UnmatchedRefundCard(unmatched, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, onManual = onManual)
+                }
             }
         }
         if (!feed.loading && !feed.autoMatching && feed.suggestions.isEmpty() && feed.matches.isEmpty() && feed.unmatched.isEmpty()) item {
@@ -136,24 +160,6 @@ internal fun RefundReviewScreen(
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("暂未找到退款 / 付款对", style = MaterialTheme.typography.titleMedium)
                     Text("需要同时导入退款和此前的付款记录。可以从账单里的任一条退款进入详情，手动核对其他候选；不同店名、币种或缺少可确认时间的记录不会强行配对。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        items(feed.suggestions, key = { "${it.payment.eventId}/${it.refund.eventId}" }) { suggestion ->
-            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(TransactionPresentation.refundMerchant(suggestion.refund).ifBlank { TransactionPresentation.title(suggestion.refund) }, style = MaterialTheme.typography.titleMedium)
-                    PairRow("原付款", suggestion.payment)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    PairRow("退款", suggestion.refund)
-                    Text(suggestion.reasons.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    if (suggestion.payment.quality == "NEEDS_REVIEW" || suggestion.refund.quality == "NEEDS_REVIEW") {
-                        Text("原记录有待复核标记。请核对原账单；本次确认只确认这组退款关系，保留原始标记。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { selected = suggestion }, enabled = feed.busyKey == null && !feed.loading && !feed.autoMatching, modifier = Modifier.weight(1f).testTag("refund-confirm:${suggestion.payment.eventId}/${suggestion.refund.eventId}")) { Text("核对并确认") }
-                        TextButton(onClick = { onManual(suggestion.refund) }, enabled = feed.busyKey == null && !feed.loading && !feed.autoMatching) { Text("查看其他候选") }
-                    }
                 }
             }
         }
@@ -175,6 +181,31 @@ internal fun RefundReviewScreen(
             confirmButton = { TextButton(onClick = { selected = null; onConfirm(suggestion) }) { Text("确认退款抵扣") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("返回核对") } },
         )
+    }
+}
+
+@Composable
+private fun RefundSuggestionCard(
+    suggestion: RefundSuggestion,
+    enabled: Boolean,
+    onConfirm: () -> Unit,
+    onManual: () -> Unit,
+) {
+    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(TransactionPresentation.refundMerchant(suggestion.refund).ifBlank { TransactionPresentation.title(suggestion.refund) }, style = MaterialTheme.typography.titleMedium)
+            PairRow("原付款", suggestion.payment)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            PairRow("退款", suggestion.refund)
+            Text(suggestion.reasons.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            if (suggestion.payment.quality == "NEEDS_REVIEW" || suggestion.refund.quality == "NEEDS_REVIEW") {
+                Text("原记录有待复核标记。请核对原账单；本次确认只确认这组退款关系，保留原始标记。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onConfirm, enabled = enabled, modifier = Modifier.weight(1f).testTag("refund-confirm:${suggestion.payment.eventId}/${suggestion.refund.eventId}")) { Text("核对并确认") }
+                TextButton(onClick = onManual, enabled = enabled) { Text("查看其他候选") }
+            }
+        }
     }
 }
 

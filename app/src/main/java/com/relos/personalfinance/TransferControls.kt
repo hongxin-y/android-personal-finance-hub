@@ -143,7 +143,10 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean, exc
                 if (!compact) {
                 Text("参与 ${summary.includedCount} 笔 · 排除本人互转 ${summary.excludedSelfTransferCount} 笔", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (mode == SummaryMode.PERSONAL && (summary.excludedCapitalTransferCount > 0 || summary.pendingRefundCount > 0)) {
-                    Text("单列资金划转 ${summary.excludedCapitalTransferCount} 笔 · 待匹配退款 ${summary.pendingRefundCount} 笔", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    val capitalDetail = currency?.let {
+                        " · 流入 ${TransactionPresentation.currencyAmount(it.capitalInDecimal, it.currency)} · 流出 ${TransactionPresentation.currencyAmount(it.capitalOutDecimal, it.currency)}"
+                    }.orEmpty()
+                    Text("单列资金划转 ${summary.excludedCapitalTransferCount} 笔 · 待匹配退款 ${summary.pendingRefundCount} 笔$capitalDetail", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
                 if (summary.excludedReconciledCount > 0 || summary.deduplicatedSourceCount > 0) {
                     Text("已抵扣退款 ${summary.excludedReconciledCount} 笔 · 已归并来源 ${summary.deduplicatedSourceCount} 笔", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

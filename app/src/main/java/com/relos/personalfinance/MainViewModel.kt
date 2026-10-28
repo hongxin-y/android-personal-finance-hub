@@ -518,10 +518,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
     }
 
-    /** 从统计热力图打开某个自然日的完整账单明细。 */
-    fun openTransactionsForDate(date: String) {
+    /** 从统计热力图打开某个自然日的完整账单明细，并保留统计页的来源/方向/分类筛选。 */
+    fun openTransactionsForDate(date: String, statisticsFilters: StatisticsFilters = _statisticsFilters.value) {
         val normalized = date.trim().ifBlank { return }
-        changeFilters(TransactionFilters(dateFrom = normalized, dateTo = normalized))
+        changeFilters(
+            TransactionFilters(
+                providerId = statisticsFilters.providerId,
+                categoryId = statisticsFilters.categoryId,
+                dateFrom = normalized,
+                dateTo = normalized,
+                direction = statisticsFilters.direction,
+                merchant = statisticsFilters.merchant.trim().ifBlank { null },
+            ),
+        )
         _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
     }
 

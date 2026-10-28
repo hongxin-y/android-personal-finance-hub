@@ -66,8 +66,17 @@ internal fun AutoRuleConfigScreen(
                     editingId = rule.id
                     draft = rule
                 }, shape = RoundedCornerShape(12.dp)) { Text("新增自定义规则") }
-                TextButton(onClick = { localRules = AutoRuleDefaults.rules; editingId = null; draft = null; onReset() }) { Text("恢复默认") }
             }
+            Button(
+                onClick = { localRules = AutoRuleDefaults.rules; editingId = null; draft = null; onReset() },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            ) { Text("应用新版规则（覆盖全部自定义）") }
+            Text(
+                "将删除当前自定义规则，立即按新版规则重新计算已有账单；不需要重新导入文件。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         items(localRules, key = { it.id }) { rule ->
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {

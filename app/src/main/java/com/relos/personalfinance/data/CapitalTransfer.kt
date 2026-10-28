@@ -136,15 +136,31 @@ object CapitalTransferRules {
         val text = listOf(merchant, product, transactionType, note, sourceCategory, paymentMethod)
             .joinToString(" ") { it.trim() }
         if (text.isBlank()) return false
+        // 明确手续费优先保持支出语义，即使旧配置里有宽泛的收入规则。
+        if (FEE_WORDS.any { text.contains(it) }) return false
         if (AutoRuleRegistry.match(
                 AutoRuleAction.INCOME,
                 RuleFields(merchant, product, note, transactionType, sourceCategory, paymentMethod),
                 direction,
             ) != null
         ) return true
+        // 这些是账单本身的金融语义。即使用户手机里保存的是旧版自定义规则，
+        // 也必须能识别“余额宝-收益发放”这类确定收入，否则历史记录会继续漏算。
+        if (isCanonicalIncomeText(text)) return true
         if (!AutoRuleRegistry.useBuiltInFallback) return false
-        if (FEE_WORDS.any { text.contains(it) }) return false
         return INCOME_CREDIT_PHRASES.any { text.contains(it) }
+    }
+
+    private fun isCanonicalIncomeText(text: String): Boolean {
+        val compact = text.replace(Regex("[\\p{P}\\p{Z}\\s]"), "")
+        val payout = listOf("收益发放", "收益到账", "收益入账", "收益派发", "利息发放", "利息到账")
+        if (payout.any { compact.contains(it) } &&
+            listOf("余额宝", "基金", "理财", "蚂蚁财富", "建信").any { compact.contains(it) }
+        ) return true
+        if ((compact.contains("分红") || compact.contains("派息")) &&
+            listOf("基金", "理财", "蚂蚁财富", "建信").any { compact.contains(it) }
+        ) return true
+        return compact.contains("余额宝收益") || compact.contains("余额宝利息")
     }
 
     fun isExplicitIncomeCredit(event: EventWithProvenance): Boolean = isExplicitIncomeCredit(

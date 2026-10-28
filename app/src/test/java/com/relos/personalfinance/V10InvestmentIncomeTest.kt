@@ -1,6 +1,8 @@
 package com.relos.personalfinance
 
 import com.relos.personalfinance.data.CapitalTransferRules
+import com.relos.personalfinance.data.AutoRuleDefaults
+import com.relos.personalfinance.data.AutoRuleRegistry
 import com.relos.personalfinance.data.SelfTransferProjection
 import com.relos.personalfinance.data.StatementFlowEligibility
 import com.relos.personalfinance.data.SummaryMode
@@ -42,6 +44,24 @@ class V10InvestmentIncomeTest {
 
         // 旧版本已经落库的 UNKNOWN + NEEDS_REVIEW 收益行也要在读取时修正方向。
         assertEquals("IN", StatementFlowEligibility.evaluate(row.copy(quality = "NEEDS_REVIEW"))?.direction?.name)
+    }
+
+    @Test
+    fun canonicalYuebaoIncomeSurvivesOldCustomRuleSnapshot() {
+        AutoRuleRegistry.replace(emptyList(), useFallback = false)
+        try {
+            val row = row(
+                eventId = "old-rule-yield",
+                direction = "UNKNOWN",
+                merchant = "余额宝",
+                product = "余额宝-收益发放",
+                transactionType = "",
+            )
+            assertTrue(CapitalTransferRules.isExplicitIncomeCredit(row))
+            assertEquals("IN", StatementFlowEligibility.evaluate(row)?.direction?.name)
+        } finally {
+            AutoRuleRegistry.replace(AutoRuleDefaults.rules, useFallback = true)
+        }
     }
 
     @Test

@@ -83,6 +83,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val rawStatisticsFx by vm.statisticsFx.collectAsStateWithLifecycle()
     val merchantAliases by vm.merchantAliases.collectAsStateWithLifecycle()
     val autoRules by vm.autoRules.collectAsStateWithLifecycle()
+    val customCategories by vm.customCategories.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
     val feed = if (rawFeed.demoMode == state.demoMode && rawFeed.filters == filters) rawFeed
@@ -172,6 +173,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         fxPanel = fxPanel,
                         onFxOpen = { fxOpen = true; if (fxPanel == null) vm.convertCurrency("CNY") },
                         onFxClear = vm::clearFxConversion,
+                        customCategories = customCategories,
                     )
                     FinanceTab.STATISTICS -> if (merchantConfigOpen) {
                         MerchantConfigScreen(
@@ -188,6 +190,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                             onReset = vm::resetStatisticsFilters,
                             onOpenMerchant = vm::openTransactionsForMerchant,
                             onOpenCategory = vm::openTransactionsForCategory,
+                            customCategories = customCategories,
                             onFxOpen = {
                                 statisticsFxOpen = true
                                 if (statisticsFx == null) vm.convertStatisticsCurrency("CNY")
@@ -207,6 +210,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         refunds = refundReview,
                         onSameRefresh = { vm.refreshSameTransactions() },
                         onAutoMatch = vm::autoMatchSameTransactions,
+                        onAutoMatchRule = vm::autoMatchSameTransactions,
                         onConfirmAllSamePending = vm::confirmAllSamePending,
                         onUnlinkSameTransaction = vm::unlinkSameTransaction,
                         onManualSameTransaction = { event -> vm.openReconciliation(event, LinkKind.SAME_TRANSACTION) },
@@ -236,20 +240,42 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
             onReconcile = { details = null; vm.openReconciliation(event) },
             explanation = recordExplanation,
             onMerchantFilter = { details = null; vm.filterByMerchant(event.merchant) },
+            customCategories = customCategories,
         )
     }
     categoryEdit?.let { original ->
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
-        CategoryPickerSheet(event, onDismiss = { categoryEdit = null }, onSelfTransfer = { categoryEdit = null; transferEdit = event }, onSelect = { category ->
-            categoryEdit = null
-            vm.setCategory(event.eventId, category)
-        }, onSelectForMerchant = { category ->
-            categoryEdit = null
-            vm.setCategoryForMerchant(event.merchant, category)
-        }, onSelectForCategory = { sourceCategory, category ->
-            categoryEdit = null
-            vm.setCategoryForCategory(sourceCategory, category)
-        })
+        CategoryPickerSheet(
+            event = event,
+            onDismiss = { categoryEdit = null },
+            onSelfTransfer = { categoryEdit = null; transferEdit = event },
+            customCategories = customCategories,
+            onCreateCustomCategory = vm::addCustomCategory,
+            onSelect = { category ->
+                categoryEdit = null
+                vm.setCategory(event.eventId, category)
+            },
+            onSelectCustom = { categoryId ->
+                categoryEdit = null
+                vm.setCategoryId(event.eventId, categoryId)
+            },
+            onSelectForMerchant = { category ->
+                categoryEdit = null
+                vm.setCategoryForMerchant(event.merchant, category)
+            },
+            onSelectForMerchantCustom = { categoryId ->
+                categoryEdit = null
+                vm.setCategoryForMerchantId(event.merchant, categoryId)
+            },
+            onSelectForCategory = { sourceCategory, category ->
+                categoryEdit = null
+                vm.setCategoryForCategory(sourceCategory, category)
+            },
+            onSelectForCategoryCustom = { sourceCategoryId, categoryId ->
+                categoryEdit = null
+                vm.setCategoryForCategoryId(sourceCategoryId, categoryId)
+            },
+        )
     }
     transferEdit?.let { original ->
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original

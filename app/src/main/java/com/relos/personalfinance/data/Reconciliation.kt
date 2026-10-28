@@ -206,13 +206,14 @@ object RefundAutoMatchRules {
     val DEFAULT: RefundAutoMatchRule = RefundAutoMatchRule.MERCHANT_CURRENCY_AMOUNT_NEAREST
 }
 
-/** 跨来源同笔的安全规则。当前只提供这一条保守默认规则，避免配置时误把两笔消费合并。 */
+/** 跨来源同笔的可审计自动规则。默认规则要求金额一致，并按时间距离最近且唯一选择。 */
 enum class SameTransactionAutoMatchRule(val label: String, val description: String) {
-    SOURCE_AMOUNT_TIME_UNIQUE("来源 + 金额 + 时间 + 唯一", "钱包与招商银行角色、币种、金额、方向、时间和支付语义均符合，且双方候选都唯一"),
+    SOURCE_AMOUNT_NEAREST("来源 + 金额 + 就近", "钱包与招商银行角色、币种、金额、方向和支付语义均符合；候选按时间距离最近，最近距离并列时保留待核对"),
+    SOURCE_AMOUNT_TIME_UNIQUE("来源 + 金额 + 双向唯一", "钱包与招商银行角色、币种、金额、方向、时间和支付语义均符合，且双方候选都唯一"),
 }
 
 object SameTransactionAutoMatchRules {
-    val DEFAULT: SameTransactionAutoMatchRule = SameTransactionAutoMatchRule.SOURCE_AMOUNT_TIME_UNIQUE
+    val DEFAULT: SameTransactionAutoMatchRule = SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST
 }
 
 /**
@@ -1146,7 +1147,7 @@ class ReconciliationRepository(
             val links = dao.allEventLinks()
             val rows = dao.compactRows(COMPACT_SCAN_LIMIT)
             ensureActive()
-            val plan = buildSameTransactionPlan(dao, rows, links, documentId)
+            val plan = buildSameTransactionPlan(dao, rows, links, documentId, rule)
 
             var matched = 0
             var skipped = 0
@@ -1213,7 +1214,7 @@ class ReconciliationRepository(
                 )
             }.sortedByDescending { it.wallet.occurredAtText }
 
-            val plan = buildSameTransactionPlan(dao, rows, links, documentId = null)
+            val plan = buildSameTransactionPlan(dao, rows, links, documentId = null, rule = SameTransactionAutoMatchRules.DEFAULT)
             val ambiguousPlans = plan.ambiguous.take(limit)
             val pendingPlans = plan.pairs.take(limit)
             val unmatchedPlans = plan.unmatchedWallets
@@ -1288,6 +1289,7 @@ class ReconciliationRepository(
         rows: List<LinkCandidateRow>,
         links: List<EventLinkRow>,
         documentId: String?,
+        rule: SameTransactionAutoMatchRule = SameTransactionAutoMatchRules.DEFAULT,
     ): SameTransactionPlan {
         val sameParticipants = links
             .filter { it.kind == LinkKind.SAME_TRANSACTION.name }
@@ -1366,8 +1368,20 @@ class ReconciliationRepository(
                     abs(bankInstants.getValue(bank.eventId).epochMillis - walletInstant.epochMillis)
                 }
                 .toList()
-            walletCandidates[wallet.eventId] = candidates
-            candidates.forEach { bank -> bankCandidateCounts.merge(bank.eventId, 1, Int::plus) }
+            val selected = when (rule) {
+                SameTransactionAutoMatchRule.SOURCE_AMOUNT_TIME_UNIQUE -> candidates
+                SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST -> {
+                    val nearestDistance = candidates.minOfOrNull { bank ->
+                        abs(bankInstants.getValue(bank.eventId).epochMillis - walletInstant.epochMillis)
+                    }
+                    if (nearestDistance == null) emptyList()
+                    else candidates.filter { bank ->
+                        abs(bankInstants.getValue(bank.eventId).epochMillis - walletInstant.epochMillis) == nearestDistance
+                    }
+                }
+            }
+            walletCandidates[wallet.eventId] = selected
+            selected.forEach { bank -> bankCandidateCounts.merge(bank.eventId, 1, Int::plus) }
         }
 
         val pairs = ArrayList<Pair<LinkCandidateRow, LinkCandidateRow>>()

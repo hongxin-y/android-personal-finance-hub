@@ -10,6 +10,8 @@ import com.relos.personalfinance.data.FinanceDatabase
 import com.relos.personalfinance.data.ImportAttemptEntity
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.TransactionCategory
+import com.relos.personalfinance.data.CustomCategory
+import com.relos.personalfinance.data.categoryLabelOf
 import com.relos.personalfinance.data.TransactionRepository
 import com.relos.personalfinance.data.SelfTransferDecision
 import com.relos.personalfinance.data.SelfTransferProjection
@@ -70,6 +72,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicLong
+import java.util.UUID
 import kotlin.coroutines.coroutineContext
 
 enum class FinanceTab(val label: String) {
@@ -210,6 +213,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val summaryPreferences = application.getSharedPreferences("summary_preferences", android.content.Context.MODE_PRIVATE)
     private val merchantAliasPreferences = application.getSharedPreferences("merchant_aliases", android.content.Context.MODE_PRIVATE)
     private val autoRulePreferences = application.getSharedPreferences("auto_rules", android.content.Context.MODE_PRIVATE)
+    private val categoryPreferences = application.getSharedPreferences("custom_categories", android.content.Context.MODE_PRIVATE)
     private var demoRepository: DemoRepository? = null
     private val enrichingModes = mutableSetOf<Boolean>()
 
@@ -240,6 +244,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val merchantAliases: StateFlow<List<MerchantAliasGroup>> = _merchantAliases.asStateFlow()
     private val _autoRules = MutableStateFlow(loadAutoRules())
     val autoRules: StateFlow<List<AutoRule>> = _autoRules.asStateFlow()
+    private val _customCategories = MutableStateFlow(loadCustomCategories())
+    val customCategories: StateFlow<List<CustomCategory>> = _customCategories.asStateFlow()
     private val _statisticsFx = MutableStateFlow<FxPanelState?>(null)
     val statisticsFx: StateFlow<FxPanelState?> = _statisticsFx.asStateFlow()
     private var statisticsFxJob: Job? = null
@@ -249,6 +255,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun readSummaryExclusion(mode: Boolean) = summaryPreferences.getBoolean(exclusionPreferenceKey(mode), true)
     private fun summaryModeKey(demo: Boolean) = if (demo) "summary_mode_demo" else "summary_mode_main"
     private fun readSummaryMode(demo: Boolean) = SummaryMode.entries.firstOrNull { it.name == summaryPreferences.getString(summaryModeKey(demo), null) } ?: SummaryMode.PERSONAL
+
+    private fun loadCustomCategories(): List<CustomCategory> {
+        val raw = categoryPreferences.getString("categories", null) ?: return emptyList()
+        return runCatching {
+            val array = org.json.JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val id = item.optString("id").trim()
+                val label = item.optString("label").trim()
+                if (id.startsWith("CUSTOM_") && label.isNotBlank()) CustomCategory(id, label.take(30)) else null
+            }.distinctBy { it.id }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveCustomCategories(categories: List<CustomCategory>) {
+        val array = org.json.JSONArray()
+        categories.forEach { category ->
+            array.put(org.json.JSONObject().apply {
+                put("id", category.id)
+                put("label", category.label)
+            })
+        }
+        categoryPreferences.edit().putString("categories", array.toString()).apply()
+        _customCategories.value = categories
+    }
+
+    /** 创建一个可用于账单分类、筛选和统计的本机标签；同名标签直接复用。 */
+    fun addCustomCategory(rawLabel: String): CustomCategory? {
+        val label = rawLabel.trim().replace(Regex("\\s+"), " ").take(30)
+        if (label.isBlank()) return null
+        _customCategories.value.firstOrNull { it.label == label }?.let { return it }
+        return CustomCategory(
+            id = "CUSTOM_" + UUID.randomUUID().toString().replace("-", ""),
+            label = label,
+        ).also { created -> saveCustomCategories(_customCategories.value + created) }
+    }
 
     private fun demo(): DemoRepository =
         demoRepository ?: DemoRepository(getApplication()).also { demoRepository = it }
@@ -985,13 +1027,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setCategory(eventId: String, category: TransactionCategory?) {
+        setCategoryId(eventId, category?.name)
+    }
+
+    /** 与内置枚举相同的保存路径，供用户自定义标签使用。 */
+    fun setCategoryId(eventId: String, categoryId: String?) {
         if (_state.value.categorySavingId != null) return
         val mode = demoMode.value
         _state.value = _state.value.copy(categorySavingId = eventId)
         viewModelScope.launch {
             try {
-                transactionsFor(mode).setCategory(eventId, category)
-                if (demoMode.value == mode) _state.value = _state.value.copy(notice = if (category == null) "已恢复账单 / 自动分类" else "已归类为${category.label}")
+                transactionsFor(mode).setCategoryId(eventId, categoryId)
+                if (demoMode.value == mode) _state.value = _state.value.copy(
+                    notice = if (categoryId == null) "已恢复账单 / 自动分类" else "已归类为${categoryLabelOf(categoryId, _customCategories.value)}",
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -1003,15 +1052,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setCategoryForMerchant(merchant: String, category: TransactionCategory?) {
+        setCategoryForMerchantId(merchant, category?.name)
+    }
+
+    fun setCategoryForMerchantId(merchant: String, categoryId: String?) {
         val exactMerchant = merchant.trim()
         if (_state.value.categorySavingId != null || exactMerchant.isEmpty()) return
         val mode = demoMode.value
         _state.value = _state.value.copy(categorySavingId = "merchant:$exactMerchant")
         viewModelScope.launch {
             try {
-                transactionsFor(mode).setCategoryForMerchant(exactMerchant, category)
+                transactionsFor(mode).setCategoryForMerchantId(exactMerchant, categoryId)
                 if (demoMode.value == mode) _state.value = _state.value.copy(
-                    notice = if (category == null) "已恢复商户「$exactMerchant」全部记录的自动分类" else "已将分类应用到商户「$exactMerchant」的全部记录",
+                    notice = if (categoryId == null) "已恢复商户「$exactMerchant」全部记录的自动分类" else "已将分类应用到商户「$exactMerchant」的全部记录",
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1024,14 +1077,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setCategoryForCategory(sourceCategory: TransactionCategory, category: TransactionCategory?) {
+        setCategoryForCategoryId(sourceCategory.name, category?.name)
+    }
+
+    fun setCategoryForCategoryId(sourceCategoryId: String, categoryId: String?) {
         if (_state.value.categorySavingId != null) return
         val mode = demoMode.value
-        _state.value = _state.value.copy(categorySavingId = "category:${sourceCategory.name}")
+        _state.value = _state.value.copy(categorySavingId = "category:$sourceCategoryId")
         viewModelScope.launch {
             try {
-                transactionsFor(mode).setCategoryForCategory(sourceCategory, category)
+                transactionsFor(mode).setCategoryForCategoryId(sourceCategoryId, categoryId)
                 if (demoMode.value == mode) _state.value = _state.value.copy(
-                    notice = if (category == null) "已恢复分类「${sourceCategory.label}」全部记录的自动分类" else "已将分类应用到「${sourceCategory.label}」全部记录",
+                    notice = if (categoryId == null) "已恢复分类「${categoryLabelOf(sourceCategoryId, _customCategories.value)}」全部记录的自动分类" else "已将分类应用到「${categoryLabelOf(sourceCategoryId, _customCategories.value)}」全部记录",
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled

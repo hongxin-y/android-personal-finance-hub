@@ -62,17 +62,22 @@ class TransactionRepository(
      * 这是一个真实的覆盖值；清除覆盖请传 null。
      */
     suspend fun setCategory(eventId: String, category: TransactionCategory?) {
+        setCategoryId(eventId, category?.name)
+    }
+
+    /** 设置内置或用户自定义的分类 ID。未知 ID 仍可安全落库，展示层由标签目录解析名称。 */
+    suspend fun setCategoryId(eventId: String, categoryId: String?) {
         if (eventId.isBlank()) return
         withContext(Dispatchers.IO) {
             val dao = database.dao()
             if (dao.eventExists(eventId) <= 0) return@withContext
-            if (category == null) {
+            if (categoryId == null) {
                 dao.deleteEventCategory(eventId)
             } else {
                 dao.upsertEventCategory(
                     EventCategoryEntity(
                         eventId = eventId,
-                        categoryId = category.name,
+                        categoryId = categoryId,
                         updatedAtEpochMs = clock(),
                     ),
                 )
@@ -82,6 +87,10 @@ class TransactionRepository(
 
     /** 将分类覆盖应用到交易对方名称完全相同的全部记录。 */
     suspend fun setCategoryForMerchant(merchant: String, category: TransactionCategory?) {
+        setCategoryForMerchantId(merchant, category?.name)
+    }
+
+    suspend fun setCategoryForMerchantId(merchant: String, categoryId: String?) {
         val exactMerchant = merchant.trim()
         if (exactMerchant.isEmpty()) return
         withContext(Dispatchers.IO) {
@@ -89,11 +98,11 @@ class TransactionRepository(
                 val dao = database.dao()
                 val ids = dao.eventIdsByMerchant(exactMerchant)
                 if (ids.isEmpty()) return@withTransaction
-                if (category == null) {
+                if (categoryId == null) {
                     dao.deleteEventCategoriesByMerchant(exactMerchant)
                 } else {
                     val now = clock()
-                    dao.upsertEventCategories(ids.map { id -> EventCategoryEntity(id, category.name, now) })
+                    dao.upsertEventCategories(ids.map { id -> EventCategoryEntity(id, categoryId, now) })
                 }
             }
         }
@@ -101,16 +110,20 @@ class TransactionRepository(
 
     /** 将分类覆盖应用到当前生效分类完全相同的全部记录。 */
     suspend fun setCategoryForCategory(sourceCategory: TransactionCategory, category: TransactionCategory?) {
+        setCategoryForCategoryId(sourceCategory.name, category?.name)
+    }
+
+    suspend fun setCategoryForCategoryId(sourceCategoryId: String, categoryId: String?) {
         withContext(Dispatchers.IO) {
             database.withTransaction {
                 val dao = database.dao()
-                val ids = dao.eventIdsByEffectiveCategory(sourceCategory.name)
+                val ids = dao.eventIdsByEffectiveCategory(sourceCategoryId)
                 if (ids.isEmpty()) return@withTransaction
-                if (category == null) {
-                    dao.deleteEventCategoriesByEffectiveCategory(sourceCategory.name)
+                if (categoryId == null) {
+                    dao.deleteEventCategoriesByEffectiveCategory(sourceCategoryId)
                 } else {
                     val now = clock()
-                    dao.upsertEventCategories(ids.map { id -> EventCategoryEntity(id, category.name, now) })
+                    dao.upsertEventCategories(ids.map { id -> EventCategoryEntity(id, categoryId, now) })
                 }
             }
         }

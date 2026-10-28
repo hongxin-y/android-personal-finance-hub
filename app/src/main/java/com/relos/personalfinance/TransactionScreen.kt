@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -76,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.relos.personalfinance.data.DataQuality
 import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.CustomCategory
+import com.relos.personalfinance.data.categoryLabelOf
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.TransactionSummary
@@ -195,6 +198,7 @@ internal fun TransactionsScreen(
     fxPanel: FxPanelState? = null,
     onFxOpen: () -> Unit = {},
     onFxClear: () -> Unit = {},
+    customCategories: List<CustomCategory> = emptyList(),
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var compact by rememberSaveable { mutableStateOf(false) }
@@ -276,8 +280,8 @@ internal fun TransactionsScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     FilterMenu(
-                        label = filters.categoryId?.let { TransactionCategory.fromId(it).label } ?: "全部分类",
-                        options = listOf(null to "全部分类") + TransactionCategory.entries.map { it.name to it.label },
+                        label = filters.categoryId?.let { categoryLabelOf(it, customCategories) } ?: "全部分类",
+                        options = listOf(null to "全部分类") + TransactionCategory.entries.map { it.name to it.label } + customCategories.map { it.id to it.label },
                         selected = filters.categoryId,
                         onSelected = { onFilters(filters.copy(categoryId = it)) },
                     )
@@ -364,7 +368,7 @@ internal fun TransactionsScreen(
                     FilterChip(
                         selected = true,
                         onClick = { onFilters(filters.copy(categoryId = null)) },
-                        label = { Text("分类：${TransactionCategory.fromId(categoryId).label} ✕") },
+                        label = { Text("分类：${categoryLabelOf(categoryId, customCategories)} ✕") },
                         modifier = Modifier.testTag("filter-chip-category"),
                     )
                 }
@@ -477,6 +481,7 @@ internal fun TransactionsScreen(
                             onSelfTransfer = { onSelfTransfer(event) },
                             onMerchant = { onMerchantFilter(event.merchant) },
                             summaryMode = summaryMode,
+                            customCategories = customCategories,
                         )
                     }
                 }
@@ -575,8 +580,10 @@ private fun TransactionRow(
     onSelfTransfer: () -> Unit,
     onMerchant: () -> Unit,
     summaryMode: SummaryMode,
+    customCategories: List<CustomCategory> = emptyList(),
 ) {
     val category = TransactionCategory.fromId(event.effectiveCategory)
+    val categoryLabel = categoryLabelOf(event.effectiveCategory, customCategories)
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(
@@ -604,10 +611,10 @@ private fun TransactionRow(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(TransactionPresentation.shortTime(event.occurredAtText), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            category.label,
+                            categoryLabel,
                             Modifier.background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(6.dp))
                                 .clickable(role = Role.Button, onClickLabel = "修改分类", onClick = onCategory)
-                                .semantics { contentDescription = "修改${TransactionPresentation.title(event)}的分类，当前${category.label}" }
+                                .semantics { contentDescription = "修改${TransactionPresentation.title(event)}的分类，当前$categoryLabel" }
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                             fontSize = 10.sp, color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
@@ -686,6 +693,7 @@ internal fun TransactionDetailsSheet(
     explanation: RecordExplanationState? = null,
     /** v0.8：只看该商户（商户为空时不显示按钮）。 */
     onMerchantFilter: (() -> Unit)? = null,
+    customCategories: List<CustomCategory> = emptyList(),
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -703,7 +711,7 @@ internal fun TransactionDetailsSheet(
             }
             CapitalTransferRules.reason(event)?.let { reason -> Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
             OutlinedButton(onClick = onReconcile, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("交易整理 · 跨来源与退款") }
-            DetailLine("分类", TransactionCategory.fromId(event.effectiveCategory).label, onClick = onEditCategory)
+            DetailLine("分类", categoryLabelOf(event.effectiveCategory, customCategories), onClick = onEditCategory)
             DetailLine("分类来源", when (event.effectiveCategoryOrigin) { "MANUAL" -> "手动设置"; "BILL" -> "账单提供"; "RULE" -> "本地规则建议，可修改"; else -> "尚未分类" })
             DetailLine("本人互转标记", when (event.selfTransferDecision) {
                 "SELF" -> "已确认为本人账户互转"
@@ -755,16 +763,38 @@ internal fun CategoryPickerSheet(
     onSelectForMerchant: ((TransactionCategory?) -> Unit)? = null,
     onSelectForCategory: ((TransactionCategory, TransactionCategory?) -> Unit)? = null,
     onSelect: (TransactionCategory?) -> Unit,
+    customCategories: List<CustomCategory> = emptyList(),
+    onSelectCustom: ((String?) -> Unit)? = null,
+    onSelectForMerchantCustom: ((String?) -> Unit)? = null,
+    onSelectForCategoryCustom: ((String, String?) -> Unit)? = null,
+    onCreateCustomCategory: ((String) -> CustomCategory?)? = null,
 ) {
     var applyToMerchant by rememberSaveable(event.eventId) { mutableStateOf(false) }
     var applyToCategory by rememberSaveable(event.eventId) { mutableStateOf(false) }
+    var customDialogOpen by rememberSaveable(event.eventId) { mutableStateOf(false) }
+    var customDraft by rememberSaveable(event.eventId) { mutableStateOf("") }
     fun choose(category: TransactionCategory?) {
-        if (applyToCategory && onSelectForCategory != null && event.effectiveCategory.isNotBlank()) {
-            onSelectForCategory(TransactionCategory.fromId(event.effectiveCategory), category)
+        if (applyToCategory && event.effectiveCategory.isNotBlank()) {
+            if (customCategories.any { it.id == event.effectiveCategory } && onSelectForCategoryCustom != null) {
+                onSelectForCategoryCustom(event.effectiveCategory, category?.name)
+            } else if (onSelectForCategory != null) {
+                onSelectForCategory(TransactionCategory.fromId(event.effectiveCategory), category)
+            } else {
+                onSelect(category)
+            }
         } else if (applyToMerchant && event.merchant.trim().isNotEmpty() && onSelectForMerchant != null) {
             onSelectForMerchant(category)
         } else {
             onSelect(category)
+        }
+    }
+    fun chooseCustom(category: CustomCategory) {
+        if (applyToCategory && onSelectForCategoryCustom != null && event.effectiveCategory.isNotBlank()) {
+            onSelectForCategoryCustom(event.effectiveCategory, category.id)
+        } else if (applyToMerchant && event.merchant.trim().isNotEmpty() && onSelectForMerchantCustom != null) {
+            onSelectForMerchantCustom(category.id)
+        } else {
+            onSelectCustom?.invoke(category.id)
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
@@ -783,20 +813,53 @@ internal fun CategoryPickerSheet(
             if (onSelectForCategory != null && event.effectiveCategory.isNotBlank()) {
                 Row(Modifier.fillMaxWidth().testTag("bulk-category-category").clickable { applyToCategory = !applyToCategory }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = applyToCategory, onCheckedChange = { applyToCategory = it })
-                    Text("同时应用到分类「${TransactionCategory.fromId(event.effectiveCategory).label}」的全部记录", style = MaterialTheme.typography.bodySmall)
+                    Text("同时应用到分类「${categoryLabelOf(event.effectiveCategory, customCategories)}」的全部记录", style = MaterialTheme.typography.bodySmall)
                 }
             }
-            LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(TransactionCategory.entries) { category ->
                     val selected = category.name == event.effectiveCategory
                     Surface(onClick = { choose(category) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
                         Text(category.label + if (selected) " ✓" else "", Modifier.padding(vertical = 16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
                     }
                 }
+                items(customCategories) { category ->
+                    val selected = category.id == event.effectiveCategory
+                    Surface(onClick = { chooseCustom(category) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                        Text(category.label + if (selected) " ✓" else "", Modifier.padding(vertical = 16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            if (onCreateCustomCategory != null) {
+                OutlinedButton(onClick = { customDraft = ""; customDialogOpen = true }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), shape = RoundedCornerShape(14.dp)) { Text("＋ 新增自定义标签") }
             }
             TextButton(onClick = { choose(null) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("恢复账单 / 自动分类") }
             Text("手动分类只修改用途标签，原始账单和金额保持不变。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+    if (customDialogOpen && onCreateCustomCategory != null) {
+        AlertDialog(
+            onDismissRequest = { customDialogOpen = false },
+            title = { Text("新增自定义标签") },
+            text = {
+                OutlinedTextField(
+                    value = customDraft,
+                    onValueChange = { customDraft = it.take(30) },
+                    label = { Text("标签名称") },
+                    placeholder = { Text("例如：宠物、旅行、订阅") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onCreateCustomCategory(customDraft)?.let { created ->
+                        customDialogOpen = false
+                        chooseCustom(created)
+                    }
+                }, enabled = customDraft.trim().isNotEmpty()) { Text("保存并应用") }
+            },
+            dismissButton = { TextButton(onClick = { customDialogOpen = false }) { Text("取消") } },
+        )
     }
 }
 

@@ -45,6 +45,20 @@ enum class TransactionCategory(val label: String) {
     }
 }
 
+/** 用户在本机创建的用途标签。ID 只用于落库，展示名可由用户自由编辑前的当前值决定。 */
+data class CustomCategory(
+    val id: String,
+    val label: String,
+)
+
+/** 解析内置或用户自定义标签；未知 ID 仍安全回退为「待分类」。 */
+fun categoryLabelOf(id: String?, customCategories: List<CustomCategory> = emptyList()): String {
+    val normalized = id?.trim().orEmpty()
+    if (normalized.isEmpty()) return TransactionCategory.UNCATEGORIZED.label
+    return customCategories.firstOrNull { it.id == normalized }?.label
+        ?: TransactionCategory.labelOf(normalized)
+}
+
 /**
  * 分类来源，决定 UI 是否需要提示「可覆盖」以及清除手动覆盖后回到哪里。
  *

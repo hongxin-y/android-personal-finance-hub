@@ -81,6 +81,7 @@ internal fun OrganizeScreen(
     refunds: RefundReviewFeed,
     onSameRefresh: () -> Unit,
     onAutoMatch: () -> Unit,
+    onAutoMatchRule: (SameTransactionAutoMatchRule) -> Unit = { onAutoMatch() },
     onUnlinkSameTransaction: (String) -> Unit,
     onManualSameTransaction: (EventWithProvenance) -> Unit,
     onRefundRefresh: () -> Unit,
@@ -113,6 +114,7 @@ internal fun OrganizeScreen(
                 feed = sameTransactions,
                 onRefresh = onSameRefresh,
                 onAutoMatch = onAutoMatch,
+                onAutoMatchRule = onAutoMatchRule,
                 onUnlink = onUnlinkSameTransaction,
                 onManual = onManualSameTransaction,
                 onConfirmAll = onConfirmAllSamePending,
@@ -135,11 +137,13 @@ private fun SameTransactionReviewScreen(
     feed: SameTransactionFeed,
     onRefresh: () -> Unit,
     onAutoMatch: () -> Unit,
+    onAutoMatchRule: (SameTransactionAutoMatchRule) -> Unit,
     onUnlink: (String) -> Unit,
     onManual: (EventWithProvenance) -> Unit,
     onConfirmAll: () -> Unit,
 ) {
     var ruleDialog by remember { mutableStateOf(false) }
+    var rule by remember { mutableStateOf(SameTransactionAutoMatchRules.DEFAULT) }
     var matchedExpanded by remember { mutableStateOf(true) }
     var pendingExpanded by remember { mutableStateOf(true) }
     var ambiguousExpanded by remember { mutableStateOf(true) }
@@ -166,9 +170,9 @@ private fun SameTransactionReviewScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("自动匹配", style = MaterialTheme.typography.titleMedium)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("默认规则：${SameTransactionAutoMatchRules.DEFAULT.label}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        Text("当前规则：${rule.label}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { ruleDialog = true }) { Text("规则配置") }
-                        TextButton(onClick = { ruleDialog = false }) { Text("恢复默认") }
+                        TextButton(onClick = { rule = SameTransactionAutoMatchRules.DEFAULT; ruleDialog = false }) { Text("恢复默认") }
                     }
                     Text(
                         "只写入双向唯一的配对：一笔钱包记录只有一个招行候选，且这笔招行流水也只对应这一笔钱包记录。" +
@@ -178,7 +182,7 @@ private fun SameTransactionReviewScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Button(
-                        onClick = onAutoMatch,
+                        onClick = { onAutoMatchRule(rule) },
                         enabled = !feed.loading && !feed.busy,
                         modifier = Modifier.fillMaxWidth().testTag("same-auto-match"),
                         shape = RoundedCornerShape(14.dp),
@@ -316,7 +320,16 @@ private fun SameTransactionReviewScreen(
         AlertDialog(
             onDismissRequest = { ruleDialog = false },
             title = { Text("跨来源自动匹配规则") },
-            text = { Text("${SameTransactionAutoMatchRules.DEFAULT.label}\n${SameTransactionAutoMatchRules.DEFAULT.description}\n\n为避免重复统计，当前版本只允许这一条可审计的保守规则。") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SameTransactionAutoMatchRule.entries.forEach { candidate ->
+                        TextButton(onClick = { rule = candidate; ruleDialog = false }) {
+                            Text(if (candidate == rule) "✓ ${candidate.label}" else candidate.label)
+                        }
+                        Text(candidate.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
             confirmButton = { TextButton(onClick = { ruleDialog = false }) { Text("知道了") } },
         )
     }

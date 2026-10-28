@@ -66,6 +66,8 @@ import com.relos.personalfinance.data.StatisticsRange
 import com.relos.personalfinance.data.StatisticsSnapshot
 import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.data.TransactionCategory
+import com.relos.personalfinance.data.CustomCategory
+import com.relos.personalfinance.data.categoryLabelOf
 import com.relos.personalfinance.data.TransactionSummaryCalculator
 import java.math.BigDecimal
 import java.time.Instant
@@ -94,6 +96,7 @@ internal fun StatisticsScreen(
     onOpenCategory: (String) -> Unit = {},
     onFxOpen: () -> Unit = {},
     onOpenMerchantConfig: () -> Unit = {},
+    customCategories: List<CustomCategory> = emptyList(),
 ) {
     val snapshot = feed.snapshot
     val filters = feed.filters
@@ -123,9 +126,10 @@ internal fun StatisticsScreen(
                 onMerchantCommit = { onFilters(filters.copy(merchant = merchantInput.trim())) },
                 onFilters = onFilters,
                 onReset = onReset,
+                customCategories = customCategories,
             )
         }
-        item { ActiveFilterChips(filters = filters, dateRange = feed.dateRange, onFilters = onFilters) }
+        item { ActiveFilterChips(filters = filters, dateRange = feed.dateRange, onFilters = onFilters, customCategories = customCategories) }
         item {
             SampleRangeCard(
                 filters = filters,
@@ -266,6 +270,7 @@ private fun FilterCard(
     onMerchantCommit: () -> Unit,
     onFilters: (StatisticsFilters) -> Unit,
     onReset: () -> Unit,
+    customCategories: List<CustomCategory> = emptyList(),
 ) {
     Surface(
         Modifier.fillMaxWidth(),
@@ -313,8 +318,8 @@ private fun FilterCard(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterMenu(
-                    label = filters.categoryId?.let { TransactionCategory.fromId(it).label } ?: "全部分类",
-                    options = listOf(null to "全部分类") + TransactionCategory.entries.map { it.name to it.label },
+                    label = filters.categoryId?.let { categoryLabelOf(it, customCategories) } ?: "全部分类",
+                    options = listOf(null to "全部分类") + TransactionCategory.entries.map { it.name to it.label } + customCategories.map { it.id to it.label },
                     selected = filters.categoryId,
                     onSelected = { onFilters(filters.copy(categoryId = it)) },
                 )
@@ -418,6 +423,7 @@ private fun ActiveFilterChips(
     filters: StatisticsFilters,
     dateRange: StatisticsDateRange?,
     onFilters: (StatisticsFilters) -> Unit,
+    customCategories: List<CustomCategory> = emptyList(),
 ) {
     val chips = ArrayList<ActiveChip>()
     if (filters.range != StatisticsRange.ALL) {
@@ -434,7 +440,7 @@ private fun ActiveFilterChips(
         }
     }
     filters.categoryId?.let { id ->
-        chips += ActiveChip("分类", TransactionCategory.fromId(id).label) {
+        chips += ActiveChip("分类", categoryLabelOf(id, customCategories)) {
             onFilters(filters.copy(categoryId = null))
         }
     }

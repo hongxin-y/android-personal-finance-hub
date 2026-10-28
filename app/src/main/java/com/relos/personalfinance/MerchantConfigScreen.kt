@@ -33,9 +33,13 @@ internal fun MerchantConfigScreen(
     groups: List<MerchantAliasGroup>,
     onMerge: (String, List<String>) -> Unit,
     onRemove: (String) -> Unit,
+    onUndo: () -> Unit = {},
+    undoAvailable: Boolean = false,
     onClose: () -> Unit,
 ) {
     val names = remember(merchantNames) { merchantNames.map(String::trim).filter(String::isNotEmpty).distinct().sorted() }
+    var search by remember { mutableStateOf("") }
+    var ignoredSuggestions by remember { mutableStateOf(setOf<String>()) }
     val suggestions = remember(names, groups) {
         val grouped = groups.flatMap { listOf(it.canonical) + it.aliases }.toSet()
         MerchantAliasSuggestions.suggest(names.filterNot { it in grouped })
@@ -49,7 +53,8 @@ internal fun MerchantConfigScreen(
     ) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("商户配置", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+        Text("商户配置", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+        TextButton(onClick = onUndo, enabled = undoAvailable) { Text("回退一步") }
                 TextButton(onClick = onClose) { Text("返回统计") }
             }
             Text("把同一商户的不同账单名称合并到一个统计名称。原始账单字段不改写，只影响统计分组。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -78,14 +83,24 @@ internal fun MerchantConfigScreen(
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("${suggestion.left}  ↔  ${suggestion.right}", style = MaterialTheme.typography.bodyMedium)
                         Text(suggestion.reason, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(onClick = { onMerge(suggestion.left, listOf(suggestion.left, suggestion.right)) }, modifier = Modifier.testTag("merchant-merge-suggestion")) { Text("确认合并") }
+                        val suggestionKey = "${suggestion.left}|${suggestion.right}"
+                        if (suggestionKey !in ignoredSuggestions) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { onMerge(suggestion.left, listOf(suggestion.left, suggestion.right)) }, modifier = Modifier.testTag("merchant-merge-suggestion")) { Text("确认合并") }
+                                TextButton(onClick = { ignoredSuggestions = ignoredSuggestions + suggestionKey }) { Text("不合并") }
+                            }
+                        }
                     }
                 }
             }
         }
         if (names.isNotEmpty()) {
-            item { Text("账单商户名称（可多选）", style = MaterialTheme.typography.titleMedium) }
-            items(names, key = { "merchant-name-$it" }) { name ->
+            item {
+                Text("账单商户名称（可多选）", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(search, { search = it }, label = { Text("搜索商户名称") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("merchant-search"))
+            }
+            val visibleNames = names.filter { search.isBlank() || it.contains(search.trim(), ignoreCase = true) }
+            items(visibleNames, key = { "merchant-name-$it" }) { name ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = name in selected, onCheckedChange = { checked -> selected = if (checked) selected + name else selected - name })
                     Text(name, Modifier.weight(1f))

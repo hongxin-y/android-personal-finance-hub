@@ -10,12 +10,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -30,8 +35,11 @@ internal fun ReconciliationRuleConfigScreen(
     onSameRule: (SameTransactionAutoMatchRule) -> Unit,
     onRefundRule: (RefundAutoMatchRule) -> Unit,
     onReset: () -> Unit,
+    onUndo: () -> Unit = {},
+    undoAvailable: Boolean = false,
     onClose: () -> Unit,
 ) {
+    var resetConfirm by remember { mutableStateOf(false) }
     LazyColumn(
         Modifier.fillMaxSize().testTag("reconciliation-rule-config"),
         contentPadding = PaddingValues(20.dp),
@@ -69,8 +77,20 @@ internal fun ReconciliationRuleConfigScreen(
             }
         }
         item {
-            Button(onClick = onReset, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("恢复默认规则") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton(onClick = onUndo, enabled = undoAvailable) { Text("回退一步") }
+                TextButton(onClick = { resetConfirm = true }) { Text("恢复默认规则") }
+            }
         }
+    }
+    if (resetConfirm) {
+        AlertDialog(
+            onDismissRequest = { resetConfirm = false },
+            title = { Text("恢复默认对账规则？") },
+            text = { Text("将覆盖当前跨来源和退款规则配置。历史已确认关联不会被删除。") },
+            confirmButton = { TextButton(onClick = { resetConfirm = false; onReset() }) { Text("确认恢复") } },
+            dismissButton = { TextButton(onClick = { resetConfirm = false }) { Text("取消") } },
+        )
     }
 }
 

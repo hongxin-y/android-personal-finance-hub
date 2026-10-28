@@ -225,6 +225,21 @@ class V07RefundAutoMatchTest {
     }
 
     @Test
+    fun equalRefundsAreAssignedToDistinctEqualPaymentsWhenAvailable() = runBlocking {
+        val firstPayment = payment("pay-5000-a", "5000.00", "蚂蚁财富基金（虚构）", "2026-07-14 23:40:55")
+        val secondPayment = payment("pay-5000-b", "5000.00", "蚂蚁财富基金（虚构）", "2026-07-21 19:56:02")
+        val firstRefund = refund("refund-5000-a", "5000.00", "蚂蚁财富基金（虚构）", "2026-07-28 14:12:01")
+        val secondRefund = refund("refund-5000-b", "5000.00", "蚂蚁财富基金（虚构）", "2026-07-28 14:10:45")
+        insert(firstPayment, secondPayment, firstRefund, secondRefund)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        assertEquals(2, result.matchedPairs)
+        assertEquals(2, db.dao().allEventLinks().size)
+        assertEquals(setOf(firstPayment.eventId, secondPayment.eventId), db.dao().allEventLinks().map { it.primaryEventId }.toSet())
+    }
+
+    @Test
     fun partialRefundsWithinRemainingAreAutoMatched() = runBlocking {
         val payment = payment("pay-1", "100.00", "演示商店（虚构）", "2026-10-01 12:00:00")
         val first = refund("refund-1", "20.00", "演示商店（虚构）", "2026-10-02 12:00:00")

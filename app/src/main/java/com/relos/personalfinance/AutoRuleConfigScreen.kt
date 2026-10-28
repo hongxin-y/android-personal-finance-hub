@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -43,11 +44,14 @@ internal fun AutoRuleConfigScreen(
     rules: List<AutoRule>,
     onSave: (List<AutoRule>) -> Unit,
     onReset: () -> Unit,
+    onUndo: () -> Unit = {},
+    undoAvailable: Boolean = false,
     onClose: () -> Unit,
 ) {
     var localRules by remember(rules) { mutableStateOf(rules) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf<AutoRule?>(null) }
+    var resetConfirm by remember { mutableStateOf(false) }
     LazyColumn(
         Modifier.fillMaxSize().testTag("auto-rule-config"),
         contentPadding = PaddingValues(20.dp),
@@ -67,16 +71,11 @@ internal fun AutoRuleConfigScreen(
                     draft = rule
                 }, shape = RoundedCornerShape(12.dp)) { Text("新增自定义规则") }
             }
-            Button(
-                onClick = { localRules = AutoRuleDefaults.rules; editingId = null; draft = null; onReset() },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-            ) { Text("应用新版规则（覆盖全部自定义）") }
-            Text(
-                "将删除当前自定义规则，立即按新版规则重新计算已有账单；不需要重新导入文件。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton(onClick = onUndo, enabled = undoAvailable) { Text("回退一步") }
+                TextButton(onClick = { resetConfirm = true }) { Text("恢复新版规则") }
+            }
+            Text("最多保留最近 10 步修改；恢复新版规则会覆盖自定义规则。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         items(localRules, key = { it.id }) { rule ->
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
@@ -111,6 +110,15 @@ internal fun AutoRuleConfigScreen(
                 }
             }
         }
+    }
+    if (resetConfirm) {
+        AlertDialog(
+            onDismissRequest = { resetConfirm = false },
+            title = { Text("覆盖全部自定义规则？") },
+            text = { Text("这会删除当前自定义规则并立即应用新版内置规则。已有账单会重新按新版规则计算。") },
+            confirmButton = { TextButton(onClick = { resetConfirm = false; localRules = AutoRuleDefaults.rules; editingId = null; draft = null; onReset() }) { Text("确认覆盖") } },
+            dismissButton = { TextButton(onClick = { resetConfirm = false }) { Text("取消") } },
+        )
     }
 }
 

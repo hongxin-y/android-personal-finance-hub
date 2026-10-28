@@ -249,12 +249,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val merchantAliases: StateFlow<List<MerchantAliasGroup>> = _merchantAliases.asStateFlow()
     private val _autoRules = MutableStateFlow(loadAutoRules())
     val autoRules: StateFlow<List<AutoRule>> = _autoRules.asStateFlow()
+    private val autoRuleUndo = ArrayDeque<List<AutoRule>>()
+    private val _autoRuleUndoAvailable = MutableStateFlow(false)
+    val autoRuleUndoAvailable: StateFlow<Boolean> = _autoRuleUndoAvailable.asStateFlow()
     private val _customCategories = MutableStateFlow(loadCustomCategories())
     val customCategories: StateFlow<List<CustomCategory>> = _customCategories.asStateFlow()
     private val _sameTransactionRule = MutableStateFlow(readSameTransactionRule())
     val sameTransactionRule: StateFlow<SameTransactionAutoMatchRule> = _sameTransactionRule.asStateFlow()
     private val _refundRule = MutableStateFlow(readRefundRule())
     val refundRule: StateFlow<RefundAutoMatchRule> = _refundRule.asStateFlow()
+    private data class ReconciliationRuleSnapshot(val same: SameTransactionAutoMatchRule, val refund: RefundAutoMatchRule)
+    private val reconciliationUndo = ArrayDeque<ReconciliationRuleSnapshot>()
+    private val _reconciliationUndoAvailable = MutableStateFlow(false)
+    val reconciliationUndoAvailable: StateFlow<Boolean> = _reconciliationUndoAvailable.asStateFlow()
+    private val merchantUndo = ArrayDeque<List<MerchantAliasGroup>>()
+    private val _merchantUndoAvailable = MutableStateFlow(false)
+    val merchantUndoAvailable: StateFlow<Boolean> = _merchantUndoAvailable.asStateFlow()
     private val _statisticsFx = MutableStateFlow<FxPanelState?>(null)
     val statisticsFx: StateFlow<FxPanelState?> = _statisticsFx.asStateFlow()
     private var statisticsFxJob: Job? = null
@@ -274,20 +284,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     } ?: RefundAutoMatchRules.DEFAULT
 
     fun setSameTransactionRule(rule: SameTransactionAutoMatchRule) {
+        if (rule != _sameTransactionRule.value) pushReconciliationUndo()
         reconciliationRulePreferences.edit().putString("same_rule", rule.name).apply()
         _sameTransactionRule.value = rule
         if (_state.value.tab == FinanceTab.ORGANIZE) refreshSameTransactions()
     }
 
     fun setRefundRule(rule: RefundAutoMatchRule) {
+        if (rule != _refundRule.value) pushReconciliationUndo()
         reconciliationRulePreferences.edit().putString("refund_rule", rule.name).apply()
         _refundRule.value = rule
     }
 
     fun resetReconciliationRules() {
+        if (_sameTransactionRule.value != SameTransactionAutoMatchRules.DEFAULT || _refundRule.value != RefundAutoMatchRules.DEFAULT) pushReconciliationUndo()
         reconciliationRulePreferences.edit().remove("same_rule").remove("refund_rule").apply()
         _sameTransactionRule.value = SameTransactionAutoMatchRules.DEFAULT
         _refundRule.value = RefundAutoMatchRules.DEFAULT
+        if (_state.value.tab == FinanceTab.ORGANIZE) refreshSameTransactions()
+    }
+
+    private fun pushReconciliationUndo() {
+        reconciliationUndo.addLast(ReconciliationRuleSnapshot(_sameTransactionRule.value, _refundRule.value))
+        while (reconciliationUndo.size > 10) reconciliationUndo.removeFirst()
+        _reconciliationUndoAvailable.value = true
+    }
+
+    fun undoReconciliationRules() {
+        val previous = reconciliationUndo.removeLastOrNull() ?: return
+        reconciliationRulePreferences.edit().putString("same_rule", previous.same.name).putString("refund_rule", previous.refund.name).apply()
+        _sameTransactionRule.value = previous.same
+        _refundRule.value = previous.refund
+        _reconciliationUndoAvailable.value = reconciliationUndo.isNotEmpty()
         if (_state.value.tab == FinanceTab.ORGANIZE) refreshSameTransactions()
     }
 
@@ -460,7 +488,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrElse { AutoRuleDefaults.rules }
     }
 
-    private fun saveAutoRules(rules: List<AutoRule>) {
+    private fun saveAutoRules(rules: List<AutoRule>, recordUndo: Boolean = true) {
+        if (recordUndo && rules != _autoRules.value) {
+            autoRuleUndo.addLast(_autoRules.value.toList())
+            while (autoRuleUndo.size > 10) autoRuleUndo.removeFirst()
+            _autoRuleUndoAvailable.value = true
+        }
         val array = org.json.JSONArray()
         rules.forEach { rule ->
             array.put(org.json.JSONObject().apply {
@@ -478,6 +511,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetAutoRules() = saveAutoRules(AutoRuleDefaults.rules)
 
+    fun undoAutoRules() {
+        val previous = autoRuleUndo.removeLastOrNull() ?: return
+        saveAutoRules(previous, recordUndo = false)
+        _autoRuleUndoAvailable.value = autoRuleUndo.isNotEmpty()
+    }
+
     fun changeFilters(filters: TransactionFilters) {
         clearFxConversion()
         displayLimit.value = 200
@@ -494,6 +533,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val name = canonical.trim()
         val members = aliases.map(String::trim).filter(String::isNotEmpty).distinct()
         if (name.isEmpty() || members.isEmpty()) return
+        pushMerchantUndo()
         val merged = _merchantAliases.value
             .filterNot { group -> group.canonical == name || group.aliases.any { it in members } || group.aliases.contains(name) }
             .toMutableList()
@@ -503,9 +543,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeMerchantAlias(canonical: String) {
+        if (_merchantAliases.value.none { it.canonical == canonical }) return
+        pushMerchantUndo()
         val updated = _merchantAliases.value.filterNot { it.canonical == canonical }
         MerchantAliasStore.save(merchantAliasPreferences, updated)
         _merchantAliases.value = updated
+    }
+
+    private fun pushMerchantUndo() {
+        merchantUndo.addLast(_merchantAliases.value.toList())
+        while (merchantUndo.size > 10) merchantUndo.removeFirst()
+        _merchantUndoAvailable.value = true
+    }
+
+    fun undoMerchantAlias() {
+        val previous = merchantUndo.removeLastOrNull() ?: return
+        MerchantAliasStore.save(merchantAliasPreferences, previous)
+        _merchantAliases.value = previous
+        _merchantUndoAvailable.value = merchantUndo.isNotEmpty()
     }
 
     /** v0.8 清除统计页全部筛选（保留已保存的「排除本人互转」与口径偏好）。 */

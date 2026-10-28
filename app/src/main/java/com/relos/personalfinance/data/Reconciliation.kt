@@ -863,8 +863,9 @@ class ReconciliationRepository(
 
             var ambiguous = 0
             var unmatched = 0
-            val chosen = ArrayList<ScoredSuggestion>()
-            for (anchor in plan.anchors.sortedWith(compareBy({ it.occurredAtText }, { it.eventId }))) {
+            val eligible = LinkedHashMap<String, List<ScoredSuggestion>>()
+            val orderedAnchors = plan.anchors.sortedWith(compareBy({ it.occurredAtText }, { it.eventId }))
+            for (anchor in orderedAnchors) {
                 ensureActive()
                 val candidates = plan.candidatesByAnchor[anchor.eventId].orEmpty()
                 if (candidates.isEmpty()) {
@@ -885,39 +886,57 @@ class ReconciliationRepository(
                     ambiguous++
                     continue
                 }
-                val rank = RefundAutoRanking.choose(
-                    ruleCandidates.map { RefundCandidateRank(refundTimeDistance(it), it.payment.eventId) },
-                )
-                if (rank == null) {
-                    // 时间距离与 eventId 都相同（正常数据不会出现）：保留未匹配。
+                eligible[anchor.eventId] = ruleCandidates
+            }
+
+            // 多笔退款争抢同一付款时，只有所有候选都指向这一笔付款且总额超出额度，
+            // 才整组保留待核对；存在多笔同额付款时按剩余额度逐笔分配。
+            val blockedByCapacity = mutableSetOf<String>()
+            eligible.values.flatten().groupBy { it.payment.eventId }.forEach { (paymentId, candidates) ->
+                val anchorsForPayment = candidates.map { it.anchor.eventId }.distinct()
+                val onlyThisPayment = anchorsForPayment.all { anchorId ->
+                    eligible[anchorId].orEmpty().map { it.payment.eventId }.distinct() == listOf(paymentId)
+                }
+                if (onlyThisPayment) {
+                    val payment = candidates.first().payment
+                    val existingUsed = refundedAmount(plan.refundedByParent[paymentId].orEmpty(), payment.currency)
+                    val demand = candidates.distinctBy { it.anchor.eventId }
+                        .fold(BigDecimal.ZERO) { total, suggestion -> total + suggestion.refundAmount }
+                    if (demand > candidates.first().paymentAmount.subtract(existingUsed)) blockedByCapacity += anchorsForPayment
+                }
+            }
+
+            val allocated = HashMap<String, BigDecimal>()
+            val chosen = ArrayList<ScoredSuggestion>()
+            for (anchor in orderedAnchors) {
+                val candidates = eligible[anchor.eventId] ?: continue
+                if (anchor.eventId in blockedByCapacity) {
                     ambiguous++
                     continue
                 }
-                chosen += ruleCandidates.first {
-                    it.payment.eventId == rank.paymentEventId &&
-                        refundTimeDistance(it) == rank.timeDistanceMillis
+                val available = candidates.filter { candidate ->
+                    val existingUsed = refundedAmount(plan.refundedByParent[candidate.payment.eventId].orEmpty(), candidate.payment.currency)
+                    val alreadyAllocated = allocated[candidate.payment.eventId] ?: BigDecimal.ZERO
+                    candidate.refundAmount <= candidate.paymentAmount.subtract(existingUsed).subtract(alreadyAllocated)
                 }
+                val rank = RefundAutoRanking.choose(
+                    available.map { RefundCandidateRank(refundTimeDistance(it), it.payment.eventId) },
+                )
+                if (rank == null) {
+                    ambiguous++
+                    continue
+                }
+                val selected = available.first {
+                    it.payment.eventId == rank.paymentEventId && refundTimeDistance(it) == rank.timeDistanceMillis
+                }
+                chosen += selected
+                allocated[selected.payment.eventId] = (allocated[selected.payment.eventId] ?: BigDecimal.ZERO) + selected.refundAmount
             }
 
             var matched = 0
             var skipped = 0
             for ((paymentId, group) in chosen.groupBy { it.payment.eventId }) {
                 ensureActive()
-                val payment = group.first().payment
-                val paymentAmount = group.first().paymentAmount
-                val existingUsed = refundedAmount(
-                    plan.refundedByParent[paymentId].orEmpty(),
-                    payment.currency,
-                )
-                val remaining = paymentAmount.subtract(existingUsed)
-                val demand = group.fold(BigDecimal.ZERO) { total, suggestion ->
-                    total + suggestion.refundAmount
-                }
-                if (demand > remaining) {
-                    // 同一原消费被多笔退款选中且合计超额：整组保留，不按顺序任意抵扣。
-                    ambiguous += group.size
-                    continue
-                }
                 for (suggestion in group.sortedWith(compareBy({ it.anchor.occurredAtText }, { it.anchor.eventId }))) {
                     ensureActive()
                     try {

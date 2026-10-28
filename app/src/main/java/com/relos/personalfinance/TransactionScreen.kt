@@ -734,6 +734,15 @@ internal fun TransactionDetailsSheet(
             Button(onClick = onEditSelfTransfer, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text(if (event.selfTransferDecision == "SELF") "修改自己转账标记" else "标记自己转账（本人互转）") }
             TransactionPresentation.refundLabel(event)?.let { Text(it, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
             event.netExpenseDecimal?.let { DetailLine("净支出", TransactionPresentation.currencyAmount(it, event.currency)) }
+            if (event.refundParentEventId != null) {
+                Button(onClick = onReconcile, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                    Text("查看对应原付款与退款")
+                }
+            } else if (event.refundTotalDecimal != "0.00") {
+                Button(onClick = onReconcile, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                    Text("查看对应退款明细")
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             if (explanation?.eventId == event.eventId) {
                 Text(if (explanation.loading) "正在核对记录说明…" else explanation.value?.title ?: "记录说明", style = MaterialTheme.typography.titleSmall)

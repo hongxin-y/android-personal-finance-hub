@@ -86,6 +86,9 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val customCategories by vm.customCategories.collectAsStateWithLifecycle()
     val sameTransactionRule by vm.sameTransactionRule.collectAsStateWithLifecycle()
     val refundRule by vm.refundRule.collectAsStateWithLifecycle()
+    val autoRuleUndoAvailable by vm.autoRuleUndoAvailable.collectAsStateWithLifecycle()
+    val reconciliationUndoAvailable by vm.reconciliationUndoAvailable.collectAsStateWithLifecycle()
+    val merchantUndoAvailable by vm.merchantUndoAvailable.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
     val feed = if (rawFeed.demoMode == state.demoMode && rawFeed.filters == filters) rawFeed
@@ -184,6 +187,8 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                             groups = merchantAliases,
                             onMerge = vm::mergeMerchantAliases,
                             onRemove = vm::removeMerchantAlias,
+                            onUndo = vm::undoMerchantAlias,
+                            undoAvailable = merchantUndoAvailable,
                             onClose = { merchantConfigOpen = false },
                         )
                     } else {
@@ -207,6 +212,8 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                             rules = autoRules,
                             onSave = vm::saveAutoRulesFromUi,
                             onReset = vm::resetAutoRules,
+                            onUndo = vm::undoAutoRules,
+                            undoAvailable = autoRuleUndoAvailable,
                             onClose = { autoRuleConfigOpen = false },
                         )
                         reconciliationRuleConfigOpen -> ReconciliationRuleConfigScreen(
@@ -215,6 +222,8 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                             onSameRule = vm::setSameTransactionRule,
                             onRefundRule = vm::setRefundRule,
                             onReset = vm::resetReconciliationRules,
+                            onUndo = vm::undoReconciliationRules,
+                            undoAvailable = reconciliationUndoAvailable,
                             onClose = { reconciliationRuleConfigOpen = false },
                         )
                         else -> OrganizeScreen(

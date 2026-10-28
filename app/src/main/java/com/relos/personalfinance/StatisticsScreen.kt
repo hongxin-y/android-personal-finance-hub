@@ -640,7 +640,11 @@ private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateR
                         if (heatmap.metric == StatisticsHeatmapMetric.COUNT) {
                             Text("当前指标：${day.count} 笔")
                         } else {
-                            Text("当前指标：${heatmap.metric.label} ${TransactionPresentation.currencyAmount(day.valueDecimal, day.currency)}")
+                            Text(
+                                "当前指标：${heatmap.metric.label} " +
+                                    if (heatmap.metric == StatisticsHeatmapMetric.NET_INCOME) signedCurrencyAmount(day.valueDecimal, day.currency)
+                                    else TransactionPresentation.currencyAmount(day.valueDecimal, day.currency),
+                            )
                         }
                     }
                 }
@@ -686,7 +690,7 @@ private fun HeatmapGrid(heatmap: StatisticsHeatmap, onDayClick: (HeatmapCell) ->
                                     contentDescription = when {
                                         day == null -> "无数据"
                                         day.count == 0 -> "${day.date} 没有计入记录"
-                                        else -> if (heatmap.metric == StatisticsHeatmapMetric.COUNT) "${day.date} ${day.count} 笔" else "${day.date} ${heatmap.metric.label} ${day.valueDecimal} ${day.currency.orEmpty()}"
+                                        else -> if (heatmap.metric == StatisticsHeatmapMetric.COUNT) "${day.date} ${day.count} 笔" else "${day.date} ${heatmap.metric.label} ${if (heatmap.metric == StatisticsHeatmapMetric.NET_INCOME) signedCurrencyAmount(day.valueDecimal, day.currency.orEmpty()) else day.valueDecimal} ${day.currency.orEmpty()}"
                                     }
                                 },
                         )

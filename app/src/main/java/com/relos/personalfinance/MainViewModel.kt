@@ -83,10 +83,10 @@ enum class FinanceTab(val label: String) {
 }
 
 enum class TransactionSort(val label: String) {
-    TIME_DESC("时间最新"),
-    TIME_ASC("时间最早"),
-    AMOUNT_DESC("金额最高"),
-    AMOUNT_ASC("金额最低"),
+    TIME_DESC("时间 ↓ 最新"),
+    TIME_ASC("时间 ↑ 最早"),
+    AMOUNT_DESC("金额 ↓ 高到低"),
+    AMOUNT_ASC("金额 ↑ 低到高"),
 }
 
 private data class TransactionListRequest(

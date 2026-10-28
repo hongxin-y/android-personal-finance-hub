@@ -331,6 +331,7 @@ internal fun TransactionsScreen(
                     value?.let { name -> TransactionSort.entries.firstOrNull { it.name == name } }?.let { onFilters(filters.copy(sort = it)) }
                 },
                 filled = false,
+                modifier = Modifier.testTag("transaction-sort-menu"),
             )
             Spacer(Modifier.weight(1f))
             if (filters.month == null && feed.months.size > 1) {
@@ -547,10 +548,11 @@ private fun SummaryDivider(compact: Boolean, onCompactChange: (Boolean) -> Unit)
 }
 
 @Composable
-private fun FilterMenu(label: String, options: List<Pair<String?, String>>, selected: String?, onSelected: (String?) -> Unit, filled: Boolean = true) {
+private fun FilterMenu(label: String, options: List<Pair<String?, String>>, selected: String?, onSelected: (String?) -> Unit, filled: Boolean = true, modifier: Modifier = Modifier) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     Box {
         Surface(
+            modifier = modifier,
             onClick = { expanded = true },
             shape = RoundedCornerShape(24.dp),
             color = if (filled) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,

@@ -588,7 +588,7 @@ private fun TransactionRow(
                 Column(Modifier.widthIn(max = 142.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         if (summaryMode == SummaryMode.PERSONAL) TransactionPresentation.displayAmount(event) else TransactionPresentation.amount(event), fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
-                        color = if (event.direction == "IN") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            color = if (TransactionPresentation.effectiveDirection(event) == "IN") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     TransactionPresentation.refundLabel(event, summaryMode)?.let { label ->

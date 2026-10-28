@@ -504,9 +504,10 @@ object StatementFlowEligibility {
 
     fun evaluate(row: TransactionSummaryRow): EligibleFlow? {
         if (row.quality == DataQuality.NEEDS_REVIEW.name) return null
-        val direction = when (row.direction) {
-            "IN" -> FlowDirection.IN
-            "OUT" -> FlowDirection.OUT
+        val direction = when {
+            CapitalTransferRules.isExplicitIncomeCredit(row) -> FlowDirection.IN
+            row.direction == "IN" -> FlowDirection.IN
+            row.direction == "OUT" -> FlowDirection.OUT
             else -> return null
         }
         val amount = parseAmount(row.amountDecimal) ?: return null

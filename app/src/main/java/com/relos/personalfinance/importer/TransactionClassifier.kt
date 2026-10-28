@@ -1,6 +1,7 @@
 package com.relos.personalfinance.importer
 
 import com.relos.personalfinance.data.CategoryOrigin
+import com.relos.personalfinance.data.CapitalTransferRules
 import com.relos.personalfinance.data.RefundRecognition
 import com.relos.personalfinance.data.TransactionCategory
 import java.util.Locale
@@ -52,6 +53,9 @@ object TransactionClassifier {
             transactionType = transactionType,
             sourceCategory = sourceCategory,
         )
+        if (CapitalTransferRules.isExplicitIncomeCredit(merchant, product, transactionType, note, sourceCategory)) {
+            return CategorySuggestion(TransactionCategory.INCOME, CategoryOrigin.RULE)
+        }
         val bill = billCategoryOf(sourceCategory)
         if (bill != null && allowsDirection(bill, incoming) &&
             !(refundClue && bill == TransactionCategory.OTHER)

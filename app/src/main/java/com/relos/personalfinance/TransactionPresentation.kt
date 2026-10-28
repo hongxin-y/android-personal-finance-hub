@@ -3,6 +3,7 @@ package com.relos.personalfinance
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.RefundRecognition
+import com.relos.personalfinance.data.CapitalTransferRules
 import com.relos.personalfinance.data.SummaryMode
 import java.math.BigDecimal
 import java.time.LocalDate
@@ -11,6 +12,10 @@ import java.util.Locale
 
 /** 只使用账单明确给出的描述，不从金额猜测用途。 */
 internal object TransactionPresentation {
+    /** 对明确“收益发放/到账”的账单文本，覆盖导出时错误的 OUT/UNKNOWN 展示方向。 */
+    fun effectiveDirection(event: EventWithProvenance): String =
+        if (CapitalTransferRules.isExplicitIncomeCredit(event)) "IN" else event.direction
+
     fun title(event: EventWithProvenance): String {
         val merchant = meaningful(event.merchant)
         val type = meaningful(event.transactionType)
@@ -40,7 +45,7 @@ internal object TransactionPresentation {
     }
 
     fun amount(event: EventWithProvenance): String {
-        val sign = when (event.direction) { "OUT" -> "−"; "IN" -> "+"; else -> "" }
+        val sign = when (effectiveDirection(event)) { "OUT" -> "−"; "IN" -> "+"; else -> "" }
         return sign + currencyAmount(event.amountDecimal, event.currency)
     }
 

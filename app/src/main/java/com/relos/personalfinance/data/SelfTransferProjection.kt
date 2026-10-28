@@ -92,21 +92,37 @@ object SelfTransferProjection {
         transactionType: String,
         product: String,
         manualDecision: String?,
+        merchant: String = "",
+        note: String = "",
+        sourceCategory: String = "",
     ): SelfTransferStatus = SelfTransferStatus(
         manual = SelfTransferDecision.fromIdOrNull(manualDecision),
-        autoReason = CapitalTransferRules.chaoChaoBaoSelfTransferReason(transactionType, product),
+        autoReason = CapitalTransferRules.chaoChaoBaoSelfTransferReason(transactionType, product)
+            ?: CapitalTransferRules.investmentPurchaseSelfTransferReason(
+                merchant = merchant,
+                product = product,
+                transactionType = transactionType,
+                note = note,
+                sourceCategory = sourceCategory,
+            ),
     )
 
     fun of(event: EventWithProvenance): SelfTransferStatus = of(
         transactionType = event.transactionType,
         product = event.product,
         manualDecision = event.selfTransferDecision,
+        merchant = event.merchant,
+        note = event.note,
+        sourceCategory = event.sourceCategory,
     )
 
     fun of(row: TransactionSummaryRow): SelfTransferStatus = of(
         transactionType = row.transactionType,
         product = row.product,
         manualDecision = row.selfTransferDecision,
+        merchant = row.merchant,
+        note = row.note,
+        sourceCategory = row.sourceCategory,
     )
 
     /**

@@ -84,6 +84,57 @@ object CapitalTransferRules {
         chaoChaoBaoSelfTransferReason(row.transactionType, row.product) != null
 
     /**
+     * 蚂蚁财富/蚂蚁基金的基金申购是现金转入投资账户：默认按本人互转处理，
+     * 但只在商户或结构化字段明确写出蚂蚁财富/蚂蚁基金时命中，避免把普通基金消费误判。
+     */
+    fun investmentPurchaseSelfTransferReason(
+        merchant: String,
+        product: String,
+        transactionType: String,
+        note: String = "",
+        sourceCategory: String = "",
+    ): String? {
+        val text = listOf(merchant, product, transactionType, note, sourceCategory)
+            .joinToString(" ") { it.trim() }
+        if (text.isBlank()) return null
+        val antWealth = text.contains("蚂蚁财富") || text.contains("蚂蚁基金")
+        val purchase = PURCHASE_PHRASES.any { text.contains(it) }
+        if (!antWealth || !purchase) return null
+        return "蚂蚁财富基金申购视为本人账户互转（现金转入投资账户）"
+    }
+
+    /** 明确的收益发放/入账语义，允许修正账单导出的错误 OUT/UNKNOWN 方向。 */
+    fun isExplicitIncomeCredit(
+        merchant: String,
+        product: String,
+        transactionType: String,
+        note: String = "",
+        sourceCategory: String = "",
+    ): Boolean {
+        val text = listOf(merchant, product, transactionType, note, sourceCategory)
+            .joinToString(" ") { it.trim() }
+        if (text.isBlank()) return false
+        if (FEE_WORDS.any { text.contains(it) }) return false
+        return INCOME_CREDIT_PHRASES.any { text.contains(it) }
+    }
+
+    fun isExplicitIncomeCredit(event: EventWithProvenance): Boolean = isExplicitIncomeCredit(
+        merchant = event.merchant,
+        product = event.product,
+        transactionType = event.transactionType,
+        note = event.note,
+        sourceCategory = event.sourceCategory,
+    )
+
+    fun isExplicitIncomeCredit(row: TransactionSummaryRow): Boolean = isExplicitIncomeCredit(
+        merchant = row.merchant,
+        product = row.product,
+        transactionType = row.transactionType,
+        note = row.note,
+        sourceCategory = row.sourceCategory,
+    )
+
+    /**
      * 结构化摘要入口（**唯一**判定实现）。
      *
      * @param transactionType 交易类型 / 银行摘要（结构化字段，参与判定）
@@ -154,6 +205,15 @@ object CapitalTransferRules {
 
     /** 拆分字段判定用的朝朝宝动作词（只认转入/转出）。 */
     private val SELF_TRANSFER_ACTIONS = listOf("转入", "转出")
+
+    private val PURCHASE_PHRASES = listOf(
+        "购买基金", "基金申购", "申购基金", "基金认购", "认购基金", "买入基金",
+    )
+
+    private val INCOME_CREDIT_PHRASES = listOf(
+        "收益发放", "收益到账", "收益入账", "收益派发", "利息发放", "利息到账",
+        "余额宝收益", "余额宝利息", "基金分红", "基金派息", "理财收益",
+    )
 
     /**
      * 明确费用措辞：出现在结构化摘要里就是真实支出（手续费、申赎费、佣金…）。

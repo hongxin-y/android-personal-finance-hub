@@ -345,22 +345,38 @@ interface FinanceDao {
                    THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
                    ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
                END <= :dateTo)
-          AND (:selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
-               (COALESCE(t.decision, '') = '' AND (
-                   instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
-                   instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
-                   instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
-                   instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
-                   (instr(e.product, '朝朝宝') > 0 AND
-                    (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)))))
-          AND (:excludeSelfTransfers = 0 OR NOT (
-               COALESCE(t.decision, '') = 'SELF' OR
-               (COALESCE(t.decision, '') = '' AND (
-                   instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
-                   instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
-                   instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
-                   instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
-                   (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0))))))
+           AND (
+                :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
+                (COALESCE(t.decision, '') = '' AND (
+                    instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
+                    instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
+                    instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
+                    instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
+                    (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)) OR
+                    ((instr(lower(COALESCE(e.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(e.merchant, '')), '蚂蚁基金') > 0) AND
+                     (instr(e.merchant, '购买基金') > 0 OR instr(e.merchant, '基金申购') > 0 OR instr(e.product, '购买基金') > 0 OR
+                      instr(e.product, '基金申购') > 0 OR instr(e.transactionType, '购买基金') > 0 OR instr(e.transactionType, '基金申购') > 0 OR
+                      instr(e.transactionType, '申购基金') > 0 OR instr(e.transactionType, '基金认购') > 0 OR instr(e.transactionType, '认购基金') > 0 OR
+                      instr(e.transactionType, '买入基金') > 0))
+                ))
+           )
+           AND (
+                :excludeSelfTransfers = 0 OR NOT (
+                    COALESCE(t.decision, '') = 'SELF' OR
+                    (COALESCE(t.decision, '') = '' AND (
+                        instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
+                        instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
+                        instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
+                        instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
+                        (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)) OR
+                        ((instr(lower(COALESCE(e.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(e.merchant, '')), '蚂蚁基金') > 0) AND
+                         (instr(e.merchant, '购买基金') > 0 OR instr(e.merchant, '基金申购') > 0 OR instr(e.product, '购买基金') > 0 OR
+                          instr(e.product, '基金申购') > 0 OR instr(e.transactionType, '购买基金') > 0 OR instr(e.transactionType, '基金申购') > 0 OR
+                          instr(e.transactionType, '申购基金') > 0 OR instr(e.transactionType, '基金认购') > 0 OR instr(e.transactionType, '认购基金') > 0 OR
+                          instr(e.transactionType, '买入基金') > 0))
+                    ))
+                )
+           )
         ORDER BY
           CASE WHEN :sort = 'AMOUNT_DESC' THEN CAST(e.amountDecimal AS REAL) END DESC,
           CASE WHEN :sort = 'AMOUNT_ASC' THEN CAST(e.amountDecimal AS REAL) END ASC,
@@ -441,22 +457,38 @@ interface FinanceDao {
                    THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
                    ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
                END <= :dateTo)
-          AND (:selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
-               (COALESCE(t.decision, '') = '' AND (
-                   instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
-                   instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
-                   instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
-                   instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
-                   (instr(e.product, '朝朝宝') > 0 AND
-                    (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)))))
-          AND (:excludeSelfTransfers = 0 OR NOT (
-               COALESCE(t.decision, '') = 'SELF' OR
-               (COALESCE(t.decision, '') = '' AND (
-                   instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
-                   instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
-                   instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
-                   instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
-                   (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0))))))
+           AND (
+                :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
+                (COALESCE(t.decision, '') = '' AND (
+                    instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
+                    instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
+                    instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
+                    instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
+                    (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)) OR
+                    ((instr(lower(COALESCE(e.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(e.merchant, '')), '蚂蚁基金') > 0) AND
+                     (instr(e.merchant, '购买基金') > 0 OR instr(e.merchant, '基金申购') > 0 OR instr(e.product, '购买基金') > 0 OR
+                      instr(e.product, '基金申购') > 0 OR instr(e.transactionType, '购买基金') > 0 OR instr(e.transactionType, '基金申购') > 0 OR
+                      instr(e.transactionType, '申购基金') > 0 OR instr(e.transactionType, '基金认购') > 0 OR instr(e.transactionType, '认购基金') > 0 OR
+                      instr(e.transactionType, '买入基金') > 0))
+                ))
+           )
+           AND (
+                :excludeSelfTransfers = 0 OR NOT (
+                    COALESCE(t.decision, '') = 'SELF' OR
+                    (COALESCE(t.decision, '') = '' AND (
+                        instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
+                        instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
+                        instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
+                        instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
+                        (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)) OR
+                        ((instr(lower(COALESCE(e.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(e.merchant, '')), '蚂蚁基金') > 0) AND
+                         (instr(e.merchant, '购买基金') > 0 OR instr(e.merchant, '基金申购') > 0 OR instr(e.product, '购买基金') > 0 OR
+                          instr(e.product, '基金申购') > 0 OR instr(e.transactionType, '购买基金') > 0 OR instr(e.transactionType, '基金申购') > 0 OR
+                          instr(e.transactionType, '申购基金') > 0 OR instr(e.transactionType, '基金认购') > 0 OR instr(e.transactionType, '认购基金') > 0 OR
+                          instr(e.transactionType, '买入基金') > 0))
+                    ))
+                )
+           )
         """,
     )
     fun reconciledMatchingCountFlow(
@@ -566,15 +598,21 @@ interface FinanceDao {
                    THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
                    ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
                END <= :dateTo)
-          AND (:selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
-               (COALESCE(t.decision, '') = '' AND (
-                   instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
-                   instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
-                   instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
-                   instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
-                   (instr(e.product, '朝朝宝') > 0 AND
-                    (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)))))
-        ORDER BY e.occurredAtText DESC, e.eventId ASC
+           AND (
+                :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
+                (COALESCE(t.decision, '') = '' AND (
+                    instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
+                    instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
+                    instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
+                    instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
+                    (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)) OR
+                    ((instr(lower(COALESCE(e.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(e.merchant, '')), '蚂蚁基金') > 0) AND
+                     (instr(e.merchant, '购买基金') > 0 OR instr(e.merchant, '基金申购') > 0 OR instr(e.product, '购买基金') > 0 OR
+                      instr(e.product, '基金申购') > 0 OR instr(e.transactionType, '购买基金') > 0 OR instr(e.transactionType, '基金申购') > 0 OR
+                      instr(e.transactionType, '申购基金') > 0 OR instr(e.transactionType, '基金认购') > 0 OR instr(e.transactionType, '认购基金') > 0 OR
+                      instr(e.transactionType, '买入基金') > 0))
+                ))
+           )
         """,
     )
     fun reconciledSummaryRowsFlow(
@@ -649,14 +687,21 @@ interface FinanceDao {
                    THEN substr(c.occurredAtText, 1, 4) || '-' || substr(c.occurredAtText, 5, 2) || '-' || substr(c.occurredAtText, 7, 2)
                    ELSE substr(replace(replace(replace(c.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
                END <= :dateTo)
-          AND (:selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
-               (COALESCE(t.decision, '') = '' AND (
-                   instr(c.transactionType, '朝朝宝转入') > 0 OR instr(c.transactionType, '转入朝朝宝') > 0 OR
-                   instr(c.transactionType, '朝朝宝转出') > 0 OR instr(c.transactionType, '转出朝朝宝') > 0 OR
-                   instr(c.product, '朝朝宝转入') > 0 OR instr(c.product, '转入朝朝宝') > 0 OR
-                   instr(c.product, '朝朝宝转出') > 0 OR instr(c.product, '转出朝朝宝') > 0 OR
-                   (instr(c.product, '朝朝宝') > 0 AND
-                    (instr(c.transactionType, '转入') > 0 OR instr(c.transactionType, '转出') > 0)))))
+           AND (
+                :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
+                (COALESCE(t.decision, '') = '' AND (
+                    instr(c.transactionType, '朝朝宝转入') > 0 OR instr(c.transactionType, '转入朝朝宝') > 0 OR
+                    instr(c.transactionType, '朝朝宝转出') > 0 OR instr(c.transactionType, '转出朝朝宝') > 0 OR
+                    instr(c.product, '朝朝宝转入') > 0 OR instr(c.product, '转入朝朝宝') > 0 OR
+                    instr(c.product, '朝朝宝转出') > 0 OR instr(c.product, '转出朝朝宝') > 0 OR
+                    (instr(c.product, '朝朝宝') > 0 AND (instr(c.transactionType, '转入') > 0 OR instr(c.transactionType, '转出') > 0)) OR
+                    ((instr(lower(COALESCE(c.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(c.merchant, '')), '蚂蚁基金') > 0) AND
+                     (instr(c.merchant, '购买基金') > 0 OR instr(c.merchant, '基金申购') > 0 OR instr(c.product, '购买基金') > 0 OR
+                      instr(c.product, '基金申购') > 0 OR instr(c.transactionType, '购买基金') > 0 OR instr(c.transactionType, '基金申购') > 0 OR
+                      instr(c.transactionType, '申购基金') > 0 OR instr(c.transactionType, '基金认购') > 0 OR instr(c.transactionType, '认购基金') > 0 OR
+                      instr(c.transactionType, '买入基金') > 0))
+                ))
+           )
         """,
     )
     fun reconciledSourceCountFlow(

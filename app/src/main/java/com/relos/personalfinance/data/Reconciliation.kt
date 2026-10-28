@@ -211,7 +211,7 @@ object RefundAutoMatchRules {
 /** 跨来源同笔的可审计自动规则。默认规则要求金额一致，并按时间距离最近且唯一选择。 */
 enum class SameTransactionAutoMatchRule(val label: String, val description: String) {
     SOURCE_AMOUNT_NEAREST("来源 + 金额 + 就近", "钱包与招商银行角色、币种、金额、方向和支付语义均符合；候选按时间距离最近，最近距离并列时保留待核对"),
-    SOURCE_AMOUNT_NEAREST_STABLE("来源 + 金额 + 就近（并列按导入顺序）", "适用于招商银行只有记账日期的流水；最近日期并列时按文档与原始行号稳定选择，启用前请确认导入顺序能区分两笔记录"),
+    SOURCE_AMOUNT_NEAREST_STABLE("来源 + 金额 + 就近（并列按导入顺序）", "适用于招商银行只有记账日期的流水；全局按最近距离优先，并用文档与原始行号稳定分配并列候选，保证一笔招行流水只配一笔钱包记录"),
     SOURCE_AMOUNT_TIME_UNIQUE("来源 + 金额 + 双向唯一", "钱包与招商银行角色、币种、金额、方向、时间和支付语义均符合，且双方候选都唯一"),
 }
 
@@ -1359,6 +1359,8 @@ class ReconciliationRepository(
             .mapNotNull { bank -> sameTransactionKey(bank)?.let { it to bank } }
             .groupBy({ it.first }, { it.second })
 
+        /** 所有硬条件候选；稳定规则还需要它来做全局一对一分配。 */
+        val allWalletCandidates = LinkedHashMap<String, List<LinkCandidateRow>>(wallets.size)
         val walletCandidates = LinkedHashMap<String, List<LinkCandidateRow>>(wallets.size)
         val bankCandidateCounts = HashMap<String, Int>()
         for (wallet in wallets) {
@@ -1379,6 +1381,7 @@ class ReconciliationRepository(
                     abs(bankInstants.getValue(bank.eventId).epochMillis - walletInstant.epochMillis)
                 }
                 .toList()
+            allWalletCandidates[wallet.eventId] = candidates
             val selected = when (rule) {
                 SameTransactionAutoMatchRule.SOURCE_AMOUNT_TIME_UNIQUE -> candidates
                 SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST -> {
@@ -1390,22 +1393,69 @@ class ReconciliationRepository(
                         abs(bankInstants.getValue(bank.eventId).epochMillis - walletInstant.epochMillis) == nearestDistance
                     }
                 }
-                SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST_STABLE -> {
-                    val nearestDistance = candidates.minOfOrNull { bank ->
-                        abs(bankInstants.getValue(bank.eventId).epochMillis - walletInstant.epochMillis)
-                    }
-                    val nearest = if (nearestDistance == null) emptyList() else candidates.filter { bank ->
-                        abs(bankInstants.getValue(bank.eventId).epochMillis - walletInstant.epochMillis) == nearestDistance
-                    }
-                    if (nearest.size <= 1) nearest else listOf(
-                        nearest.minWithOrNull(
-                            compareBy<LinkCandidateRow>({ it.documentId.orEmpty() }, { it.sourceRowNumber ?: Int.MAX_VALUE }, { it.eventId }),
-                        ) ?: nearest.first(),
-                    )
-                }
+                // Stable matching is assigned globally below so that multiple wallets
+                // cannot all claim the same date-only bank row.
+                SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST_STABLE -> emptyList()
             }
-            walletCandidates[wallet.eventId] = selected
-            selected.forEach { bank -> bankCandidateCounts.merge(bank.eventId, 1, Int::plus) }
+            if (rule != SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST_STABLE) {
+                walletCandidates[wallet.eventId] = selected
+                selected.forEach { bank -> bankCandidateCounts.merge(bank.eventId, 1, Int::plus) }
+            }
+        }
+
+        if (rule == SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST_STABLE) {
+            /**
+             * 同日同额时，仅按每个钱包各自取第一笔会让多个钱包抢到同一笔招行流水，
+             * 结果全部因银行侧冲突而无法匹配。这里做确定性的最大基数一对一分配：
+             * 先处理候选更少的钱包，候选按时间距离、文档 ID、原始行号和事件 ID 排序，
+             * 必要时通过增广路径把已分配的钱包换到它的下一笔候选。
+             */
+            val walletById = wallets.associateBy { it.eventId }
+            val orderedWallets = wallets.sortedWith(
+                compareBy<LinkCandidateRow>(
+                    { allWalletCandidates[it.eventId].orEmpty().size },
+                    { it.documentId.orEmpty() },
+                    { it.sourceRowNumber ?: Int.MAX_VALUE },
+                    { it.eventId },
+                ),
+            )
+            val bankOwner = HashMap<String, String>()
+            val walletBank = HashMap<String, String>()
+
+            fun orderedCandidates(wallet: LinkCandidateRow): List<LinkCandidateRow> {
+                val walletInstant = walletInstants.getValue(wallet.eventId)
+                return allWalletCandidates[wallet.eventId].orEmpty().sortedWith(
+                    compareBy<LinkCandidateRow>(
+                        { abs(bankInstants.getValue(it.eventId).epochMillis - walletInstant.epochMillis) },
+                        { it.documentId.orEmpty() },
+                        { it.sourceRowNumber ?: Int.MAX_VALUE },
+                        { it.eventId },
+                    ),
+                )
+            }
+
+            fun assign(walletId: String, seenBanks: MutableSet<String>): Boolean {
+                val wallet = walletById[walletId] ?: return false
+                for (bank in orderedCandidates(wallet)) {
+                    if (!seenBanks.add(bank.eventId)) continue
+                    val previousWallet = bankOwner[bank.eventId]
+                    if (previousWallet == null || assign(previousWallet, seenBanks)) {
+                        bankOwner[bank.eventId] = walletId
+                        walletBank[walletId] = bank.eventId
+                        return true
+                    }
+                }
+                return false
+            }
+
+            orderedWallets.forEach { wallet -> assign(wallet.eventId, HashSet()) }
+            wallets.forEach { wallet ->
+                walletBank[wallet.eventId]?.let { bankId ->
+                    val bank = allWalletCandidates[wallet.eventId].orEmpty().first { it.eventId == bankId }
+                    walletCandidates[wallet.eventId] = listOf(bank)
+                    bankCandidateCounts.merge(bank.eventId, 1, Int::plus)
+                } ?: run { walletCandidates[wallet.eventId] = emptyList() }
+            }
         }
 
         val pairs = ArrayList<Pair<LinkCandidateRow, LinkCandidateRow>>()
@@ -1413,11 +1463,23 @@ class ReconciliationRepository(
         val unmatched = ArrayList<LinkCandidateRow>()
         for (wallet in wallets) {
             val candidates = walletCandidates[wallet.eventId].orEmpty()
+            val allCandidates = allWalletCandidates[wallet.eventId].orEmpty()
             when {
-                candidates.isEmpty() -> {
+                candidates.isEmpty() && allCandidates.isEmpty() -> {
                     // 导入作用域只统计本次新导入的钱包记录，避免把整库「没有招行候选」
                     // 的历史记录都报进本次导入结果。
                     if (scopedIds == null || wallet.eventId in scopedIds) unmatched += wallet
+                }
+                candidates.isEmpty() -> {
+                    val competing = allCandidates.maxOfOrNull { bank ->
+                        allWalletCandidates.values.count { other -> other.any { it.eventId == bank.eventId } }
+                    } ?: 1
+                    ambiguous += SameTransactionAmbiguityPlan(
+                        wallet = wallet,
+                        banks = allCandidates,
+                        competingWalletCount = competing,
+                        reason = "候选招行流水已被其他钱包记录按导入顺序占用，无法唯一分配；可手动核对",
+                    )
                 }
                 candidates.size > 1 -> {
                     val dateOnlyTie = candidates.all { bank -> !bankInstants.getValue(bank.eventId).hasTimeOfDay } &&

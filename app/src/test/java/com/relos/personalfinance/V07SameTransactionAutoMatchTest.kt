@@ -223,6 +223,22 @@ class V07SameTransactionAutoMatchTest {
     }
 
     @Test
+    fun stableNearestRuleUsesGlobalOneToOneAssignment() = runBlocking {
+        val walletA = wallet("wallet-stable-a")
+        val walletB = wallet("wallet-stable-b")
+        val bankA = bank("bank-stable-a")
+        val bankB = bank("bank-stable-b", merchant = "另一个招行候选（虚构）")
+        insert(walletA, walletB, bankA, bankB)
+
+        val result = reconciliation.autoMatchSameTransactions(
+            rule = SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST_STABLE,
+        )
+        assertEquals(2, result.matchedPairs)
+        assertEquals(2, db.dao().eventLinkCount())
+        assertEquals(2, reconciliation.sameTransactionReview().pairs.size)
+    }
+
+    @Test
     fun oneBankSharedByTwoWalletsRemainsUnmatched() = runBlocking {
         val walletA = wallet("wallet-a", occurredAt = "2026-10-04 12:00:00")
         val walletB = wallet("wallet-b", occurredAt = "2026-10-04 18:00:00")

@@ -341,13 +341,40 @@ internal fun TransactionsScreen(
                 TextButton(onClick = { onFilters(TransactionFilters()) }, contentPadding = PaddingValues(start = 10.dp)) { Text("重置", fontSize = 12.sp) }
             }
         }
-        // v0.8：商户筛选与「只看本人互转」都下推 SQL；点 chip 上的 ✕ 或「重置」恢复全部。
-        if (filters.merchant != null || filters.selfTransferOnly || filters.direction != null) {
+        // 所有跳转/筛选条件都在明细页显式显示；尤其是从统计页点分类进入后，
+        // 用户无需回统计页即可点分类 chip 右侧的 ✕ 清除。
+        if (filters.providerId != null || filters.categoryId != null || filters.month != null ||
+            filters.merchant != null || filters.selfTransferOnly || filters.direction != null
+        ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                filters.providerId?.let { providerId ->
+                    FilterChip(
+                        selected = true,
+                        onClick = { onFilters(filters.copy(providerId = null)) },
+                        label = { Text("平台：${providerText(providerId)} ✕") },
+                        modifier = Modifier.testTag("filter-chip-provider"),
+                    )
+                }
+                filters.categoryId?.let { categoryId ->
+                    FilterChip(
+                        selected = true,
+                        onClick = { onFilters(filters.copy(categoryId = null)) },
+                        label = { Text("分类：${TransactionCategory.fromId(categoryId).label} ✕") },
+                        modifier = Modifier.testTag("filter-chip-category"),
+                    )
+                }
+                filters.month?.let { month ->
+                    FilterChip(
+                        selected = true,
+                        onClick = { onFilters(filters.copy(month = null)) },
+                        label = { Text("月份：${month.replace("-", "年")}月 ✕") },
+                        modifier = Modifier.testTag("filter-chip-month"),
+                    )
+                }
                 filters.merchant?.let { merchant ->
                     FilterChip(
                         selected = true,

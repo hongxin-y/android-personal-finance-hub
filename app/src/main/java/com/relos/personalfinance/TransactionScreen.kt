@@ -464,16 +464,32 @@ internal fun TransactionsScreen(
                 Modifier.fillMaxSize().testTag("transaction-list"),
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
-                feed.visibleEvents.groupBy { TransactionPresentation.dayKey(it.occurredAtText) }.forEach { (day, records) ->
-                    item(key = "day-$day") {
-                        Text(
-                            TransactionPresentation.dayLabel(day),
-                            Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                // 金额排序必须是整个筛选结果的全局顺序。日期分组只适用于时间排序；
+                // 否则会把已经按金额排好的记录重新搬回日期块里，视觉上就变成“每天取一个最大值”。
+                if (filters.sort == TransactionSort.TIME_DESC || filters.sort == TransactionSort.TIME_ASC) {
+                    feed.visibleEvents.groupBy { TransactionPresentation.dayKey(it.occurredAtText) }.forEach { (day, records) ->
+                        item(key = "day-$day") {
+                            Text(
+                                TransactionPresentation.dayLabel(day),
+                                Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        items(records, key = { it.eventId }) { event ->
+                            TransactionRow(
+                                event = event,
+                                onClick = { onEvent(event) },
+                                onCategory = { onCategory(event) },
+                                onSelfTransfer = { onSelfTransfer(event) },
+                                onMerchant = { onMerchantFilter(event.merchant) },
+                                summaryMode = summaryMode,
+                                customCategories = customCategories,
+                            )
+                        }
                     }
-                    items(records, key = { it.eventId }) { event ->
+                } else {
+                    items(feed.visibleEvents, key = { it.eventId }) { event ->
                         TransactionRow(
                             event = event,
                             onClick = { onEvent(event) },

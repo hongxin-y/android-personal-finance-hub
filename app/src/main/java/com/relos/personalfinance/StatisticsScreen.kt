@@ -579,14 +579,31 @@ private fun CurrencyTotalsCard(snapshot: StatisticsSnapshot, mode: SummaryMode, 
     }
 }
 
-/** 热力图颜色分级（GitHub 风格：0 = 无记录，4 = 最多）。 */
-private val HEATMAP_COLORS = listOf(
-    Color(0xFFEBEDF0),
+/** 热力图颜色分级：正值为绿、负值为红，绝对值越大颜色越深。 */
+private val HEATMAP_NEUTRAL = Color(0xFF26332C)
+private val HEATMAP_POSITIVE_COLORS = listOf(
+    HEATMAP_NEUTRAL,
     Color(0xFF9BE9A8),
     Color(0xFF40C463),
     Color(0xFF30A14E),
     Color(0xFF216E39),
 )
+private val HEATMAP_NEGATIVE_COLORS = listOf(
+    HEATMAP_NEUTRAL,
+    Color(0xFFF8B4B4),
+    Color(0xFFF05252),
+    Color(0xFFE02424),
+    Color(0xFF9B1C1C),
+)
+
+private fun heatmapColor(day: HeatmapCell?, metric: StatisticsHeatmapMetric): Color {
+    if (day == null || day.level <= 0) return HEATMAP_NEUTRAL
+    // 支出本身在模型里保存为正的“支出额”，展示时按负值着红色；净收入直接按符号判断。
+    val negative = metric == StatisticsHeatmapMetric.EXPENSE ||
+        runCatching { BigDecimal(day.valueDecimal).signum() < 0 }.getOrDefault(false)
+    val palette = if (negative) HEATMAP_NEGATIVE_COLORS else HEATMAP_POSITIVE_COLORS
+    return palette[day.level.coerceIn(0, palette.lastIndex)]
+}
 
 @Composable
 private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateRange?, loading: Boolean, filters: StatisticsFilters) {
@@ -625,11 +642,23 @@ private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateR
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("少", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                HEATMAP_COLORS.forEach { color ->
-                    Box(Modifier.size(11.dp).background(color, RoundedCornerShape(2.dp)))
+                if (heatmap.metric == StatisticsHeatmapMetric.COUNT) {
+                    Text("少", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    HEATMAP_POSITIVE_COLORS.forEach { color ->
+                        Box(Modifier.size(11.dp).background(color, RoundedCornerShape(2.dp)))
+                    }
+                    Text("多", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Text("负", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    HEATMAP_NEGATIVE_COLORS.drop(1).forEach { color ->
+                        Box(Modifier.size(11.dp).background(color, RoundedCornerShape(2.dp)))
+                    }
+                    Box(Modifier.size(11.dp).background(HEATMAP_NEUTRAL, RoundedCornerShape(2.dp)))
+                    HEATMAP_POSITIVE_COLORS.drop(1).forEach { color ->
+                        Box(Modifier.size(11.dp).background(color, RoundedCornerShape(2.dp)))
+                    }
+                    Text("正", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text("多", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -690,7 +719,7 @@ private fun HeatmapGrid(heatmap: StatisticsHeatmap, onDayClick: (HeatmapCell) ->
                                 .size(cell)
                                 .clickable(enabled = day != null) { day?.let(onDayClick) }
                                 .background(
-                                    color = HEATMAP_COLORS[(day?.level ?: -1).coerceIn(0, HEATMAP_COLORS.lastIndex)],
+                                    color = heatmapColor(day, heatmap.metric),
                                     shape = RoundedCornerShape(2.dp),
                                 )
                                 .semantics {
@@ -740,6 +769,7 @@ private fun GroupChartCard(
     customCategories: List<CustomCategory> = emptyList(),
 ) {
     var metric by remember { mutableStateOf(StatisticsChartMetric.EXPENSE) }
+    var showAllGroups by rememberSaveable(mode, metric) { mutableStateOf(false) }
     val groups: List<StatisticsGroup> =
         when (mode) {
             StatisticsGroupMode.CATEGORY -> snapshot.categories
@@ -786,7 +816,8 @@ private fun GroupChartCard(
                 )
             }
             val maxValue = groups.maxOfOrNull { groupMetric(it, metric).abs() } ?: BigDecimal.ZERO
-            groups.take(12).forEach { group ->
+            val visibleGroups = if (showAllGroups) groups else groups.take(12)
+            visibleGroups.forEach { group ->
                 GroupBar(
                     group = group,
                     metric = metric,
@@ -800,11 +831,21 @@ private fun GroupChartCard(
                 )
             }
             if (groups.size > 12) {
-                Text(
-                    "只显示金额最高的 12 个分组（共 ${groups.size} 个）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (showAllGroups) "已显示全部 ${groups.size} 个分组。" else "只显示金额最高的 12 个分组（共 ${groups.size} 个）。",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = { showAllGroups = !showAllGroups },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                        modifier = Modifier.testTag("statistics-show-all-groups"),
+                    ) {
+                        Text(if (showAllGroups) "收起" else "查看全部 ${groups.size} 个")
+                    }
+                }
             }
         }
     }

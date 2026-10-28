@@ -1180,9 +1180,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (demoMode.value == mode) _state.value = _state.value.copy(enrichmentBusy = true, enrichmentNotice = null)
         viewModelScope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { transactionsFor(mode).enrichStoredTransactions() }
+                val (result, repairedDirections) = withContext(Dispatchers.IO) {
+                    val enrichment = transactionsFor(mode).enrichStoredTransactions()
+                    enrichment to transactionsFor(mode).repairKnownDirections()
+                }
                 if (demoMode.value == mode) _state.value = _state.value.copy(
                     enrichmentNotice = when {
+                        repairedDirections > 0 -> "已按新版语义修复 $repairedDirections 笔旧记录的收支方向。"
                         result.unresolvedEvents > 0 -> "${result.unresolvedEvents} 笔交易暂未补全说明，已有记录仍保留。"
                         result.updatedEvents > 0 -> "已从原账单补全 ${result.updatedEvents} 笔交易说明。"
                         else -> null

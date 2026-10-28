@@ -383,7 +383,7 @@ object StatementParser {
      * 足够明确的方向语义。这里仅识别白名单动作，不根据商户名、金额或支付方式猜方向。
      * 这会把真实新增记录从“待复核”恢复为正常新增，同时保持本金由本人互转规则处理。
      */
-    private fun inferKnownDirection(
+    fun inferKnownDirection(
         eventType: String,
         status: String,
         metadata: TransactionMetadata,

@@ -200,6 +200,37 @@ class TransactionRepository(
     }
 
     /**
+     * 修复旧版本已经落库、但支付宝把明确语义写成 UNKNOWN + NEEDS_REVIEW 的记录。
+     * 只使用当前事件已有的结构化字段，不改金额、时间、订单号或用户标签。
+     */
+    suspend fun repairKnownDirections(): Int = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            var repaired = 0
+            database.dao().unknownDirectionEvents().forEach { event ->
+                val metadata = TransactionMetadata(
+                    merchant = event.merchant,
+                    product = event.product,
+                    note = event.note,
+                    paymentMethod = event.paymentMethod,
+                    transactionType = event.transactionType,
+                    sourceCategory = event.sourceCategory,
+                )
+                val direction = StatementParser.inferKnownDirection(event.eventType, event.status, metadata)
+                val terminal = listOf("关闭", "失败", "撤销", "取消").any(event.status::contains)
+                if (direction != null || terminal) {
+                    val rows = database.dao().updateEventDirectionAndQuality(
+                        eventId = event.eventId,
+                        direction = direction ?: event.direction,
+                        quality = DataQuality.AUTHORITATIVE_UNRECONCILED.name,
+                    )
+                    if (rows == 1) repaired++
+                }
+            }
+            repaired
+        }
+    }
+
+    /**
      * 「流水汇总 / 按导入记录统计，未对账」。
      *
      * - 筛选条件与交易列表**逐字相同**（平台 / 生效分类 / 月份 / 全文子串搜索），

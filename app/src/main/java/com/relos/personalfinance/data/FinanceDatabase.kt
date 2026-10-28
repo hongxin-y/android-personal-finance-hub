@@ -852,6 +852,13 @@ interface FinanceDao {
     @Query("UPDATE normalized_events SET quality = :quality WHERE eventId IN (:eventIds)")
     suspend fun updateEventQuality(eventIds: List<String>, quality: String)
 
+    /** 规则升级后修复旧版支付宝“ 不计收支 ”留下的 UNKNOWN 方向。 */
+    @Query("SELECT * FROM normalized_events WHERE direction = 'UNKNOWN'")
+    suspend fun unknownDirectionEvents(): List<NormalizedEventEntity>
+
+    @Query("UPDATE normalized_events SET direction = :direction, quality = :quality WHERE eventId = :eventId AND direction = 'UNKNOWN'")
+    suspend fun updateEventDirectionAndQuality(eventId: String, direction: String, quality: String): Int
+
     @Query(
         """
         SELECT eventFingerprint FROM normalized_events

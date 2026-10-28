@@ -437,9 +437,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // 用户自己改过表达式或禁用规则的配置不被覆盖。
                 val migrated = when {
                     id == "income-yuebao" && action == AutoRuleAction.INCOME &&
+                        oldDirection == AutoRuleDirection.IN &&
                         oldPattern == "余额宝收益发放|余额宝收益到账|余额宝收益入账|余额宝收益|余额宝利息" ->
                         AutoRuleDefaults.rules.first { it.id == id }.copy(enabled = oldEnabled, field = oldField)
                     id == "income-fund" && action == AutoRuleAction.INCOME &&
+                        oldDirection == AutoRuleDirection.IN &&
                         oldPattern == "基金分红|基金派息|理财收益" ->
                         AutoRuleDefaults.rules.first { it.id == id }.copy(enabled = oldEnabled, field = oldField)
                     else -> null

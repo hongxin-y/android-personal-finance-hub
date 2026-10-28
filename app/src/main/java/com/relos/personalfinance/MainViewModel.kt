@@ -1043,6 +1043,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reloadReconciliation()
     }
 
+    fun sortReconciliation(sort: ReconciliationCandidateSort) {
+        _reconciliation.value = _reconciliation.value?.copy(sort = sort)
+    }
+
     private fun reloadReconciliation() {
         reconciliationJob?.cancel()
         val request = _reconciliation.value ?: return

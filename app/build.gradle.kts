@@ -13,8 +13,8 @@ android {
         applicationId = "com.relos.personalfinance"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "0.10.9"
+        versionCode = 29
+        versionName = "0.10.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

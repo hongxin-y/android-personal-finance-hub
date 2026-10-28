@@ -39,6 +39,7 @@ data class ReconciliationUiState(
     val anchor: EventWithProvenance,
     val kind: LinkKind = LinkKind.REFUND,
     val search: String = "",
+    val sort: ReconciliationCandidateSort = ReconciliationCandidateSort.AMOUNT_DESC,
     val loading: Boolean = true,
     val busy: Boolean = false,
     val candidates: List<LinkCandidate> = emptyList(),
@@ -46,6 +47,13 @@ data class ReconciliationUiState(
     val error: String? = null,
     val message: String? = null,
 )
+
+enum class ReconciliationCandidateSort(val label: String) {
+    AMOUNT_DESC("金额↓"),
+    AMOUNT_ASC("金额↑"),
+    TIME_DESC("时间↓"),
+    TIME_ASC("时间↑"),
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -56,6 +64,7 @@ internal fun ReconciliationSheet(
     onSearch: (String) -> Unit,
     onConfirm: (EventWithProvenance) -> Unit,
     onUnlink: (String) -> Unit,
+    onSort: (ReconciliationCandidateSort) -> Unit = {},
 ) {
     var selected by remember(state.anchor.eventId, state.kind, state.search, state.links) { mutableStateOf<LinkCandidate?>(null) }
     ModalBottomSheet(onDismissRequest = { if (!state.busy) onDismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
@@ -91,6 +100,11 @@ internal fun ReconciliationSheet(
             )
             OutlinedTextField(value = state.search, onValueChange = onSearch, enabled = !state.busy,
                 label = { Text("搜索候选商户或备注") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ReconciliationCandidateSort.entries.forEach { option ->
+                    FilterChip(selected = state.sort == option, onClick = { if (!state.busy) onSort(option) }, label = { Text(option.label) }, enabled = !state.busy)
+                }
+            }
             }
             if (state.loading || state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -114,7 +128,13 @@ internal fun ReconciliationSheet(
                 Text("暂无可匹配记录。请先导入另一份账单；这里只展示金额、方向、币种和时间符合条件的候选。待复核、未完成或已占用的记录不参与匹配。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (selected == null) {
-                state.candidates.forEach { candidate ->
+                val sortedCandidates = when (state.sort) {
+                    ReconciliationCandidateSort.AMOUNT_DESC -> state.candidates.sortedByDescending { it.event.amountDecimal.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO }
+                    ReconciliationCandidateSort.AMOUNT_ASC -> state.candidates.sortedBy { it.event.amountDecimal.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO }
+                    ReconciliationCandidateSort.TIME_DESC -> state.candidates.sortedByDescending { it.event.occurredAtText }
+                    ReconciliationCandidateSort.TIME_ASC -> state.candidates.sortedBy { it.event.occurredAtText }
+                }
+                sortedCandidates.forEach { candidate ->
                     Surface(onClick = { selected = candidate }, enabled = !state.busy && !state.loading, shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             OriginalTransactionContent(candidate.event)

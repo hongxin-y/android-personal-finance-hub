@@ -315,7 +315,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
         })
     }
     reconciliation?.takeIf { it.demoMode == state.demoMode }?.let { current ->
-        ReconciliationSheet(current, vm::closeReconciliation, vm::setReconciliationKind, vm::searchReconciliation, vm::confirmReconciliation, vm::unlinkReconciliation)
+        ReconciliationSheet(current, vm::closeReconciliation, vm::setReconciliationKind, vm::searchReconciliation, vm::confirmReconciliation, vm::unlinkReconciliation, vm::sortReconciliation)
     }
     if (fxOpen) FxConversionSheet(fxPanel, visibleSummary.value?.currencies?.map { it.currency }.orEmpty(), onDismiss = { fxOpen = false }, onConvert = vm::convertCurrency, onClear = { fxOpen = false; vm.clearFxConversion() })
     if (statisticsFxOpen) FxConversionSheet(

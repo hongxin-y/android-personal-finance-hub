@@ -141,6 +141,8 @@ data class TransactionSummaryRow(
      * 默认空串保证既有纯函数调用方不改也能编译。
      */
     val effectiveCategory: String = "",
+    /** 原生订单号，仅供严格退款原单核对；不参与统计。 */
+    val nativeId: String? = null,
 )
 
 

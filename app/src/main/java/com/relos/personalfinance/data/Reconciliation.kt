@@ -424,6 +424,7 @@ object ReconciliationRules {
             transactionType = event.transactionType,
             sourceCategory = event.sourceCategory,
             paymentMethod = event.paymentMethod,
+            nativeId = event.nativeId,
         )
 
     fun rowOf(row: LinkCandidateRow): TransactionSummaryRow = TransactionSummaryRow(
@@ -443,6 +444,7 @@ object ReconciliationRules {
         transactionType = row.transactionType,
         sourceCategory = row.sourceCategory,
         paymentMethod = row.paymentMethod,
+        nativeId = row.nativeId,
     )
 
     /** 展示投影 -> 候选紧凑行（只读比较支付语义/金额/时间，不写回任何字段）。 */
@@ -525,6 +527,36 @@ object ReconciliationRules {
                 !StatementFlowEligibility.containsContradictoryWording(status))
         if (!completed && !bankAbsentStatus && !allowedByRefundWording) return null
         return amount
+    }
+
+    /** 支付宝把已退款原订单导出为“交易关闭”时，按同平台、同商户、同币种、同金额放行。 */
+    fun refundParentAmountForExactRefundOrder(
+        payment: LinkCandidateRow,
+        refund: LinkCandidateRow,
+    ): BigDecimal? {
+        if (payment.direction != "OUT" || !payment.status.contains("关闭") || payment.quality == DataQuality.NEEDS_REVIEW.name) return null
+        if (!RefundRecognition.isRefund(refund) || !RefundRecognition.isCompletedRefundStatus(refund.status)) return null
+        if (!payment.currency.equals(refund.currency, ignoreCase = true)) return null
+        if (RefundRecognition.normalizedMerchant(payment) != RefundRecognition.normalizedMerchant(refund)) return null
+        val paymentAmount = amount(payment.amountDecimal) ?: return null
+        val refundAmount = amount(refund.amountDecimal) ?: return null
+        return paymentAmount.takeIf { it.signum() > 0 && it.compareTo(refundAmount) == 0 }
+    }
+
+    fun refundParentAmountForExactRefundOrder(
+        payment: TransactionSummaryRow,
+        refund: TransactionSummaryRow,
+    ): BigDecimal? {
+        val paymentId = payment.nativeId?.trim().orEmpty()
+        val refundId = refund.nativeId?.trim().orEmpty()
+        if (paymentId.isEmpty() || paymentId != refundId) return null
+        if (payment.direction != "OUT" || !payment.status.contains("关闭") || payment.quality == DataQuality.NEEDS_REVIEW.name) return null
+        if (!RefundRecognition.isRefund(refund) || !RefundRecognition.isCompletedRefundStatus(refund.status)) return null
+        if (!payment.currency.equals(refund.currency, ignoreCase = true)) return null
+        if (RefundRecognition.normalizedMerchant(payment) != RefundRecognition.normalizedMerchant(refund)) return null
+        val paymentAmount = amount(payment.amountDecimal) ?: return null
+        val refundAmount = amount(refund.amountDecimal) ?: return null
+        return paymentAmount.takeIf { it.signum() > 0 && it.compareTo(refundAmount) == 0 }
     }
 
     /**
@@ -733,7 +765,9 @@ class ReconciliationRepository(
                             if (candidateRow.providerId != anchorRow.providerId) continue
                         }
                     } else {
-                        if (ReconciliationRules.refundParentAmount(candidateRow, allowNeedsReview = true) == null) {
+                        if ((ReconciliationRules.refundParentAmount(candidateRow, allowNeedsReview = true)
+                            ?: ReconciliationRules.refundParentAmountForExactRefundOrder(row, anchorCandidateRow)) == null
+                        ) {
                             continue
                         }
                         if (!anchorInstant.notEarlierThan(candidateInstant)) continue
@@ -1028,10 +1062,8 @@ class ReconciliationRepository(
             .filter { it.eventId !in shadowIds }
             .filter { SelfTransferDecision.fromIdOrNull(it.selfTransferDecision) != SelfTransferDecision.SELF }
             .filter {
-                ReconciliationRules.refundParentAmount(
-                    ReconciliationRules.rowOf(it),
-                    allowNeedsReview = true,
-                ) != null
+                ReconciliationRules.refundParentAmount(ReconciliationRules.rowOf(it), allowNeedsReview = true) != null
+                    || (it.direction == "OUT" && it.status.contains("关闭") && !it.nativeId.isNullOrBlank())
             }
             .mapNotNull { row ->
                 val store = RefundRecognition.normalizedMerchant(row)
@@ -1060,7 +1092,7 @@ class ReconciliationRepository(
                 val paymentAmount = ReconciliationRules.refundParentAmount(
                     ReconciliationRules.rowOf(payment),
                     allowNeedsReview = true,
-                ) ?: continue
+                ) ?: ReconciliationRules.refundParentAmountForExactRefundOrder(payment, anchor) ?: continue
                 val paymentInstant = ReconciliationRules.instant(payment.occurredAtText) ?: continue
                 if (!anchorInstant.notEarlierThan(paymentInstant)) continue
                 if (!anchorInstant.withinDays(paymentInstant, ReconciliationRules.REFUND_WINDOW_DAYS)) continue
@@ -1678,7 +1710,8 @@ class ReconciliationRepository(
         val parentAmount = ReconciliationRules.refundParentAmount(
             primary,
             allowNeedsReview = reviewException,
-        ) ?: throw ReconciliationException(
+        ) ?: ReconciliationRules.refundParentAmountForExactRefundOrder(primary, secondary)
+        ?: throw ReconciliationException(
             "原消费的状态「${primary.status.ifBlank { "空" }}」不可信" +
                 "（失败/取消/关闭/待处理/待复核等），不能作为退款关联的原消费",
         )

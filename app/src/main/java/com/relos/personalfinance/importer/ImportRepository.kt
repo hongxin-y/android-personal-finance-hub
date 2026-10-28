@@ -549,8 +549,10 @@ class ImportRepository(
                 }
                 val key = tupleKey(event)
                 val existingKeys = existing.map(::tupleKey)
-                if (key in existingKeys) duplicate = true
-                if (existingKeys.any { it != key } || nativeId in variantNativeIds) {
+                val compatibleExisting = existing.firstOrNull { sameNativeEventIgnoringUnknownDirection(event, it) }
+                if (key in existingKeys || compatibleExisting != null) duplicate = true
+                val materialVariant = existing.any { !sameNativeEventIgnoringUnknownDirection(event, it) }
+                if (materialVariant || nativeId in variantNativeIds) {
                     quality = DataQuality.NEEDS_REVIEW
                     existingToReview += existing.map { it.eventId }
                 }
@@ -609,6 +611,21 @@ class ImportRepository(
         event.occurredAtText,
         event.status,
     )
+
+    /**
+     * 规则升级后，旧库里支付宝“ 不计收支 ”可能保存为 UNKNOWN，而新解析器会把退款/基金
+     * 动作恢复为 IN/OUT。只要其余身份字段完全一致，UNKNOWN 与已推断方向视为同一笔，
+     * 避免用户升级后重导同一文件产生第二条记录；金额、时间、状态、类型等任一变化仍是变体。
+     */
+    private fun sameNativeEventIgnoringUnknownDirection(
+        event: ParsedEvent,
+        existing: ExistingNativeEvent,
+    ): Boolean {
+        if (event.eventType != existing.eventType) return false
+        if (EventIdentity.canonicalAmount(event.amountDecimal) != EventIdentity.canonicalAmount(existing.amountDecimal)) return false
+        if (event.currency != existing.currency || event.occurredAtText != existing.occurredAtText || event.status != existing.status) return false
+        return event.direction == existing.direction || event.direction == "UNKNOWN" || existing.direction == "UNKNOWN"
+    }
 
     private fun legacySemanticKey(event: LegacyUnnumberedEvent): String = EventIdentity.semanticKey(
         event.eventType,

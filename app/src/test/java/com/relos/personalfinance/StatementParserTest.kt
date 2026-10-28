@@ -336,6 +336,21 @@ class StatementParserTest {
     }
 
     @Test
+    fun alipayNoIncomeExpenseRowsUseExplicitSemanticDirection() {
+        val csv = "交易时间,交易分类,交易对方,商品说明,金额,收/支,交易状态,交易订单号,收付款方式\n" +
+            "2026-10-01 10:00:00,退款,示例商户,退款-订单A,20.00,不计收支,退款成功,refund-a,余额宝\n" +
+            "2026-10-02 10:00:00,投资理财,蚂蚁财富-蚂蚁基金,蚂蚁财富-基金A-买入,100.00,不计收支,交易成功,fund-buy,余额宝\n" +
+            "2026-10-03 10:00:00,投资理财,蚂蚁财富-蚂蚁基金,蚂蚁财富-基金A-卖出至余额宝,80.00,不计收支,交易成功,fund-sell,余额宝\n" +
+            "2026-10-04 10:00:00,信用借还,花呗,花呗自动还款-2026年10月账单,50.00,不计收支,还款成功,huabei,余额宝\n" +
+            "2026-10-05 10:00:00,生活服务,已关闭商户,无效订单,15.00,不计收支,交易关闭,closed-a,\n"
+
+        val result = StatementParser.parse(ProviderKey.ALIPAY, "alipay.csv", csv.toByteArray())
+
+        assertEquals(listOf("IN", "OUT", "IN", "OUT", "UNKNOWN"), result.events.map { it.direction })
+        assertEquals("已知语义行不应待复核", 0, result.events.count { it.quality == DataQuality.NEEDS_REVIEW })
+    }
+
+    @Test
     fun foreignAndUnknownCurrencyAreNotForcedToCny() {
         val csv = "交易日期,摘要,交易对方,借方金额,贷方金额,币种,流水号\n" +
             "2026-10-02,消费,示例商户,20.00,,美元,cmb-usd\n" +

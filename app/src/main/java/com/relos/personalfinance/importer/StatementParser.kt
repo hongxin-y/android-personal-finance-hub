@@ -5,6 +5,7 @@ import com.relos.personalfinance.data.CapitalTransferRules
 import com.relos.personalfinance.data.DataQuality
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.RawRowStatus
+import com.relos.personalfinance.data.RefundRecognition
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.TransactionMetadata
 import java.math.BigDecimal
@@ -335,10 +336,15 @@ object StatementParser {
         when {
             explicitIncome -> direction = "IN"
             explicitExpense -> direction = "OUT"
-            direction == "UNKNOWN" -> {
+            direction == "UNKNOWN" -> inferKnownDirection(
+                eventType = eventType,
+                status = status,
+                metadata = metadata,
+            )?.let { direction = it }
+        }
+        if (direction == "UNKNOWN" && !isTerminalNonCompletedStatus(status)) {
                 warnings += "第 $rowIndex 行无法判断收支方向，已保留为待复核记录"
                 needsReview = true
-            }
         }
         val suggestion = TransactionClassifier.classify(
             merchant = metadata.merchant,
@@ -371,6 +377,44 @@ object StatementParser {
             metadataVersion = 1,
         )
     }
+
+    /**
+     * 支付宝常把基金、余额宝、退款和还款导出成「不计收支」，但这些文本本身仍带有
+     * 足够明确的方向语义。这里仅识别白名单动作，不根据商户名、金额或支付方式猜方向。
+     * 这会把真实新增记录从“待复核”恢复为正常新增，同时保持本金由本人互转规则处理。
+     */
+    private fun inferKnownDirection(
+        eventType: String,
+        status: String,
+        metadata: TransactionMetadata,
+    ): String? {
+        if (eventType == RefundRecognition.REFUND_TYPE && RefundRecognition.isCompletedRefundStatus(status)) {
+            return "IN"
+        }
+        val text = listOf(
+            metadata.merchant,
+            metadata.product,
+            metadata.transactionType,
+            metadata.note,
+            metadata.sourceCategory,
+            metadata.paymentMethod,
+        ).joinToString(" ") { it.trim() }
+        if (text.isBlank()) return null
+        if (listOf("卖出至余额宝", "赎回至余额宝", "卖出到余额宝", "赎回到余额宝").any(text::contains)) {
+            return "IN"
+        }
+        if (listOf(
+                "买入", "购买", "申购", "认购", "定投", "自动转入", "转入余额宝",
+                "自动还款", "主动还款", "信用卡还款", "转出到银行卡",
+            ).any(text::contains)
+        ) {
+            return "OUT"
+        }
+        return null
+    }
+
+    private fun isTerminalNonCompletedStatus(status: String): Boolean =
+        listOf("关闭", "失败", "撤销", "取消").any(status::contains)
 
     /**
      * 从原始列读取展示元数据。

@@ -21,6 +21,12 @@ import com.relos.personalfinance.data.RefundAutoMatchRule
 import com.relos.personalfinance.data.RefundAutoMatchRules
 import com.relos.personalfinance.data.SameTransactionAutoMatchRule
 import com.relos.personalfinance.data.SameTransactionAutoMatchRules
+import com.relos.personalfinance.data.AutoRule
+import com.relos.personalfinance.data.AutoRuleAction
+import com.relos.personalfinance.data.AutoRuleDefaults
+import com.relos.personalfinance.data.AutoRuleField
+import com.relos.personalfinance.data.AutoRuleMatchType
+import com.relos.personalfinance.data.AutoRuleRegistry
 import com.relos.personalfinance.data.StatisticsDateRange
 import com.relos.personalfinance.data.StatisticsFilters
 import com.relos.personalfinance.data.StatisticsRange
@@ -203,6 +209,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var explanationJob: Job? = null
     private val summaryPreferences = application.getSharedPreferences("summary_preferences", android.content.Context.MODE_PRIVATE)
     private val merchantAliasPreferences = application.getSharedPreferences("merchant_aliases", android.content.Context.MODE_PRIVATE)
+    private val autoRulePreferences = application.getSharedPreferences("auto_rules", android.content.Context.MODE_PRIVATE)
     private var demoRepository: DemoRepository? = null
     private val enrichingModes = mutableSetOf<Boolean>()
 
@@ -231,6 +238,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val statisticsFilters: StateFlow<StatisticsFilters> = _statisticsFilters.asStateFlow()
     private val _merchantAliases = MutableStateFlow(MerchantAliasStore.load(merchantAliasPreferences))
     val merchantAliases: StateFlow<List<MerchantAliasGroup>> = _merchantAliases.asStateFlow()
+    private val _autoRules = MutableStateFlow(loadAutoRules())
+    val autoRules: StateFlow<List<AutoRule>> = _autoRules.asStateFlow()
     private val _statisticsFx = MutableStateFlow<FxPanelState?>(null)
     val statisticsFx: StateFlow<FxPanelState?> = _statisticsFx.asStateFlow()
     private var statisticsFxJob: Job? = null
@@ -252,7 +261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun transactionsFor(mode: Boolean): TransactionRepository = if (mode) demo().transactions else mainTransactions
     private fun reconciliationFor(mode: Boolean): ReconciliationRepository = if (mode) demo().reconciliation else mainReconciliation
 
-    val transactions: StateFlow<TransactionFeed> = combine(demoMode, _filters, displayLimit, _excludeSelfTransfers) { mode, filters, limit, exclude ->
+    val transactions: StateFlow<TransactionFeed> = combine(demoMode, _filters, displayLimit, _excludeSelfTransfers, _autoRules) { mode, filters, limit, exclude, _ ->
         TransactionListRequest(mode, filters, limit, exclude)
     }.flatMapLatest { request ->
         val mode = request.demo
@@ -280,7 +289,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .onStart { emit(TransactionFeed(demoMode = mode, filters = filter, limit = limit)) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionFeed())
 
-    val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _excludeSelfTransfers, _summaryMode) { demo, filter, exclude, mode ->
+    val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _excludeSelfTransfers, _summaryMode, _autoRules) { demo, filter, exclude, mode, _ ->
         SummarySnapshot(demo, filter, exclude, mode = mode)
     }.flatMapLatest { request ->
         val filter = request.filters
@@ -300,7 +309,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * - 所有筛选（平台 / 分类 / 商户 / 方向 / 起止日期）都下推 SQL，与列表使用同一段条件；
      * - 自定义区间无效时不下推日期条件并给出中文提示，避免悄悄变成「全部」。
      */
-    val statistics: StateFlow<StatisticsFeed> = combine(demoMode, _statisticsFilters, _merchantAliases) { demo, filters, aliases ->
+    val statistics: StateFlow<StatisticsFeed> = combine(demoMode, _statisticsFilters, _merchantAliases, _autoRules) { demo, filters, aliases, _ ->
         Triple(demo, filters, aliases)
     }.flatMapLatest { (demo, filters, aliases) ->
         val today = LocalDate.now()
@@ -326,8 +335,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatisticsFeed())
 
     init {
+        AutoRuleRegistry.replace(_autoRules.value)
         enrichTransactions(false)
     }
+
+    private fun loadAutoRules(): List<AutoRule> {
+        val raw = autoRulePreferences.getString("rules", null) ?: return AutoRuleDefaults.rules
+        return runCatching {
+            val array = org.json.JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                AutoRule(
+                    id = item.optString("id"),
+                    enabled = item.optBoolean("enabled", true),
+                    field = AutoRuleField.entries.firstOrNull { it.name == item.optString("field") } ?: AutoRuleField.ANY,
+                    matchType = AutoRuleMatchType.entries.firstOrNull { it.name == item.optString("matchType") } ?: AutoRuleMatchType.CONTAINS,
+                    pattern = item.optString("pattern"),
+                    action = AutoRuleAction.entries.firstOrNull { it.name == item.optString("action") } ?: AutoRuleAction.SELF_TRANSFER,
+                    description = item.optString("description"),
+                )
+            }.filter { it.id.isNotBlank() && it.pattern.isNotBlank() }
+                .ifEmpty { AutoRuleDefaults.rules }
+        }.getOrElse { AutoRuleDefaults.rules }
+    }
+
+    private fun saveAutoRules(rules: List<AutoRule>) {
+        val array = org.json.JSONArray()
+        rules.forEach { rule ->
+            array.put(org.json.JSONObject().apply {
+                put("id", rule.id); put("enabled", rule.enabled); put("field", rule.field.name)
+                put("matchType", rule.matchType.name); put("pattern", rule.pattern)
+                put("action", rule.action.name); put("description", rule.description)
+            })
+        }
+        autoRulePreferences.edit().putString("rules", array.toString()).apply()
+        AutoRuleRegistry.replace(rules)
+        _autoRules.value = rules
+    }
+
+    fun saveAutoRulesFromUi(rules: List<AutoRule>) = saveAutoRules(rules)
+
+    fun resetAutoRules() = saveAutoRules(AutoRuleDefaults.rules)
 
     fun changeFilters(filters: TransactionFilters) {
         clearFxConversion()

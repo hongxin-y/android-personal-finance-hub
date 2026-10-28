@@ -45,6 +45,9 @@ object SelfTransferRules {
      */
     fun suggestion(event: EventWithProvenance): String? {
         if (event.selfTransferDecision != null) return null
+        // “余额宝收益发放/到账”等明确收益记录不能再显示本人互转提示，
+        // 即使同一条账单的交易类型同时带有“余额宝转出”字样。
+        if (CapitalTransferRules.isExplicitIncomeCredit(event)) return null
         return suggestionForText(
             event.merchant,
             event.product,

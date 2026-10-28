@@ -93,14 +93,21 @@ object CapitalTransferRules {
         transactionType: String,
         note: String = "",
         sourceCategory: String = "",
+        paymentMethod: String = "",
     ): String? {
-        val text = listOf(merchant, product, transactionType, note, sourceCategory)
+        val text = listOf(merchant, product, transactionType, note, sourceCategory, paymentMethod)
             .joinToString(" ") { it.trim() }
         if (text.isBlank()) return null
+        if (isExplicitIncomeCredit(merchant, product, transactionType, note, sourceCategory)) return null
+        val fundPurchase = PURCHASE_PHRASES.any { text.contains(it) } ||
+            (text.contains("基金") && PURCHASE_ACTIONS.any { text.contains(it) })
+        if (!fundPurchase) return null
         val antWealth = text.contains("蚂蚁财富") || text.contains("蚂蚁基金")
-        val purchase = PURCHASE_PHRASES.any { text.contains(it) }
-        if (!antWealth || !purchase) return null
-        return "蚂蚁财富基金申购视为本人账户互转（现金转入投资账户）"
+        return if (antWealth) {
+            "蚂蚁财富基金申购视为本人账户互转（现金转入投资账户）"
+        } else {
+            "基金申购/买入视为本人账户互转（现金转入投资账户）"
+        }
     }
 
     /** 明确的收益发放/入账语义，允许修正账单导出的错误 OUT/UNKNOWN 方向。 */
@@ -110,10 +117,16 @@ object CapitalTransferRules {
         transactionType: String,
         note: String = "",
         sourceCategory: String = "",
+        paymentMethod: String = "",
     ): Boolean {
-        val text = listOf(merchant, product, transactionType, note, sourceCategory)
+        val text = listOf(merchant, product, transactionType, note, sourceCategory, paymentMethod)
             .joinToString(" ") { it.trim() }
         if (text.isBlank()) return false
+        if (AutoRuleRegistry.match(
+                AutoRuleAction.INCOME,
+                RuleFields(merchant, product, note, transactionType, sourceCategory, paymentMethod),
+            ) != null
+        ) return true
         if (FEE_WORDS.any { text.contains(it) }) return false
         return INCOME_CREDIT_PHRASES.any { text.contains(it) }
     }
@@ -124,6 +137,7 @@ object CapitalTransferRules {
         transactionType = event.transactionType,
         note = event.note,
         sourceCategory = event.sourceCategory,
+        paymentMethod = event.paymentMethod,
     )
 
     fun isExplicitIncomeCredit(row: TransactionSummaryRow): Boolean = isExplicitIncomeCredit(
@@ -132,6 +146,7 @@ object CapitalTransferRules {
         transactionType = row.transactionType,
         note = row.note,
         sourceCategory = row.sourceCategory,
+        paymentMethod = row.paymentMethod,
     )
 
     /**
@@ -209,6 +224,8 @@ object CapitalTransferRules {
     private val PURCHASE_PHRASES = listOf(
         "购买基金", "基金申购", "申购基金", "基金认购", "认购基金", "买入基金",
     )
+
+    private val PURCHASE_ACTIONS = listOf("购买", "申购", "认购", "买入", "定投", "赎回", "卖出", "转换")
 
     private val INCOME_CREDIT_PHRASES = listOf(
         "收益发放", "收益到账", "收益入账", "收益派发", "利息发放", "利息到账",

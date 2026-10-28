@@ -89,6 +89,7 @@ internal fun OrganizeScreen(
     onAutoMatchRefund: (RefundAutoMatchRule) -> Unit = {},
     onConfirmAllRefunds: () -> Unit = {},
     onConfirmAllSamePending: () -> Unit = {},
+    onOpenAutoRuleConfig: () -> Unit = {},
 ) {
     var mode by remember { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
     Column(Modifier.fillMaxSize()) {
@@ -105,6 +106,7 @@ internal fun OrganizeScreen(
                     modifier = Modifier.testTag("organize-mode:${candidate.name}"),
                 )
             }
+            TextButton(onClick = onOpenAutoRuleConfig) { Text("自动规则") }
         }
         when (mode) {
             OrganizeMode.SAME_TRANSACTION -> SameTransactionReviewScreen(

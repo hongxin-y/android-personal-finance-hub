@@ -37,7 +37,10 @@ class V10InvestmentIncomeTest {
         )
         assertTrue(purchase.isSelf)
         assertFalse(SelfTransferProjection.of("基金分红", "", null, merchant = "蚂蚁财富").isSelf)
-        assertFalse(SelfTransferProjection.of("购买基金", "", null, merchant = "普通基金店").isSelf)
+        assertFalse(SelfTransferProjection.of("基金分红", "", null, merchant = "普通基金店").isSelf)
+        assertTrue(SelfTransferProjection.of("购买基金", "", null, merchant = "普通基金店").isSelf)
+        assertTrue(SelfTransferProjection.of("基金赎回", "", null, merchant = "普通基金店").isSelf)
+        assertFalse(SelfTransferProjection.of("余额宝收益发放", "余额宝", null, merchant = "余额宝").isSelf)
     }
 
     private fun row(

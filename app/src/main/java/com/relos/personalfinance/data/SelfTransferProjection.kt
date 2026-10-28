@@ -95,16 +95,31 @@ object SelfTransferProjection {
         merchant: String = "",
         note: String = "",
         sourceCategory: String = "",
+        paymentMethod: String = "",
     ): SelfTransferStatus = SelfTransferStatus(
         manual = SelfTransferDecision.fromIdOrNull(manualDecision),
-        autoReason = CapitalTransferRules.chaoChaoBaoSelfTransferReason(transactionType, product)
+        autoReason = run {
+            val fields = RuleFields(
+                merchant = merchant,
+                product = product,
+                note = note,
+                transactionType = transactionType,
+                sourceCategory = sourceCategory,
+                paymentMethod = paymentMethod,
+            )
+            val incomeRule = AutoRuleRegistry.match(AutoRuleAction.INCOME, fields)
+            val customSelf = if (incomeRule == null) AutoRuleRegistry.match(AutoRuleAction.SELF_TRANSFER, fields) else null
+            customSelf?.let { "自动规则「${it.id}」：${it.description.ifBlank { it.action.label }}" }
+                ?: CapitalTransferRules.chaoChaoBaoSelfTransferReason(transactionType, product)
             ?: CapitalTransferRules.investmentPurchaseSelfTransferReason(
                 merchant = merchant,
                 product = product,
                 transactionType = transactionType,
                 note = note,
                 sourceCategory = sourceCategory,
-            ),
+                paymentMethod = paymentMethod,
+            )
+        },
     )
 
     fun of(event: EventWithProvenance): SelfTransferStatus = of(
@@ -114,6 +129,7 @@ object SelfTransferProjection {
         merchant = event.merchant,
         note = event.note,
         sourceCategory = event.sourceCategory,
+        paymentMethod = event.paymentMethod,
     )
 
     fun of(row: TransactionSummaryRow): SelfTransferStatus = of(
@@ -123,6 +139,7 @@ object SelfTransferProjection {
         merchant = row.merchant,
         note = row.note,
         sourceCategory = row.sourceCategory,
+        paymentMethod = row.paymentMethod,
     )
 
     /**

@@ -778,7 +778,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _sameTransactions.value = SameTransactionFeed(demoMode = mode, loading = true, message = message)
         sameTransactionJob = viewModelScope.launch {
             try {
-                val review = reconciliationFor(mode).sameTransactionReview()
+                val review = reconciliationFor(mode).sameTransactionReview(rule = _sameTransactionRule.value)
                 if (demoMode.value == mode) {
                     _sameTransactions.value = SameTransactionFeed(
                         demoMode = mode,
@@ -820,7 +820,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (demoMode.value == mode) {
                     val message = buildString {
-                        append("已自动匹配 ${result.matchedPairs} 组跨来源同笔")
+                        append("已按「${rule.label}」自动匹配 ${result.matchedPairs} 组跨来源同笔")
                         if (result.ambiguousWallets > 0) append("；${result.ambiguousWallets} 组候选不唯一，保留未匹配")
                         if (result.unmatchedWallets > 0) append("；${result.unmatchedWallets} 笔没有可核对的招行候选")
                         if (result.skippedConflicts > 0) append("；${result.skippedConflicts} 组与已有关系冲突")
@@ -1265,7 +1265,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (outcome is ConfirmOutcome.Committed) {
                     try {
                         val auto = withContext(Dispatchers.IO) {
-                            reconciliationFor(mode).autoMatchSameTransactions(documentId = outcome.documentId)
+                            reconciliationFor(mode).autoMatchSameTransactions(
+                                documentId = outcome.documentId,
+                                rule = _sameTransactionRule.value,
+                            )
                         }
                         autoMatched = auto.matchedPairs
                         autoAmbiguous = auto.ambiguousWallets
@@ -1366,7 +1369,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // 演示素材是虚构数据，真实账本不受影响。
                 val autoMatched = try {
                     withContext(Dispatchers.IO) {
-                        demo().reconciliation.autoMatchSameTransactions()
+                        demo().reconciliation.autoMatchSameTransactions(rule = _sameTransactionRule.value)
                     }.matchedPairs
                 } catch (cancelled: CancellationException) {
                     throw cancelled

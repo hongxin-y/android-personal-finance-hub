@@ -1193,7 +1193,10 @@ class ReconciliationRepository(
      *
      * @param limit 最多返回多少组待匹配/候选不唯一的钱包记录（默认 50）。
      */
-    suspend fun sameTransactionReview(limit: Int = 50): SameTransactionReview =
+    suspend fun sameTransactionReview(
+        limit: Int = 50,
+        rule: SameTransactionAutoMatchRule = SameTransactionAutoMatchRules.DEFAULT,
+    ): SameTransactionReview =
         withContext(Dispatchers.IO) {
             if (limit <= 0) return@withContext SameTransactionReview()
             val dao = database.dao()
@@ -1222,7 +1225,7 @@ class ReconciliationRepository(
                 )
             }.sortedByDescending { it.wallet.occurredAtText }
 
-            val plan = buildSameTransactionPlan(dao, rows, links, documentId = null, rule = SameTransactionAutoMatchRules.DEFAULT)
+            val plan = buildSameTransactionPlan(dao, rows, links, documentId = null, rule = rule)
             val ambiguousPlans = plan.ambiguous.take(limit)
             val pendingPlans = plan.pairs.take(limit)
             val unmatchedPlans = plan.unmatchedWallets

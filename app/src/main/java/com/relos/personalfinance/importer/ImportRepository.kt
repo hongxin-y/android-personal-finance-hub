@@ -488,7 +488,8 @@ class ImportRepository(
      *
      * - 同原生订单号且语义元组完全一致 -> 已存在，跳过（幂等）；
      * - 同原生订单号但金额/状态/时间不同 -> 新行保留为 NEEDS_REVIEW，同时把账本里已有的同号事件也标为待复核；
-     * - 无订单号 -> 以「文件哈希 + 行号」保持文件内多重性；跨文件方向/金额/时间相同只提示复核，绝不合并。
+     * - 无订单号 -> 以「文件哈希 + 行号」保持文件内多重性；跨文件只有在方向/金额/时间一致，
+     *   且前后至少两笔交易的顺序上下文也完全一致时才自动跳过；证据不足仍提示复核。
      */
     private suspend fun buildPlan(
         provider: ProviderKey,
@@ -501,11 +502,13 @@ class ImportRepository(
         val existingFingerprints = existingDocumentId
             ?.let { dao.fingerprintsOfDocument(provider.name, accountId, it).toSet() }
             .orEmpty()
-        // 跨文件「无订单号」候选：新行与账本里已有的相似行都要标为待复核，但绝不自动合并。
+        // 跨文件「无订单号」候选：先尝试用相邻交易顺序唯一对齐；无法唯一对齐的才待复核。
         val unnumberedKeys = dao.unnumberedEventKeys(provider.name, accountId, existingDocumentId.orEmpty())
             .groupBy {
                 EventIdentity.unnumberedCandidateKey(it.direction, it.amountDecimal, it.occurredAtText)
             }
+        val autoUnnumberedMatches = automaticUnnumberedMatches(parsed.events, unnumberedKeys.values.flatten())
+        val autoConsumed = mutableSetOf<String>()
         // v1 遗留的无订单号事件：v0.1 行号是「去掉空行后的序号」，升级后按语义元组做多重集匹配。
         val legacyUnnumbered = existingDocumentId
             ?.let { dao.legacyUnnumberedEvents(provider.name, accountId, it) }
@@ -570,9 +573,16 @@ class ImportRepository(
                     event.amountDecimal,
                     event.occurredAtText,
                 )
-                unnumberedKeys[crossFileKey]?.let { matches ->
-                    quality = DataQuality.NEEDS_REVIEW
-                    existingToReview += matches.map { it.eventId }
+                val autoMatched = autoUnnumberedMatches[event.sourceRowNumber]
+                    ?.takeUnless { it in autoConsumed }
+                if (autoMatched != null) {
+                    duplicate = true
+                    autoConsumed += autoMatched
+                } else {
+                    unnumberedKeys[crossFileKey]?.let { matches ->
+                        quality = DataQuality.NEEDS_REVIEW
+                        existingToReview += matches.map { it.eventId }
+                    }
                 }
             }
             if (duplicate) duplicates++
@@ -609,6 +619,67 @@ class ImportRepository(
         event.status,
     )
 
+    /**
+     * 没有原生流水号的账单（典型是招行 PDF）跨文件重叠导入时的保守去重。
+     *
+     * 当前行与历史行必须方向、金额、时间一致，且同一文件序列中前后至少两笔
+     * 的完整语义键按相同相对顺序一致，才认为是同一条重叠记录。表头行数不同
+     * 不影响交易序列；同日同额但上下文不同的交易仍会进入待复核。
+     * 返回值按新文件物理行号索引，值为应跳过的历史 eventId。
+     */
+    private fun automaticUnnumberedMatches(
+        events: List<ParsedEvent>,
+        historical: List<com.relos.personalfinance.data.UnnumberedEventKey>,
+    ): Map<Int, String> {
+        if (historical.isEmpty()) return emptyMap()
+        val current = events.filter { it.nativeId == null }.sortedBy { it.sourceRowNumber }
+        if (current.size < SEQUENCE_CONTEXT_SIZE + 1) return emptyMap()
+        val historyByDocument = historical
+            .filter { it.documentId != null && it.sourceRowNumber != null }
+            .groupBy { it.documentId!! }
+            .mapValues { (_, rows) -> rows.sortedBy { it.sourceRowNumber } }
+        val matches = linkedMapOf<Int, String>()
+        val consumed = mutableSetOf<String>()
+
+        current.forEachIndexed { index, event ->
+            val key = EventIdentity.unnumberedCandidateKey(event.direction, event.amountDecimal, event.occurredAtText)
+            val candidates = historical.filter {
+                it.eventId !in consumed &&
+                    EventIdentity.unnumberedCandidateKey(it.direction, it.amountDecimal, it.occurredAtText) == key
+            }
+            val scored = candidates.mapNotNull { candidate ->
+                val sequence = historyByDocument[candidate.documentId] ?: return@mapNotNull null
+                val historyIndex = sequence.indexOfFirst { it.eventId == candidate.eventId }
+                if (historyIndex < 0) return@mapNotNull null
+                val comparable = (-SEQUENCE_CONTEXT_RADIUS..SEQUENCE_CONTEXT_RADIUS)
+                    .filter { it != 0 }
+                    .mapNotNull { offset ->
+                        val currentIndex = index + offset
+                        val oldIndex = historyIndex + offset
+                        if (currentIndex !in current.indices || oldIndex !in sequence.indices) null
+                        else sequenceKey(current[currentIndex]) to sequenceKey(sequence[oldIndex])
+                    }
+                if (comparable.size < SEQUENCE_CONTEXT_SIZE) null
+                else candidate to comparable.count { (left, right) -> left == right }
+            }
+            val bestScore = scored.maxOfOrNull { it.second } ?: return@forEachIndexed
+            val best = scored.filter { it.second == bestScore }
+            if (best.size == 1 && bestScore >= SEQUENCE_CONTEXT_SIZE) {
+                matches[event.sourceRowNumber] = best.single().first.eventId
+                consumed += best.single().first.eventId
+            }
+        }
+        return matches
+    }
+
+    private fun sequenceKey(event: ParsedEvent): String = EventIdentity.sequenceKey(
+        event.eventType, event.direction, event.amountDecimal, event.currency, event.occurredAtText, event.status,
+    )
+
+    private fun sequenceKey(event: com.relos.personalfinance.data.UnnumberedEventKey): String = EventIdentity.sequenceKey(
+        event.eventType, event.direction, event.amountDecimal, event.currency, event.occurredAtText, event.status,
+    )
+
     private fun planWarnings(plan: CommitPlan): List<String> = buildList {
         if (plan.duplicatesExisting > 0) {
             add("${plan.duplicatesExisting} 条事件在账本中已存在，确认时会自动跳过（不会重复记账）")
@@ -616,7 +687,7 @@ class ImportRepository(
         if (plan.needsReviewCount > 0) {
             add(
                 "${plan.needsReviewCount} 条事件被标记为待复核" +
-                    "（同订单号的退款/状态/金额变体，或跨文件无订单号但方向/金额/时间相同），不会被自动合并",
+                    "（同订单号的退款/状态/金额变体，或跨文件无订单号但无法用相邻顺序唯一对齐），不会被自动合并",
             )
         }
     }
@@ -757,6 +828,8 @@ class ImportRepository(
         const val HISTORY_LIMIT = 100
         const val EVENT_LIMIT = 200
         private const val UNKNOWN_FILE_NAME = "未命名文件"
+        private const val SEQUENCE_CONTEXT_RADIUS = 2
+        private const val SEQUENCE_CONTEXT_SIZE = 2
 
         /** PoC 阶段每个平台只有一个默认导入账户（UI 中会明确说明）。 */
         fun defaultAccountId(provider: ProviderKey): String = "default-${provider.name.lowercase(Locale.ROOT)}"

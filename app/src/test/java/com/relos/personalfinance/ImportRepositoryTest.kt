@@ -224,6 +224,27 @@ class ImportRepositoryTest {
         assertTrue(db.dao().eventsOnce(10).all { it.quality == DataQuality.NEEDS_REVIEW.name })
     }
 
+    @Test
+    fun overlappingUnnumberedRowsWithMatchingSequenceAreSkipped() = runBlocking {
+        val first = (repository.prepare(
+            ProviderKey.CMB,
+            StatementInput("cmb_full.csv", unnumberedSequenceCsv(listOf("A", "B", "C", "D")).toByteArray()),
+        ) as PrepareOutcome.Ready).preview
+        repository.confirm(first.attemptId)
+
+        // 第二份导出少了表头前缀，且只覆盖原账单的 B-D；三笔连续交易的时间、金额、顺序均一致。
+        val second = (repository.prepare(
+            ProviderKey.CMB,
+            StatementInput("cmb_overlap.csv", unnumberedSequenceCsv(listOf("B", "C", "D"), withPreamble = true).toByteArray()),
+        ) as PrepareOutcome.Ready).preview
+
+        assertEquals("按相邻交易顺序唯一对齐后，预览应全部识别为已有记录", 3, second.duplicateExistingCount)
+        val result = repository.confirm(second.attemptId) as ConfirmOutcome.Committed
+        assertEquals(0, result.insertedEvents)
+        assertEquals(3, result.skippedExisting)
+        assertEquals(4, db.dao().eventCount())
+    }
+
     // ---------------------------------------------------------- 失败审计
 
     @Test
@@ -468,6 +489,19 @@ class ImportRepositoryTest {
         val header = "交易日期,摘要,交易对方,借方金额,贷方金额,流水号"
         val row = "2026-09-10,消费,示例咖啡,$amount,,"
         return if (withPreamble) "招商银行明细导出（合成样本）\n$header\n$row" else "$header\n$row"
+    }
+
+    private fun unnumberedSequenceCsv(labels: List<String>, withPreamble: Boolean = false): String {
+        val header = "交易日期,摘要,交易对方,借方金额,贷方金额,流水号"
+        val rows = labels.mapIndexed { index, label ->
+            val day = 11 + index
+            "2026-09-${day.toString().padStart(2, '0')},消费,示例商户$label,${10 + index}.00,,"
+        }
+        return buildString {
+            if (withPreamble) appendLine("招商银行明细导出（合成样本）")
+            appendLine(header)
+            rows.forEach(::appendLine)
+        }.trimEnd()
     }
 
     private fun invalidOnlyCsv(): String = """

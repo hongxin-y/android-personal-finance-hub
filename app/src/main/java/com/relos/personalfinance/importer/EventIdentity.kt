@@ -66,9 +66,19 @@ internal object EventIdentity {
         status,
     ).joinToString("|", transform = ::escape)
 
-    /** 无订单号事件的跨文件候选键（金额/方向/时间相同即提示人工复核，绝不自动合并）。 */
+    /** 无订单号事件的跨文件候选键（金额/方向/时间相同）。 */
     fun unnumberedCandidateKey(direction: String, amountDecimal: String, occurredAtText: String): String =
         listOf(direction, canonicalAmount(amountDecimal), occurredAtText).joinToString("|", transform = ::escape)
+
+    /** 无订单号事件的顺序上下文键；用于重叠账单的相邻行对齐。 */
+    fun sequenceKey(
+        eventType: String,
+        direction: String,
+        amountDecimal: String,
+        currency: String,
+        occurredAtText: String,
+        status: String,
+    ): String = semanticKey(eventType, direction, amountDecimal, currency, occurredAtText, status)
 
     /** 转义分隔符，保证拼接后的键无歧义。 */
     private fun escape(value: String): String = buildString(value.length) {

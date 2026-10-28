@@ -914,13 +914,17 @@ interface FinanceDao {
      */
     @Query(
         """
-        SELECT eventId AS eventId, direction AS direction,
-               amountDecimal AS amountDecimal, occurredAtText AS occurredAtText
-        FROM normalized_events
-        WHERE providerId = :providerId
-          AND accountId = :accountId
-          AND nativeId IS NULL
-          AND (documentId IS NULL OR documentId <> :ownDocumentId)
+         SELECT e.eventId AS eventId, e.direction AS direction,
+                e.amountDecimal AS amountDecimal, e.occurredAtText AS occurredAtText,
+                e.eventType AS eventType, e.currency AS currency, e.status AS status,
+                COALESCE(e.documentId, r.documentId) AS documentId,
+                COALESCE(e.sourceRowNumber, r.rowIndex) AS sourceRowNumber
+         FROM normalized_events e
+         LEFT JOIN raw_records r ON r.rawId = e.rawId
+         WHERE e.providerId = :providerId
+           AND e.accountId = :accountId
+           AND e.nativeId IS NULL
+           AND (e.documentId IS NULL OR e.documentId <> :ownDocumentId)
         """,
     )
     suspend fun unnumberedEventKeys(

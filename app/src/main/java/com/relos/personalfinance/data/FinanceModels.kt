@@ -17,7 +17,7 @@ enum class DataQuality {
     ESTIMATED,
     NEEDS_AUTH,
 
-    /** 无原生订单号、且与其他文件的金额/时间相同，或同一订单号出现不同金额/状态/时间：仅作候选保留，不自动合并。 */
+    /** 无原生订单号且跨文件无法按金额/时间/相邻顺序唯一对齐，或同一订单号出现变体：仅作候选保留。 */
     NEEDS_REVIEW,
 }
 
@@ -324,6 +324,12 @@ data class UnnumberedEventKey(
     val direction: String,
     val amountDecimal: String,
     val occurredAtText: String,
+    /** 用于跨账单重叠导入时按相邻交易顺序做唯一对齐。 */
+    val eventType: String,
+    val currency: String,
+    val status: String,
+    val documentId: String?,
+    val sourceRowNumber: Int?,
 )
 
 /** v1 遗留的无订单号事件（用于升级后按语义元组做多重集兼容匹配）。 */

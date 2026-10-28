@@ -1118,7 +1118,7 @@ class ReconciliationRepository(
     )
 
     /**
-     * v0.7 **跨来源自动匹配**：把双向唯一、支付语义可核对的钱包↔招行记录写成
+     * v0.7 **跨来源自动匹配**：把金额一致、按规则选出最近且唯一、支付语义可核对的钱包↔招行记录写成
      * [LinkKind.SAME_TRANSACTION] 关联。
      *
      * 自动匹配的硬条件（全部满足才写入）：
@@ -1127,11 +1127,12 @@ class ReconciliationRepository(
      * 3. 时间在 [ReconciliationRules.SAME_TRANSACTION_WINDOW_DAYS] 天内；
      * 4. 支付语义可核对（见 [SourceSemantics]）：钱包记录显示招商银行来源，或招行流水
      *    显示经该钱包扣款；明确使用其他银行卡/余额/零钱/花呗或另一个钱包品牌时拒绝；
-     * 5. **双向唯一**：钱包只有一个符合条件的招行候选，且该招行流水也只对应这一笔钱包记录。
+     * 5. 默认规则按时间距离最近且唯一选择；选中的招行流水仍不能同时对应多笔钱包记录。
+     *    可切回 [SameTransactionAutoMatchRule.SOURCE_AMOUNT_TIME_UNIQUE]，要求全部候选双向唯一。
      *
      * 商户显示名**不参与**判定：钱包侧是店铺、招行侧可能是「支付宝」等渠道名。
-     * 多个招行候选（或一笔招行流水对应多笔钱包记录）时**保留未匹配**，只进入
-     * [sameTransactionReview] 的待核对列表；不猜、不挑一笔、不按金额/时间随意配对。
+     * 最近距离并列（或一笔招行流水对应多笔钱包记录）时**保留未匹配**，只进入
+     * [sameTransactionReview] 的待核对列表；不使用 eventId 打破并列。
      *
      * @param documentId 只匹配「至少一侧来自本次新导入文档」的记录，避免用户手动取消
      *   关联后，下一次导入其他账单又把旧配对自动写回；为 null 时扫描全部记录

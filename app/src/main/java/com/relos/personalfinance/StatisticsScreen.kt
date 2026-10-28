@@ -165,6 +165,7 @@ internal fun StatisticsScreen(
                 onOpenMerchant = onOpenMerchant,
                 onOpenCategory = onOpenCategory,
                 currencyMode = filters.mode,
+                customCategories = customCategories,
             )
         }
         item {
@@ -736,6 +737,7 @@ private fun GroupChartCard(
     onOpenMerchant: (String) -> Unit,
     onOpenCategory: (String) -> Unit,
     currencyMode: SummaryMode,
+    customCategories: List<CustomCategory> = emptyList(),
 ) {
     var metric by remember { mutableStateOf(StatisticsChartMetric.EXPENSE) }
     val groups: List<StatisticsGroup> =
@@ -789,6 +791,7 @@ private fun GroupChartCard(
                     group = group,
                     metric = metric,
                     maxValue = maxValue,
+                    label = if (mode == StatisticsGroupMode.CATEGORY) categoryLabelOf(group.key, customCategories) else group.label,
                     onClick = when (mode) {
                         StatisticsGroupMode.MERCHANT -> ({ onOpenMerchant(group.key) })
                         StatisticsGroupMode.CATEGORY -> ({ onOpenCategory(group.key) })
@@ -815,7 +818,7 @@ private fun groupMetric(group: StatisticsGroup, metric: StatisticsChartMetric): 
 }
 
 @Composable
-private fun GroupBar(group: StatisticsGroup, metric: StatisticsChartMetric, maxValue: BigDecimal, onClick: (() -> Unit)?) {
+private fun GroupBar(group: StatisticsGroup, metric: StatisticsChartMetric, maxValue: BigDecimal, onClick: (() -> Unit)?, label: String = group.label) {
     val primary = group.amounts.firstOrNull()
     val amount = primary?.let {
         when (metric) {
@@ -828,7 +831,7 @@ private fun GroupBar(group: StatisticsGroup, metric: StatisticsChartMetric, maxV
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                group.label,
+                label,
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,

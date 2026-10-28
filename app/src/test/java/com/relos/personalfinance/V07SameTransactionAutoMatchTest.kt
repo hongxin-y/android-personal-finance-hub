@@ -12,6 +12,7 @@ import com.relos.personalfinance.data.NormalizedEventEntity
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.ReconciliationRepository
 import com.relos.personalfinance.data.SameTransactionReview
+import com.relos.personalfinance.data.SameTransactionAutoMatchRule
 import com.relos.personalfinance.data.SelfTransferDecision
 import com.relos.personalfinance.data.SourceSemantics
 import com.relos.personalfinance.data.TransactionCategory
@@ -198,6 +199,27 @@ class V07SameTransactionAutoMatchTest {
         assertEquals(wallet.eventId, review.ambiguous.single().wallet.eventId)
         assertEquals(2, review.ambiguous.single().candidates.size)
         assertTrue(review.ambiguous.single().reason.contains("无法唯一确定"))
+    }
+
+    @Test
+    fun stableNearestRuleResolvesSameDayDateOnlyTie() = runBlocking {
+        val wallet = wallet("wallet-stable")
+        val bankA = bank("bank-a")
+        val bankB = bank("bank-b", merchant = "另一个招行候选（虚构）")
+        insert(wallet, bankA, bankB)
+
+        val review = reconciliation.sameTransactionReview(
+            rule = SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST_STABLE,
+        )
+        assertEquals(1, review.pending.size)
+        assertTrue(review.ambiguous.isEmpty())
+
+        val result = reconciliation.autoMatchSameTransactions(
+            rule = SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST_STABLE,
+        )
+        assertEquals(1, result.matchedPairs)
+        assertEquals(1, db.dao().eventLinkCount())
+        assertEquals(1, reconciliation.sameTransactionReview().pairs.size)
     }
 
     @Test

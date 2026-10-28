@@ -91,6 +91,11 @@ internal fun OrganizeScreen(
     onConfirmAllRefunds: () -> Unit = {},
     onConfirmAllSamePending: () -> Unit = {},
     onOpenAutoRuleConfig: () -> Unit = {},
+    onOpenReconciliationRuleConfig: () -> Unit = {},
+    sameRule: SameTransactionAutoMatchRule = SameTransactionAutoMatchRules.DEFAULT,
+    refundRule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT,
+    onSameRuleSelected: (SameTransactionAutoMatchRule) -> Unit = {},
+    onRefundRuleSelected: (RefundAutoMatchRule) -> Unit = {},
 ) {
     var mode by remember { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
     Column(Modifier.fillMaxSize()) {
@@ -108,6 +113,7 @@ internal fun OrganizeScreen(
                 )
             }
             TextButton(onClick = onOpenAutoRuleConfig) { Text("自动规则") }
+            TextButton(onClick = onOpenReconciliationRuleConfig) { Text("对账规则") }
         }
         when (mode) {
             OrganizeMode.SAME_TRANSACTION -> SameTransactionReviewScreen(
@@ -115,6 +121,8 @@ internal fun OrganizeScreen(
                 onRefresh = onSameRefresh,
                 onAutoMatch = onAutoMatch,
                 onAutoMatchRule = onAutoMatchRule,
+                initialRule = sameRule,
+                onRuleSelected = onSameRuleSelected,
                 onUnlink = onUnlinkSameTransaction,
                 onManual = onManualSameTransaction,
                 onConfirmAll = onConfirmAllSamePending,
@@ -126,6 +134,8 @@ internal fun OrganizeScreen(
                 onConfirm = onConfirmRefund,
                 onManual = onManualRefund,
                 onAutoMatch = onAutoMatchRefund,
+                initialRule = refundRule,
+                onRuleSelected = onRefundRuleSelected,
                 onConfirmAll = onConfirmAllRefunds,
             )
         }
@@ -138,12 +148,14 @@ private fun SameTransactionReviewScreen(
     onRefresh: () -> Unit,
     onAutoMatch: () -> Unit,
     onAutoMatchRule: (SameTransactionAutoMatchRule) -> Unit,
+    initialRule: SameTransactionAutoMatchRule,
+    onRuleSelected: (SameTransactionAutoMatchRule) -> Unit,
     onUnlink: (String) -> Unit,
     onManual: (EventWithProvenance) -> Unit,
     onConfirmAll: () -> Unit,
 ) {
     var ruleDialog by remember { mutableStateOf(false) }
-    var rule by remember { mutableStateOf(SameTransactionAutoMatchRules.DEFAULT) }
+    var rule by remember(initialRule) { mutableStateOf(initialRule) }
     var matchedExpanded by remember { mutableStateOf(true) }
     var pendingExpanded by remember { mutableStateOf(true) }
     var ambiguousExpanded by remember { mutableStateOf(true) }
@@ -172,11 +184,12 @@ private fun SameTransactionReviewScreen(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("当前规则：${rule.label}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { ruleDialog = true }) { Text("规则配置") }
-                        TextButton(onClick = { rule = SameTransactionAutoMatchRules.DEFAULT; ruleDialog = false }) { Text("恢复默认") }
+                        TextButton(onClick = { rule = SameTransactionAutoMatchRules.DEFAULT; onRuleSelected(SameTransactionAutoMatchRules.DEFAULT); ruleDialog = false }) { Text("恢复默认") }
                     }
                     Text(
                         "只写入双向唯一的配对：一笔钱包记录只有一个招行候选，且这笔招行流水也只对应这一笔钱包记录。" +
                             "多个候选（或一笔流水对应多笔钱包记录）时保留未匹配，交给下面手动核对。" +
+                            "招商银行 PDF 只有记账日期而同日同额时，默认不会猜；可在规则配置中选择‘并列按导入顺序’后自动选择。" +
                             "已取消的配对会回到“待匹配”；再次点击本按钮会重新写入。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -323,7 +336,7 @@ private fun SameTransactionReviewScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SameTransactionAutoMatchRule.entries.forEach { candidate ->
-                        TextButton(onClick = { rule = candidate; ruleDialog = false }) {
+                        TextButton(onClick = { rule = candidate; onRuleSelected(candidate); ruleDialog = false }) {
                             Text(if (candidate == rule) "✓ ${candidate.label}" else candidate.label)
                         }
                         Text(candidate.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

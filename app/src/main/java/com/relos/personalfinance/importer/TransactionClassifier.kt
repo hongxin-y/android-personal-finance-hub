@@ -53,7 +53,7 @@ object TransactionClassifier {
             transactionType = transactionType,
             sourceCategory = sourceCategory,
         )
-        if (CapitalTransferRules.isExplicitIncomeCredit(merchant, product, transactionType, note, sourceCategory)) {
+        if (CapitalTransferRules.isExplicitIncomeCredit(merchant, product, transactionType, note, sourceCategory, direction = if (incoming) "IN" else "OUT")) {
             return CategorySuggestion(TransactionCategory.INCOME, CategoryOrigin.RULE)
         }
         val bill = billCategoryOf(sourceCategory)

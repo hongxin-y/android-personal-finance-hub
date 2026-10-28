@@ -506,6 +506,7 @@ object StatementFlowEligibility {
         if (row.quality == DataQuality.NEEDS_REVIEW.name) return null
         val direction = when {
             CapitalTransferRules.isExplicitIncomeCredit(row) -> FlowDirection.IN
+            CapitalTransferRules.isExplicitExpenseDebit(row) -> FlowDirection.OUT
             row.direction == "IN" -> FlowDirection.IN
             row.direction == "OUT" -> FlowDirection.OUT
             else -> return null

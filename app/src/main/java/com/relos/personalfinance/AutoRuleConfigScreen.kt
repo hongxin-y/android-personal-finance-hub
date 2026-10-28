@@ -35,6 +35,7 @@ import com.relos.personalfinance.data.AutoRuleAction
 import com.relos.personalfinance.data.AutoRuleDefaults
 import com.relos.personalfinance.data.AutoRuleField
 import com.relos.personalfinance.data.AutoRuleMatchType
+import com.relos.personalfinance.data.AutoRuleDirection
 import java.util.UUID
 
 @Composable
@@ -57,14 +58,14 @@ internal fun AutoRuleConfigScreen(
                 Text("自动规则", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 TextButton(onClick = onClose) { Text("完成") }
             }
-            Text("规则只在本机匹配账单字段，不修改原始记录。优先使用完全匹配或正则，避免把相似商户误判。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("规则只在本机匹配账单字段，不修改原始记录。每条规则都明确作用对象：本人互转、收入或支出；收入/支出规则还可限制生效方向。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
                 Button(onClick = {
                     val rule = AutoRule(UUID.randomUUID().toString(), pattern = "", action = AutoRuleAction.SELF_TRANSFER)
                     localRules = localRules + rule
                     editingId = rule.id
                     draft = rule
-                }, shape = RoundedCornerShape(12.dp)) { Text("新增规则") }
+                }, shape = RoundedCornerShape(12.dp)) { Text("新增自定义规则") }
                 TextButton(onClick = { localRules = AutoRuleDefaults.rules; editingId = null; draft = null; onReset() }) { Text("恢复默认") }
             }
         }
@@ -74,6 +75,7 @@ internal fun AutoRuleConfigScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("${rule.action.label} · ${rule.field.label} · ${rule.matchType.label}", style = MaterialTheme.typography.titleSmall)
+                            Text("作用方向：${rule.direction.label}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             Text(rule.pattern.ifBlank { "未填写匹配内容" }, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                             if (rule.description.isNotBlank()) Text(rule.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -112,10 +114,14 @@ private fun RuleEditor(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(draft.pattern, { onDraft(draft.copy(pattern = it)) }, label = { Text("匹配内容 / 正则") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(draft.description, { onDraft(draft.copy(description = it)) }, label = { Text("规则说明（可选）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RuleDropdown(draft.field.label, AutoRuleField.entries.map { it.label }) { label -> onDraft(draft.copy(field = AutoRuleField.entries.first { it.label == label })) }
             RuleDropdown(draft.matchType.label, AutoRuleMatchType.entries.map { it.label }) { label -> onDraft(draft.copy(matchType = AutoRuleMatchType.entries.first { it.label == label })) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RuleDropdown(draft.action.label, AutoRuleAction.entries.map { it.label }) { label -> onDraft(draft.copy(action = AutoRuleAction.entries.first { it.label == label })) }
+            RuleDropdown(draft.direction.label, AutoRuleDirection.entries.map { it.label }) { label -> onDraft(draft.copy(direction = AutoRuleDirection.entries.first { it.label == label })) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onSave, enabled = draft.pattern.isNotBlank()) { Text("保存规则") }

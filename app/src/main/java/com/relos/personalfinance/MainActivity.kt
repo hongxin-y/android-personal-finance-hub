@@ -84,6 +84,8 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val merchantAliases by vm.merchantAliases.collectAsStateWithLifecycle()
     val autoRules by vm.autoRules.collectAsStateWithLifecycle()
     val customCategories by vm.customCategories.collectAsStateWithLifecycle()
+    val sameTransactionRule by vm.sameTransactionRule.collectAsStateWithLifecycle()
+    val refundRule by vm.refundRule.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
     val feed = if (rawFeed.demoMode == state.demoMode && rawFeed.filters == filters) rawFeed
@@ -98,6 +100,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     var statisticsFxOpen by remember(state.demoMode) { mutableStateOf(false) }
     var merchantConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
     var autoRuleConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var reconciliationRuleConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
     val fxPanel = rawFxPanel?.takeIf { it.demoMode == state.demoMode }
     val statisticsFx = rawStatisticsFx?.takeIf { it.demoMode == state.demoMode }
     val statistics = if (rawStatistics.demoMode == state.demoMode && rawStatistics.filters == statisticsFilters) rawStatistics
@@ -198,14 +201,22 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                             onOpenMerchantConfig = { merchantConfigOpen = true },
                         )
                     }
-                    FinanceTab.ORGANIZE -> if (autoRuleConfigOpen) {
-                        AutoRuleConfigScreen(
+                    FinanceTab.ORGANIZE -> when {
+                        autoRuleConfigOpen -> AutoRuleConfigScreen(
                             rules = autoRules,
                             onSave = vm::saveAutoRulesFromUi,
                             onReset = vm::resetAutoRules,
                             onClose = { autoRuleConfigOpen = false },
                         )
-                    } else OrganizeScreen(
+                        reconciliationRuleConfigOpen -> ReconciliationRuleConfigScreen(
+                            sameRule = sameTransactionRule,
+                            refundRule = refundRule,
+                            onSameRule = vm::setSameTransactionRule,
+                            onRefundRule = vm::setRefundRule,
+                            onReset = vm::resetReconciliationRules,
+                            onClose = { reconciliationRuleConfigOpen = false },
+                        )
+                        else -> OrganizeScreen(
                         sameTransactions = sameTransactions,
                         refunds = refundReview,
                         onSameRefresh = { vm.refreshSameTransactions() },
@@ -220,7 +231,13 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         onAutoMatchRefund = vm::autoMatchRefunds,
                         onConfirmAllRefunds = vm::confirmAllRefundSuggestions,
                         onOpenAutoRuleConfig = { autoRuleConfigOpen = true },
+                        onOpenReconciliationRuleConfig = { reconciliationRuleConfigOpen = true },
+                        sameRule = sameTransactionRule,
+                        refundRule = refundRule,
+                        onSameRuleSelected = vm::setSameTransactionRule,
+                        onRefundRuleSelected = vm::setRefundRule,
                     )
+                    }
                     FinanceTab.IMPORT -> ImportTab(state, visibleSnapshot.counts, vm) { provider ->
                         pickerProvider = provider
                         picker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))

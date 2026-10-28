@@ -92,6 +92,7 @@ object SelfTransferProjection {
         transactionType: String,
         product: String,
         manualDecision: String?,
+        direction: String? = null,
         merchant: String = "",
         note: String = "",
         sourceCategory: String = "",
@@ -107,24 +108,28 @@ object SelfTransferProjection {
                 sourceCategory = sourceCategory,
                 paymentMethod = paymentMethod,
             )
-            val incomeRule = AutoRuleRegistry.match(AutoRuleAction.INCOME, fields)
-            val customSelf = if (incomeRule == null) AutoRuleRegistry.match(AutoRuleAction.SELF_TRANSFER, fields) else null
+            val incomeRule = AutoRuleRegistry.match(AutoRuleAction.INCOME, fields, direction)
+            val expenseRule = AutoRuleRegistry.match(AutoRuleAction.EXPENSE, fields, direction)
+            val selfRuleAllowed = incomeRule == null && expenseRule == null
+            val customSelf = if (selfRuleAllowed) AutoRuleRegistry.match(AutoRuleAction.SELF_TRANSFER, fields, direction) else null
             customSelf?.let { "自动规则「${it.id}」：${it.description.ifBlank { it.action.label }}" }
-                ?: CapitalTransferRules.chaoChaoBaoSelfTransferReason(transactionType, product)
-            ?: CapitalTransferRules.investmentPurchaseSelfTransferReason(
+                ?: if (selfRuleAllowed) CapitalTransferRules.chaoChaoBaoSelfTransferReason(transactionType, product) else null
+            ?: if (selfRuleAllowed) CapitalTransferRules.investmentPurchaseSelfTransferReason(
                 merchant = merchant,
                 product = product,
                 transactionType = transactionType,
                 note = note,
                 sourceCategory = sourceCategory,
                 paymentMethod = paymentMethod,
-            )
+                direction = direction,
+            ) else null
         },
     )
 
     fun of(event: EventWithProvenance): SelfTransferStatus = of(
         transactionType = event.transactionType,
         product = event.product,
+        direction = event.direction,
         manualDecision = event.selfTransferDecision,
         merchant = event.merchant,
         note = event.note,
@@ -135,6 +140,7 @@ object SelfTransferProjection {
     fun of(row: TransactionSummaryRow): SelfTransferStatus = of(
         transactionType = row.transactionType,
         product = row.product,
+        direction = row.direction,
         manualDecision = row.selfTransferDecision,
         merchant = row.merchant,
         note = row.note,

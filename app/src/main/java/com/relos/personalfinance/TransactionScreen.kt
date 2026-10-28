@@ -762,12 +762,12 @@ internal fun CategoryPickerSheet(
     onSelfTransfer: (() -> Unit)? = null,
     onSelectForMerchant: ((TransactionCategory?) -> Unit)? = null,
     onSelectForCategory: ((TransactionCategory, TransactionCategory?) -> Unit)? = null,
-    onSelect: (TransactionCategory?) -> Unit,
     customCategories: List<CustomCategory> = emptyList(),
     onSelectCustom: ((String?) -> Unit)? = null,
     onSelectForMerchantCustom: ((String?) -> Unit)? = null,
     onSelectForCategoryCustom: ((String, String?) -> Unit)? = null,
     onCreateCustomCategory: ((String) -> CustomCategory?)? = null,
+    onSelect: (TransactionCategory?) -> Unit,
 ) {
     var applyToMerchant by rememberSaveable(event.eventId) { mutableStateOf(false) }
     var applyToCategory by rememberSaveable(event.eventId) { mutableStateOf(false) }

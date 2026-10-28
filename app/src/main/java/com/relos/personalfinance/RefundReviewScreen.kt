@@ -61,12 +61,14 @@ internal fun RefundReviewScreen(
     onManual: (EventWithProvenance) -> Unit,
     onAutoMatch: (RefundAutoMatchRule) -> Unit = {},
     onConfirmAll: () -> Unit = {},
+    initialRule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT,
+    onRuleSelected: (RefundAutoMatchRule) -> Unit = {},
 ) {
     var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
     var matchesExpanded by remember { mutableStateOf(true) }
     var suggestionsExpanded by remember { mutableStateOf(true) }
     var unmatchedExpanded by remember { mutableStateOf(true) }
-    var rule by remember { mutableStateOf(RefundAutoMatchRules.DEFAULT) }
+    var rule by remember(initialRule) { mutableStateOf(initialRule) }
     var ruleDialog by remember { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize().testTag("refund-suggestions"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
@@ -83,7 +85,7 @@ internal fun RefundReviewScreen(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("当前规则：${rule.label}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { ruleDialog = true }) { Text("规则配置") }
-                        TextButton(onClick = { rule = RefundAutoMatchRules.DEFAULT }) { Text("恢复默认") }
+                        TextButton(onClick = { rule = RefundAutoMatchRules.DEFAULT; onRuleSelected(RefundAutoMatchRules.DEFAULT) }) { Text("恢复默认") }
                     }
                     Text(
                         "按现有退款规则一次确认确定性候选：同平台、同币种、同标准店名、时间窗与剩余额度都符合；" +
@@ -199,7 +201,7 @@ internal fun RefundReviewScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     RefundAutoMatchRule.entries.forEach { candidate ->
-                        TextButton(onClick = { rule = candidate; ruleDialog = false }) {
+                        TextButton(onClick = { rule = candidate; onRuleSelected(candidate); ruleDialog = false }) {
                             Text(if (candidate == rule) "✓ ${candidate.label}" else candidate.label)
                         }
                         Text(candidate.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

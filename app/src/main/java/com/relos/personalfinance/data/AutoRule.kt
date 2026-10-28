@@ -21,6 +21,14 @@ enum class AutoRuleMatchType(val label: String) {
 enum class AutoRuleAction(val label: String) {
     SELF_TRANSFER("本人互转"),
     INCOME("收入"),
+    EXPENSE("支出"),
+}
+
+/** 规则只在指定收支方向生效；全部方向适合本人互转语义。 */
+enum class AutoRuleDirection(val label: String) {
+    ANY("全部收支"),
+    IN("收入方向"),
+    OUT("支出方向"),
 }
 
 data class AutoRule(
@@ -30,14 +38,15 @@ data class AutoRule(
     val matchType: AutoRuleMatchType = AutoRuleMatchType.CONTAINS,
     val pattern: String,
     val action: AutoRuleAction,
+    val direction: AutoRuleDirection = AutoRuleDirection.ANY,
     val description: String = "",
 )
 
 /** 默认规则模板；用户保存后可在规则页修改或恢复。 */
 object AutoRuleDefaults {
     val rules: List<AutoRule> = listOf(
-        AutoRule("income-yuebao", pattern = "余额宝收益发放|余额宝收益到账|余额宝收益入账|余额宝收益|余额宝利息", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.INCOME, description = "余额宝收益只能进入收入，不能标记本人互转"),
-        AutoRule("income-fund", pattern = "基金分红|基金派息|理财收益", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.INCOME, description = "基金/理财收益与本金划转分开"),
+        AutoRule("income-yuebao", pattern = "余额宝收益发放|余额宝收益到账|余额宝收益入账|余额宝收益|余额宝利息", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.INCOME, direction = AutoRuleDirection.IN, description = "收入方向：余额宝收益只能进入收入，不能标记本人互转"),
+        AutoRule("income-fund", pattern = "基金分红|基金派息|理财收益", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.INCOME, direction = AutoRuleDirection.IN, description = "收入方向：基金/理财收益与本金划转分开"),
         AutoRule("self-chaochao", pattern = "(朝朝宝.*(转入|转出)|(转入|转出).*朝朝宝)(?!.*(手续费|收益|利息))", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.SELF_TRANSFER, description = "朝朝宝转入/转出"),
         AutoRule("self-fund-action", pattern = "基金", matchType = AutoRuleMatchType.CONTAINS, field = AutoRuleField.ANY, action = AutoRuleAction.SELF_TRANSFER, description = "基金本金动作由本地识别器进一步判断"),
     )
@@ -53,8 +62,8 @@ object AutoRuleRegistry {
         useBuiltInFallback = useFallback
     }
 
-    fun match(action: AutoRuleAction, fields: RuleFields): AutoRule? =
-        rules.firstOrNull { it.enabled && it.action == action && it.matches(fields) }
+    fun match(action: AutoRuleAction, fields: RuleFields, direction: String? = null): AutoRule? =
+        rules.firstOrNull { it.enabled && it.action == action && it.matches(fields, direction) }
 }
 
 data class RuleFields(
@@ -76,7 +85,8 @@ data class RuleFields(
     }.trim()
 }
 
-private fun AutoRule.matches(fields: RuleFields): Boolean {
+private fun AutoRule.matches(fields: RuleFields, eventDirection: String? = null): Boolean {
+    if (eventDirection != null && direction != AutoRuleDirection.ANY && direction.name != eventDirection) return false
     val text = fields.value(field)
     if (pattern.isBlank() || text.isBlank()) return false
     return when (matchType) {

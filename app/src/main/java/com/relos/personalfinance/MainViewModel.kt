@@ -28,6 +28,7 @@ import com.relos.personalfinance.data.AutoRuleAction
 import com.relos.personalfinance.data.AutoRuleDefaults
 import com.relos.personalfinance.data.AutoRuleField
 import com.relos.personalfinance.data.AutoRuleMatchType
+import com.relos.personalfinance.data.AutoRuleDirection
 import com.relos.personalfinance.data.AutoRuleRegistry
 import com.relos.personalfinance.data.StatisticsDateRange
 import com.relos.personalfinance.data.StatisticsFilters
@@ -214,6 +215,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val merchantAliasPreferences = application.getSharedPreferences("merchant_aliases", android.content.Context.MODE_PRIVATE)
     private val autoRulePreferences = application.getSharedPreferences("auto_rules", android.content.Context.MODE_PRIVATE)
     private val categoryPreferences = application.getSharedPreferences("custom_categories", android.content.Context.MODE_PRIVATE)
+    private val reconciliationRulePreferences = application.getSharedPreferences("reconciliation_rules", android.content.Context.MODE_PRIVATE)
     private var demoRepository: DemoRepository? = null
     private val enrichingModes = mutableSetOf<Boolean>()
 
@@ -246,6 +248,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val autoRules: StateFlow<List<AutoRule>> = _autoRules.asStateFlow()
     private val _customCategories = MutableStateFlow(loadCustomCategories())
     val customCategories: StateFlow<List<CustomCategory>> = _customCategories.asStateFlow()
+    private val _sameTransactionRule = MutableStateFlow(readSameTransactionRule())
+    val sameTransactionRule: StateFlow<SameTransactionAutoMatchRule> = _sameTransactionRule.asStateFlow()
+    private val _refundRule = MutableStateFlow(readRefundRule())
+    val refundRule: StateFlow<RefundAutoMatchRule> = _refundRule.asStateFlow()
     private val _statisticsFx = MutableStateFlow<FxPanelState?>(null)
     val statisticsFx: StateFlow<FxPanelState?> = _statisticsFx.asStateFlow()
     private var statisticsFxJob: Job? = null
@@ -255,6 +261,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun readSummaryExclusion(mode: Boolean) = summaryPreferences.getBoolean(exclusionPreferenceKey(mode), true)
     private fun summaryModeKey(demo: Boolean) = if (demo) "summary_mode_demo" else "summary_mode_main"
     private fun readSummaryMode(demo: Boolean) = SummaryMode.entries.firstOrNull { it.name == summaryPreferences.getString(summaryModeKey(demo), null) } ?: SummaryMode.PERSONAL
+
+    private fun readSameTransactionRule() = SameTransactionAutoMatchRule.entries.firstOrNull {
+        it.name == reconciliationRulePreferences.getString("same_rule", null)
+    } ?: SameTransactionAutoMatchRules.DEFAULT
+
+    private fun readRefundRule() = RefundAutoMatchRule.entries.firstOrNull {
+        it.name == reconciliationRulePreferences.getString("refund_rule", null)
+    } ?: RefundAutoMatchRules.DEFAULT
+
+    fun setSameTransactionRule(rule: SameTransactionAutoMatchRule) {
+        reconciliationRulePreferences.edit().putString("same_rule", rule.name).apply()
+        _sameTransactionRule.value = rule
+    }
+
+    fun setRefundRule(rule: RefundAutoMatchRule) {
+        reconciliationRulePreferences.edit().putString("refund_rule", rule.name).apply()
+        _refundRule.value = rule
+    }
+
+    fun resetReconciliationRules() {
+        reconciliationRulePreferences.edit().remove("same_rule").remove("refund_rule").apply()
+        _sameTransactionRule.value = SameTransactionAutoMatchRules.DEFAULT
+        _refundRule.value = RefundAutoMatchRules.DEFAULT
+    }
 
     private fun loadCustomCategories(): List<CustomCategory> {
         val raw = categoryPreferences.getString("categories", null) ?: return emptyList()
@@ -394,10 +424,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     matchType = AutoRuleMatchType.entries.firstOrNull { it.name == item.optString("matchType") } ?: AutoRuleMatchType.CONTAINS,
                     pattern = item.optString("pattern"),
                     action = AutoRuleAction.entries.firstOrNull { it.name == item.optString("action") } ?: AutoRuleAction.SELF_TRANSFER,
+                    direction = AutoRuleDirection.entries.firstOrNull { it.name == item.optString("direction") } ?: AutoRuleDirection.ANY,
                     description = item.optString("description"),
                 )
             }.filter { it.id.isNotBlank() && it.pattern.isNotBlank() }
-                .ifEmpty { AutoRuleDefaults.rules }
         }.getOrElse { AutoRuleDefaults.rules }
     }
 
@@ -407,7 +437,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             array.put(org.json.JSONObject().apply {
                 put("id", rule.id); put("enabled", rule.enabled); put("field", rule.field.name)
                 put("matchType", rule.matchType.name); put("pattern", rule.pattern)
-                put("action", rule.action.name); put("description", rule.description)
+                put("action", rule.action.name); put("direction", rule.direction.name); put("description", rule.description)
             })
         }
         autoRulePreferences.edit().putString("rules", array.toString()).apply()
@@ -673,7 +703,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 退款整理页的批量自动匹配：一次确认确定性候选；候选不唯一/金额不同/额度冲突
      * 保留待核对，没有候选的退款单独显示。写入走与手动确认相同的完整校验。
      */
-    fun autoMatchRefunds(rule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT) {
+    fun autoMatchRefunds(rule: RefundAutoMatchRule = _refundRule.value) {
         val feed = _refundReview.value
         val mode = demoMode.value
         if (feed.loading || feed.autoMatching || feed.busyKey != null || feed.demoMode != mode) return
@@ -778,7 +808,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 整理页的显式「自动匹配」：只写入双向唯一、支付语义可核对的配对；
      * 候选不唯一的记录保持未匹配，等待用户手动核对。
      */
-    fun autoMatchSameTransactions(rule: SameTransactionAutoMatchRule = SameTransactionAutoMatchRules.DEFAULT) {
+    fun autoMatchSameTransactions(rule: SameTransactionAutoMatchRule = _sameTransactionRule.value) {
         val feed = _sameTransactions.value
         val mode = demoMode.value
         if (feed.loading || feed.busy || feed.demoMode != mode) return

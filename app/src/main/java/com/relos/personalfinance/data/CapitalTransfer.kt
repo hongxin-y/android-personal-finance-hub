@@ -34,17 +34,23 @@ object CapitalTransferRules {
     /**
      * 返回「为什么按本金划转排除」的中文理由；不是本金划转时返回 null。
      */
-    fun reason(event: EventWithProvenance): String? = reasonForSummary(
+    fun reason(event: EventWithProvenance): String? {
+        if (isExplicitIncomeCredit(event) || isExplicitExpenseDebit(event)) return null
+        return reasonForSummary(
         transactionType = event.transactionType,
         product = event.product,
         note = event.note,
-    )
+        )
+    }
 
-    fun reason(row: TransactionSummaryRow): String? = reasonForSummary(
-        transactionType = row.transactionType,
-        product = row.product,
-        note = row.note,
-    )
+    fun reason(row: TransactionSummaryRow): String? {
+        if (isExplicitIncomeCredit(row) || isExplicitExpenseDebit(row)) return null
+        return reasonForSummary(
+            transactionType = row.transactionType,
+            product = row.product,
+            note = row.note,
+        )
+    }
 
     fun isCapitalTransfer(event: EventWithProvenance): Boolean = reason(event) != null
 
@@ -95,12 +101,14 @@ object CapitalTransferRules {
         note: String = "",
         sourceCategory: String = "",
         paymentMethod: String = "",
+        direction: String? = null,
     ): String? {
         if (!AutoRuleRegistry.useBuiltInFallback) return null
         val text = listOf(merchant, product, transactionType, note, sourceCategory, paymentMethod)
             .joinToString(" ") { it.trim() }
         if (text.isBlank()) return null
-        if (isExplicitIncomeCredit(merchant, product, transactionType, note, sourceCategory)) return null
+        if (isExplicitIncomeCredit(merchant, product, transactionType, note, sourceCategory, paymentMethod, direction = direction)) return null
+        if (isExplicitExpenseDebit(merchant, product, transactionType, note, sourceCategory, paymentMethod, direction = direction)) return null
         val fundPurchase = PURCHASE_PHRASES.any { text.contains(it) } ||
             (text.contains("基金") && PURCHASE_ACTIONS.any { text.contains(it) })
         if (!fundPurchase) return null
@@ -120,6 +128,7 @@ object CapitalTransferRules {
         note: String = "",
         sourceCategory: String = "",
         paymentMethod: String = "",
+        direction: String? = null,
     ): Boolean {
         val text = listOf(merchant, product, transactionType, note, sourceCategory, paymentMethod)
             .joinToString(" ") { it.trim() }
@@ -127,6 +136,7 @@ object CapitalTransferRules {
         if (AutoRuleRegistry.match(
                 AutoRuleAction.INCOME,
                 RuleFields(merchant, product, note, transactionType, sourceCategory, paymentMethod),
+                direction,
             ) != null
         ) return true
         if (!AutoRuleRegistry.useBuiltInFallback) return false
@@ -141,6 +151,7 @@ object CapitalTransferRules {
         note = event.note,
         sourceCategory = event.sourceCategory,
         paymentMethod = event.paymentMethod,
+        direction = event.direction,
     )
 
     fun isExplicitIncomeCredit(row: TransactionSummaryRow): Boolean = isExplicitIncomeCredit(
@@ -150,6 +161,42 @@ object CapitalTransferRules {
         note = row.note,
         sourceCategory = row.sourceCategory,
         paymentMethod = row.paymentMethod,
+        direction = row.direction,
+    )
+
+    /** 用户规则明确把一笔记录标成支出时，阻止本金/本人互转规则把它收进划转桶。 */
+    fun isExplicitExpenseDebit(
+        merchant: String,
+        product: String,
+        transactionType: String,
+        note: String = "",
+        sourceCategory: String = "",
+        paymentMethod: String = "",
+        direction: String? = null,
+    ): Boolean = AutoRuleRegistry.match(
+        AutoRuleAction.EXPENSE,
+        RuleFields(merchant, product, note, transactionType, sourceCategory, paymentMethod),
+        direction,
+    ) != null
+
+    fun isExplicitExpenseDebit(event: EventWithProvenance): Boolean = isExplicitExpenseDebit(
+        merchant = event.merchant,
+        product = event.product,
+        transactionType = event.transactionType,
+        note = event.note,
+        sourceCategory = event.sourceCategory,
+        paymentMethod = event.paymentMethod,
+        direction = event.direction,
+    )
+
+    fun isExplicitExpenseDebit(row: TransactionSummaryRow): Boolean = isExplicitExpenseDebit(
+        merchant = row.merchant,
+        product = row.product,
+        transactionType = row.transactionType,
+        note = row.note,
+        sourceCategory = row.sourceCategory,
+        paymentMethod = row.paymentMethod,
+        direction = row.direction,
     )
 
     /**

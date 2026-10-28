@@ -1110,10 +1110,13 @@ interface FinanceDao {
         SELECT e.eventId AS eventId, e.providerId AS providerId, e.direction AS direction,
                e.amountDecimal AS amountDecimal, e.currency AS currency, e.status AS status,
                e.eventType AS eventType, e.quality AS quality, e.occurredAtText AS occurredAtText,
-               e.nativeId AS nativeId, e.merchant AS merchant, e.product AS product, e.note AS note,
+               e.nativeId AS nativeId, COALESCE(e.documentId, r.documentId) AS documentId,
+               COALESCE(e.sourceRowNumber, r.rowIndex) AS sourceRowNumber,
+               e.merchant AS merchant, e.product AS product, e.note AS note,
                e.paymentMethod AS paymentMethod, t.decision AS selfTransferDecision,
                e.transactionType AS transactionType, e.sourceCategory AS sourceCategory
         FROM normalized_events e
+        LEFT JOIN raw_records r ON r.rawId = e.rawId
         LEFT JOIN event_transfers t ON t.eventId = e.eventId
         WHERE (:currency = '' OR e.currency = :currency)
           AND (:directionsEmpty = 1 OR e.direction IN (:directions))
@@ -1147,10 +1150,13 @@ interface FinanceDao {
         SELECT e.eventId AS eventId, e.providerId AS providerId, e.direction AS direction,
                e.amountDecimal AS amountDecimal, e.currency AS currency, e.status AS status,
                e.eventType AS eventType, e.quality AS quality, e.occurredAtText AS occurredAtText,
-               e.nativeId AS nativeId, e.merchant AS merchant, e.product AS product, e.note AS note,
+               e.nativeId AS nativeId, COALESCE(e.documentId, r.documentId) AS documentId,
+               COALESCE(e.sourceRowNumber, r.rowIndex) AS sourceRowNumber,
+               e.merchant AS merchant, e.product AS product, e.note AS note,
                e.paymentMethod AS paymentMethod, t.decision AS selfTransferDecision,
                e.transactionType AS transactionType, e.sourceCategory AS sourceCategory
         FROM normalized_events e
+        LEFT JOIN raw_records r ON r.rawId = e.rawId
         LEFT JOIN event_transfers t ON t.eventId = e.eventId
         ORDER BY e.occurredAtText DESC, e.eventId ASC
         LIMIT :scanLimit

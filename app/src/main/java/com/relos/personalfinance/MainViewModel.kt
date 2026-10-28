@@ -98,6 +98,7 @@ private data class TransactionListRequest(
     val filters: TransactionFilters,
     val limit: Int,
     val excludeSelfTransfers: Boolean,
+    val excludeReconciledRefunds: Boolean,
 )
 
 data class MainUiState(
@@ -154,6 +155,7 @@ data class SummarySnapshot(
     val demoMode: Boolean = false,
     val filters: TransactionFilters = TransactionFilters(),
     val excludeSelfTransfers: Boolean = true,
+    val excludeReconciledRefunds: Boolean = false,
     val value: TransactionSummary? = null,
     val loading: Boolean = true,
     val mode: SummaryMode = SummaryMode.PERSONAL,
@@ -231,6 +233,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val displayLimit = MutableStateFlow(200)
     private val _excludeSelfTransfers = MutableStateFlow(readSummaryExclusion(false))
     val excludeSelfTransfers: StateFlow<Boolean> = _excludeSelfTransfers.asStateFlow()
+    private fun refundExclusionPreferenceKey(mode: Boolean) = if (mode) "exclude_reconciled_refunds_demo" else "exclude_reconciled_refunds_main"
+    private fun readReconciledRefundExclusion(mode: Boolean) = summaryPreferences.getBoolean(refundExclusionPreferenceKey(mode), false)
+    private val _excludeReconciledRefunds = MutableStateFlow(readReconciledRefundExclusion(false))
+    val excludeReconciledRefunds: StateFlow<Boolean> = _excludeReconciledRefunds.asStateFlow()
     private val _summaryMode = MutableStateFlow(readSummaryMode(false))
     val summaryMode: StateFlow<SummaryMode> = _summaryMode.asStateFlow()
 
@@ -366,13 +372,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun transactionsFor(mode: Boolean): TransactionRepository = if (mode) demo().transactions else mainTransactions
     private fun reconciliationFor(mode: Boolean): ReconciliationRepository = if (mode) demo().reconciliation else mainReconciliation
 
-    val transactions: StateFlow<TransactionFeed> = combine(demoMode, _filters, displayLimit, _excludeSelfTransfers, _autoRules) { mode, filters, limit, exclude, _ ->
-        TransactionListRequest(mode, filters, limit, exclude)
-    }.flatMapLatest { request ->
+    val transactions: StateFlow<TransactionFeed> = combine(demoMode, _filters, displayLimit, _excludeSelfTransfers, _excludeReconciledRefunds) { mode, filters, limit, exclude, excludeRefunds ->
+        TransactionListRequest(mode, filters, limit, exclude, excludeRefunds)
+    }.combine(_autoRules) { request, _ -> request }.flatMapLatest { request ->
         val mode = request.demo
         val filter = request.filters
         val limit = request.limit
         val exclude = request.excludeSelfTransfers
+        val excludeRefunds = request.excludeReconciledRefunds
         val dao = daoFor(mode)
         combine(
             transactionsFor(mode).observeTransactions(
@@ -380,13 +387,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
                 dateFrom = filter.dateFrom, dateTo = filter.dateTo,
                 // 保留原始结果供编辑和现有状态观察；列表展示用 visibleEvents 应用同一排除规则。
-                excludeSelfTransfers = false, sort = filter.sort.name,
+                excludeSelfTransfers = false, excludeReconciledRefunds = excludeRefunds, sort = filter.sort.name,
             ),
             transactionsFor(mode).observeMatchingCount(
                 filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
                 filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
                 dateFrom = filter.dateFrom, dateTo = filter.dateTo,
                 excludeSelfTransfers = exclude,
+                excludeReconciledRefunds = excludeRefunds,
             ),
             dao.availableMonthsFlow(),
         ) { events, count, months ->
@@ -396,15 +404,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .onStart { emit(TransactionFeed(demoMode = mode, filters = filter, limit = limit)) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionFeed())
 
-    val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _excludeSelfTransfers, _summaryMode, _autoRules) { demo, filter, exclude, mode, _ ->
-        SummarySnapshot(demo, filter, exclude, mode = mode)
-    }.flatMapLatest { request ->
+    val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _excludeSelfTransfers, _excludeReconciledRefunds, _summaryMode) { demo, filter, exclude, excludeRefunds, mode ->
+        SummarySnapshot(demo, filter, exclude, excludeRefunds, mode = mode)
+    }.combine(_autoRules) { request, _ -> request }.flatMapLatest { request ->
         val filter = request.filters
         transactionsFor(request.demoMode).observeSummary(
             filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
             request.excludeSelfTransfers, mode = request.mode,
             merchant = filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
             dateFrom = filter.dateFrom, dateTo = filter.dateTo,
+            excludeReconciledRefunds = request.excludeReconciledRefunds,
         )
             .map { request.copy(value = it, loading = false) }
             .onStart { emit(request) }
@@ -1113,6 +1122,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         summaryPreferences.edit().putBoolean(exclusionPreferenceKey(demoMode.value), enabled).apply()
     }
 
+    fun setExcludeReconciledRefunds(enabled: Boolean) {
+        clearFxConversion()
+        _excludeReconciledRefunds.value = enabled
+        summaryPreferences.edit().putBoolean(refundExclusionPreferenceKey(demoMode.value), enabled).apply()
+    }
+
     fun setSelfTransfer(eventId: String, decision: SelfTransferDecision?) {
         if (_state.value.transferSavingId != null) return
         val mode = demoMode.value
@@ -1488,6 +1503,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 closeReconciliation()
                 demoMode.value = true
                 _excludeSelfTransfers.value = readSummaryExclusion(true)
+                _excludeReconciledRefunds.value = readReconciledRefundExclusion(true)
                 _summaryMode.value = readSummaryMode(true)
                 refundReviewJob?.cancel()
                 _refundReview.value = RefundReviewFeed(demoMode = true)
@@ -1528,6 +1544,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         closeReconciliation()
         demoMode.value = false
         _excludeSelfTransfers.value = readSummaryExclusion(false)
+        _excludeReconciledRefunds.value = readReconciledRefundExclusion(false)
         _summaryMode.value = readSummaryMode(false)
         refundReviewJob?.cancel()
         _refundReview.value = RefundReviewFeed()

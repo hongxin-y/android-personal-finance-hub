@@ -346,6 +346,13 @@ interface FinanceDao {
                    ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
                END <= :dateTo)
            AND (
+                :excludeReconciledRefunds = 0 OR NOT EXISTS (
+                    SELECT 1 FROM event_links rr
+                    WHERE rr.kind = 'REFUND'
+                      AND (rr.primaryEventId = e.eventId OR rr.secondaryEventId = e.eventId)
+                )
+           )
+           AND (
                 :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
                 (COALESCE(t.decision, '') = '' AND (
                     instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
@@ -406,6 +413,7 @@ interface FinanceDao {
         dateTo: String?,
         selfTransferOnly: Boolean,
         excludeSelfTransfers: Boolean,
+        excludeReconciledRefunds: Boolean,
         sort: String,
     ): Flow<List<EventWithProvenance>>
 
@@ -466,6 +474,13 @@ interface FinanceDao {
                    ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
                END <= :dateTo)
            AND (
+                :excludeReconciledRefunds = 0 OR NOT EXISTS (
+                    SELECT 1 FROM event_links rr
+                    WHERE rr.kind = 'REFUND'
+                      AND (rr.primaryEventId = e.eventId OR rr.secondaryEventId = e.eventId)
+                )
+           )
+           AND (
                 :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
                 (COALESCE(t.decision, '') = '' AND (
                     instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
@@ -518,6 +533,7 @@ interface FinanceDao {
         dateTo: String?,
         selfTransferOnly: Boolean,
         excludeSelfTransfers: Boolean,
+        excludeReconciledRefunds: Boolean,
     ): Flow<Int>
 
     /**
@@ -615,6 +631,13 @@ interface FinanceDao {
                    ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
                END <= :dateTo)
            AND (
+                :excludeReconciledRefunds = 0 OR NOT EXISTS (
+                    SELECT 1 FROM event_links rr
+                    WHERE rr.kind = 'REFUND'
+                      AND (rr.primaryEventId = e.eventId OR rr.secondaryEventId = e.eventId)
+                )
+           )
+           AND (
                 :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
                 (COALESCE(t.decision, '') = '' AND (
                     instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
@@ -641,6 +664,7 @@ interface FinanceDao {
         dateFrom: String?,
         dateTo: String?,
         selfTransferOnly: Boolean,
+        excludeReconciledRefunds: Boolean = false,
     ): Flow<List<TransactionSummaryRow>>
 
     /**
@@ -704,6 +728,13 @@ interface FinanceDao {
                    ELSE substr(replace(replace(replace(c.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
                END <= :dateTo)
            AND (
+                :excludeReconciledRefunds = 0 OR NOT EXISTS (
+                    SELECT 1 FROM event_links rr
+                    WHERE rr.kind = 'REFUND'
+                      AND (rr.primaryEventId = c.eventId OR rr.secondaryEventId = c.eventId)
+                )
+           )
+           AND (
                 :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
                 (COALESCE(t.decision, '') = '' AND (
                     instr(c.transactionType, '朝朝宝转入') > 0 OR instr(c.transactionType, '转入朝朝宝') > 0 OR
@@ -730,6 +761,7 @@ interface FinanceDao {
         dateFrom: String?,
         dateTo: String?,
         selfTransferOnly: Boolean,
+        excludeReconciledRefunds: Boolean = false,
     ): Flow<Int>
 
     @Query("SELECT COUNT(*) FROM normalized_events WHERE eventId = :eventId")

@@ -264,6 +264,7 @@ class TransactionRepository(
         dateFrom: String? = null,
         dateTo: String? = null,
         selfTransferOnly: Boolean = false,
+        excludeReconciledRefunds: Boolean = false,
     ): Flow<TransactionSummary> {
         val dao = database.dao()
         val trimmed = search.trim()
@@ -276,11 +277,13 @@ class TransactionRepository(
             dao.reconciledSummaryRowsFlow(
                 providerId, categoryId, month, trimmed,
                 merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
+                excludeReconciledRefunds,
             ),
             dao.refundLinkRowsFlow(),
             dao.reconciledSourceCountFlow(
                 providerId, categoryId, month, trimmed,
                 merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
+                excludeReconciledRefunds,
             ),
         ) { rows, refunds, deduplicatedSources -> SummaryInput(rows, refunds, deduplicatedSources) }
             .map { input ->
@@ -370,6 +373,7 @@ class TransactionRepository(
         dateTo: String? = null,
         selfTransferOnly: Boolean = false,
         excludeSelfTransfers: Boolean = false,
+        excludeReconciledRefunds: Boolean = false,
         sort: String = "TIME_DESC",
     ): Flow<List<EventWithProvenance>> =
         database.dao()
@@ -381,6 +385,7 @@ class TransactionRepository(
                 dateTo?.trim()?.takeUnless { it.isEmpty() },
                 selfTransferOnly,
                 excludeSelfTransfers,
+                excludeReconciledRefunds,
                 sort,
             )
             .map { rows -> withRefundProjection(rows) }
@@ -398,6 +403,7 @@ class TransactionRepository(
         dateTo: String? = null,
         selfTransferOnly: Boolean = false,
         excludeSelfTransfers: Boolean = false,
+        excludeReconciledRefunds: Boolean = false,
     ): Flow<Int> =
         database.dao()
             .reconciledMatchingCountFlow(
@@ -408,6 +414,7 @@ class TransactionRepository(
                 dateTo?.trim()?.takeUnless { it.isEmpty() },
                 selfTransferOnly,
                 excludeSelfTransfers,
+                excludeReconciledRefunds,
             )
             .flowOn(Dispatchers.IO)
 

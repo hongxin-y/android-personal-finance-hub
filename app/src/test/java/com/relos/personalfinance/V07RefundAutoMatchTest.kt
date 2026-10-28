@@ -271,6 +271,37 @@ class V07RefundAutoMatchTest {
     }
 
     @Test
+    fun excludingReconciledRefundsHidesPaymentAndRefundTogether() = runBlocking {
+        val payment = payment("pay-pair", "80.00", "退款配对商店（虚构）", "2026-10-01 12:00:00")
+        val refund = refund("refund-pair", "80.00", "退款配对商店（虚构）", "2026-10-02 12:00:00")
+        insert(payment, refund)
+        reconciliation.confirm(LinkKind.REFUND, payment.eventId, refund.eventId)
+
+        assertEquals(2, transactions.observeTransactions(null, null, null, "", 50).first().size)
+        assertEquals(
+            0,
+            transactions.observeTransactions(
+                null, null, null, "", 50,
+                excludeReconciledRefunds = true,
+            ).first().size,
+        )
+        assertEquals(
+            0,
+            transactions.observeMatchingCount(
+                null, null, null, "",
+                excludeReconciledRefunds = true,
+            ).first(),
+        )
+        assertEquals(
+            0,
+            transactions.observeSummary(
+                null, null, null, "", false,
+                excludeReconciledRefunds = true,
+            ).first().matchingCount,
+        )
+    }
+
+    @Test
     fun partialRefundsWithinRemainingAreAutoMatched() = runBlocking {
         val payment = payment("pay-1", "100.00", "演示商店（虚构）", "2026-10-01 12:00:00")
         val first = refund("refund-1", "20.00", "演示商店（虚构）", "2026-10-02 12:00:00")

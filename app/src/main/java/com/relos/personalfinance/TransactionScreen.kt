@@ -191,6 +191,8 @@ internal fun TransactionsScreen(
     statsLoading: Boolean = false,
     excludeSelfTransfers: Boolean = true,
     onExcludeSelfTransfers: (Boolean) -> Unit = {},
+    excludeReconciledRefunds: Boolean = false,
+    onExcludeReconciledRefunds: (Boolean) -> Unit = {},
     onSelfTransfer: (EventWithProvenance) -> Unit = {},
     summaryMode: SummaryMode = SummaryMode.PERSONAL,
     onSummaryMode: (SummaryMode) -> Unit = {},
@@ -350,7 +352,7 @@ internal fun TransactionsScreen(
         // 用户无需回统计页即可点分类 chip 右侧的 ✕ 清除。
         if (filters.providerId != null || filters.categoryId != null || filters.month != null ||
             filters.dateFrom != null || filters.dateTo != null ||
-            filters.merchant != null || filters.selfTransferOnly || filters.direction != null
+            filters.merchant != null || filters.selfTransferOnly || filters.direction != null || excludeReconciledRefunds
         ) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -410,6 +412,14 @@ internal fun TransactionsScreen(
                         modifier = Modifier.testTag("filter-chip-self-transfer"),
                     )
                 }
+                if (excludeReconciledRefunds) {
+                    FilterChip(
+                        selected = true,
+                        onClick = { onExcludeReconciledRefunds(false) },
+                        label = { Text("排除已匹配退款 ✕") },
+                        modifier = Modifier.testTag("filter-chip-reconciled-refund"),
+                    )
+                }
                 filters.direction?.let { direction ->
                     FilterChip(
                         selected = true,
@@ -440,6 +450,8 @@ internal fun TransactionsScreen(
                 stats, statsLoading, excludeSelfTransfers, onExcludeSelfTransfers, summaryMode, onSummaryMode,
                 scope, fxPanel, onFxOpen, onFxClear, compact,
                 onCompactChange = { compact = SummaryScrollCollapse.toggle(compact); scrollAccumulator[0] = 0f },
+                excludeReconciledRefunds = excludeReconciledRefunds,
+                onExcludeReconciledRefundsChange = onExcludeReconciledRefunds,
             )
         }
         // v0.8 主路径：拖动这条分界线收起/展开统计与筛选（向上拖收起、向下拖展开），

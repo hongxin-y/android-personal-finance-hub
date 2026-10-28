@@ -57,7 +57,8 @@ import java.math.BigDecimal
 internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean, excludeSelfTransfers: Boolean, onExcludeChange: (Boolean) -> Unit,
     mode: SummaryMode = SummaryMode.PERSONAL, onModeChange: (SummaryMode) -> Unit = {}, scopeLabel: String = "当前筛选范围",
     fxPanel: FxPanelState? = null, onFxOpen: () -> Unit = {}, onFxClear: () -> Unit = {},
-    compact: Boolean = false, onCompactChange: (Boolean) -> Unit = {}) {
+    compact: Boolean = false, onCompactChange: (Boolean) -> Unit = {},
+    excludeReconciledRefunds: Boolean = false, onExcludeReconciledRefundsChange: (Boolean) -> Unit = {}) {
     var showScope by remember { mutableStateOf(false) }
     var currencyMenu by remember { mutableStateOf(false) }
     var modeMenu by remember { mutableStateOf(false) }
@@ -111,13 +112,23 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean, exc
                         }
                     }
                 }
-                Row(
-                    Modifier.toggleable(value = excludeSelfTransfers, role = Role.Checkbox, onValueChange = onExcludeChange)
-                        .semantics { contentDescription = "统计排除本人互转" },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = excludeSelfTransfers, onCheckedChange = null)
-                    Text("排除本人互转", style = MaterialTheme.typography.bodySmall)
+                Column(horizontalAlignment = Alignment.End) {
+                    Row(
+                        Modifier.toggleable(value = excludeSelfTransfers, role = Role.Checkbox, onValueChange = onExcludeChange)
+                            .semantics { contentDescription = "统计排除本人互转" },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = excludeSelfTransfers, onCheckedChange = null)
+                        Text("排除本人互转", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(
+                        Modifier.toggleable(value = excludeReconciledRefunds, role = Role.Checkbox, onValueChange = onExcludeReconciledRefundsChange)
+                            .semantics { contentDescription = "统计排除已匹配退款及对应原消费" },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = excludeReconciledRefunds, onCheckedChange = null)
+                        Text("排除已匹配退款对", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
             Text(scopeLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

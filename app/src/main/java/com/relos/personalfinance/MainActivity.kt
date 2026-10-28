@@ -73,6 +73,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val filters by vm.filters.collectAsStateWithLifecycle()
     val rawSummary by vm.summary.collectAsStateWithLifecycle()
     val excludeSelfTransfers by vm.excludeSelfTransfers.collectAsStateWithLifecycle()
+    val excludeReconciledRefunds by vm.excludeReconciledRefunds.collectAsStateWithLifecycle()
     val reconciliation by vm.reconciliation.collectAsStateWithLifecycle()
     val summaryMode by vm.summaryMode.collectAsStateWithLifecycle()
     val rawRefundReview by vm.refundReview.collectAsStateWithLifecycle()
@@ -108,8 +109,8 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val statisticsFx = rawStatisticsFx?.takeIf { it.demoMode == state.demoMode }
     val statistics = if (rawStatistics.demoMode == state.demoMode && rawStatistics.filters == statisticsFilters) rawStatistics
         else StatisticsFeed(state.demoMode, statisticsFilters)
-    val visibleSummary = if (rawSummary.demoMode == state.demoMode && rawSummary.filters == filters && rawSummary.excludeSelfTransfers == excludeSelfTransfers && rawSummary.mode == summaryMode) rawSummary
-        else SummarySnapshot(state.demoMode, filters, excludeSelfTransfers, mode = summaryMode)
+    val visibleSummary = if (rawSummary.demoMode == state.demoMode && rawSummary.filters == filters && rawSummary.excludeSelfTransfers == excludeSelfTransfers && rawSummary.excludeReconciledRefunds == excludeReconciledRefunds && rawSummary.mode == summaryMode) rawSummary
+        else SummarySnapshot(state.demoMode, filters, excludeSelfTransfers, excludeReconciledRefunds, mode = summaryMode)
     val refundReview = if (rawRefundReview.demoMode == state.demoMode) rawRefundReview else RefundReviewFeed(demoMode = state.demoMode)
     val sameTransactions = if (rawSameTransactions.demoMode == state.demoMode) rawSameTransactions
         else SameTransactionFeed(demoMode = state.demoMode)
@@ -172,6 +173,8 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         statsLoading = visibleSummary.loading,
                         excludeSelfTransfers = excludeSelfTransfers,
                         onExcludeSelfTransfers = vm::setExcludeSelfTransfers,
+                        excludeReconciledRefunds = excludeReconciledRefunds,
+                        onExcludeReconciledRefunds = vm::setExcludeReconciledRefunds,
                         onSelfTransfer = { transferEdit = it },
                         summaryMode = summaryMode,
                         onSummaryMode = vm::setSummaryMode,

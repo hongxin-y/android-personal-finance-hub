@@ -240,6 +240,37 @@ class V07RefundAutoMatchTest {
     }
 
     @Test
+    fun closedAlipayPaymentWithRefundSuffixOrderIdIsAutoMatched() = runBlocking {
+        // 支付宝真实导出格式：原支付是基础订单号，退款订单号为
+        // 基础订单号_退款流水号；两边商户和金额相同，原支付状态为交易关闭。
+        val payment = payment(
+            "pay-closed",
+            "222.28",
+            "梓墨**店",
+            "2026-10-26 11:55:14",
+        ).copy(
+            status = "交易关闭",
+            nativeId = "2026102623001114281430561971",
+        )
+        val refund = refund(
+            "refund-closed",
+            "222.28",
+            "梓墨**店",
+            "2026-10-26 11:56:01",
+        ).copy(
+            nativeId = "2026102623001114281430561971_5127384243253088824",
+        )
+        insert(payment, refund)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        assertEquals(1, result.matchedPairs)
+        assertEquals(0, result.skippedConflicts)
+        assertEquals(payment.eventId, db.dao().allEventLinks().single().primaryEventId)
+        assertEquals(refund.eventId, db.dao().allEventLinks().single().secondaryEventId)
+    }
+
+    @Test
     fun partialRefundsWithinRemainingAreAutoMatched() = runBlocking {
         val payment = payment("pay-1", "100.00", "演示商店（虚构）", "2026-10-01 12:00:00")
         val first = refund("refund-1", "20.00", "演示商店（虚构）", "2026-10-02 12:00:00")

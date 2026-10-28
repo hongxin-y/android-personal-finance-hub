@@ -529,13 +529,21 @@ object ReconciliationRules {
         return amount
     }
 
-    /** 支付宝把已退款原订单导出为“交易关闭”时，按同平台、同商户、同币种、同金额放行。 */
+    /**
+     * 支付宝把已退款原订单导出为“交易关闭”时放行。
+     *
+     * 支付宝的原支付订单号通常是基础号，退款流水会在同一基础号后追加
+     * `_退款流水号`；因此这里不能要求两边 nativeId 完全相等，而要比较订单根号。
+     * 根号仍是必要证据，避免把任意“交易关闭”的同商户同金额记录当成原付款。
+     */
     fun refundParentAmountForExactRefundOrder(
         payment: LinkCandidateRow,
         refund: LinkCandidateRow,
     ): BigDecimal? {
         if (payment.direction != "OUT" || !payment.status.contains("关闭") || payment.quality == DataQuality.NEEDS_REVIEW.name) return null
         if (!RefundRecognition.isRefund(refund) || !RefundRecognition.isCompletedRefundStatus(refund.status)) return null
+        if (payment.providerId != refund.providerId) return null
+        if (!sameRefundOrderRoot(payment.nativeId, refund.nativeId)) return null
         if (!payment.currency.equals(refund.currency, ignoreCase = true)) return null
         if (RefundRecognition.normalizedMerchant(payment) != RefundRecognition.normalizedMerchant(refund)) return null
         val paymentAmount = amount(payment.amountDecimal) ?: return null
@@ -547,16 +555,28 @@ object ReconciliationRules {
         payment: TransactionSummaryRow,
         refund: TransactionSummaryRow,
     ): BigDecimal? {
-        val paymentId = payment.nativeId?.trim().orEmpty()
-        val refundId = refund.nativeId?.trim().orEmpty()
-        if (paymentId.isEmpty() || paymentId != refundId) return null
         if (payment.direction != "OUT" || !payment.status.contains("关闭") || payment.quality == DataQuality.NEEDS_REVIEW.name) return null
         if (!RefundRecognition.isRefund(refund) || !RefundRecognition.isCompletedRefundStatus(refund.status)) return null
+        if (payment.providerId != refund.providerId) return null
+        if (!sameRefundOrderRoot(payment.nativeId, refund.nativeId)) return null
         if (!payment.currency.equals(refund.currency, ignoreCase = true)) return null
         if (RefundRecognition.normalizedMerchant(payment) != RefundRecognition.normalizedMerchant(refund)) return null
         val paymentAmount = amount(payment.amountDecimal) ?: return null
         val refundAmount = amount(refund.amountDecimal) ?: return null
         return paymentAmount.takeIf { it.signum() > 0 && it.compareTo(refundAmount) == 0 }
+    }
+
+    /**
+     * 比较支付宝原支付与退款流水的订单根号。
+     * 例如 `ORDER123` 与 `ORDER123_REFUND456` 是同一笔订单；两个空号不放行。
+     */
+    private fun sameRefundOrderRoot(paymentNativeId: String?, refundNativeId: String?): Boolean {
+        val paymentId = paymentNativeId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val refundId = refundNativeId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        fun root(id: String): String = id.substringBefore('_').trim()
+        val paymentRoot = root(paymentId)
+        val refundRoot = root(refundId)
+        return paymentRoot.isNotEmpty() && paymentRoot == refundRoot
     }
 
     /**

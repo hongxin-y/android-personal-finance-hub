@@ -425,14 +425,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val array = org.json.JSONArray(raw)
             (0 until array.length()).mapNotNull { index ->
                 val item = array.optJSONObject(index) ?: return@mapNotNull null
-                AutoRule(
-                    id = item.optString("id"),
+                val id = item.optString("id")
+                val action = AutoRuleAction.entries.firstOrNull { it.name == item.optString("action") } ?: AutoRuleAction.SELF_TRANSFER
+                val matchType = AutoRuleMatchType.entries.firstOrNull { it.name == item.optString("matchType") } ?: AutoRuleMatchType.CONTAINS
+                val oldDirection = AutoRuleDirection.entries.firstOrNull { it.name == item.optString("direction") } ?: AutoRuleDirection.ANY
+                val oldPattern = item.optString("pattern")
+                val oldEnabled = item.optBoolean("enabled", true)
+                val oldField = AutoRuleField.entries.firstOrNull { it.name == item.optString("field") } ?: AutoRuleField.ANY
+                // v0.10 修复旧默认收益规则：它们曾限定为 IN，无法纠正平台导出的 OUT/UNKNOWN；
+                // 旧正则也无法匹配“余额宝—收益发放”中的分隔符。只迁移仍保持原默认文本的规则，
+                // 用户自己改过表达式或禁用规则的配置不被覆盖。
+                val migrated = when {
+                    id == "income-yuebao" && action == AutoRuleAction.INCOME &&
+                        oldPattern == "余额宝收益发放|余额宝收益到账|余额宝收益入账|余额宝收益|余额宝利息" ->
+                        AutoRuleDefaults.rules.first { it.id == id }.copy(enabled = oldEnabled, field = oldField)
+                    id == "income-fund" && action == AutoRuleAction.INCOME &&
+                        oldPattern == "基金分红|基金派息|理财收益" ->
+                        AutoRuleDefaults.rules.first { it.id == id }.copy(enabled = oldEnabled, field = oldField)
+                    else -> null
+                }
+                migrated ?: AutoRule(
+                    id = id,
                     enabled = item.optBoolean("enabled", true),
-                    field = AutoRuleField.entries.firstOrNull { it.name == item.optString("field") } ?: AutoRuleField.ANY,
-                    matchType = AutoRuleMatchType.entries.firstOrNull { it.name == item.optString("matchType") } ?: AutoRuleMatchType.CONTAINS,
-                    pattern = item.optString("pattern"),
-                    action = AutoRuleAction.entries.firstOrNull { it.name == item.optString("action") } ?: AutoRuleAction.SELF_TRANSFER,
-                    direction = AutoRuleDirection.entries.firstOrNull { it.name == item.optString("direction") } ?: AutoRuleDirection.ANY,
+                    field = oldField,
+                    matchType = matchType,
+                    pattern = oldPattern,
+                    action = action,
+                    direction = oldDirection,
                     description = item.optString("description"),
                 )
             }.filter { it.id.isNotBlank() && it.pattern.isNotBlank() }

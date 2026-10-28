@@ -47,8 +47,8 @@ object AutoRuleDefaults {
     val rules: List<AutoRule> = listOf(
         // 收益规则需要能纠正平台把收益导出为 OUT/UNKNOWN 的情况，因此作用方向设为“全部收支”。
         // 余额宝与“收益发放”之间可能有破折号、空格或其它分隔符，规则对此保持容错。
-        AutoRule("income-yuebao", pattern = "余额宝[\\p{P}\\p{Zs}·_-]*(?:收益发放|收益到账|收益入账|收益派发|收益|利息)", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.INCOME, direction = AutoRuleDirection.ANY, description = "收益语义：余额宝收益发放/到账始终记为收入，可纠正账单错误方向"),
-        AutoRule("income-fund", pattern = "(?:基金分红|基金派息|理财收益|基金收益|理财利息)", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.INCOME, direction = AutoRuleDirection.ANY, description = "收益语义：基金/理财收益与本金划转分开"),
+        AutoRule("income-yuebao", pattern = "余额宝.{0,32}(?:收益发放|收益到账|收益入账|收益派发|收益|利息)", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.INCOME, direction = AutoRuleDirection.ANY, description = "收益语义：余额宝收益发放/到账始终记为收入，可纠正账单错误方向"),
+        AutoRule("income-fund", pattern = "(?:分红|派息|收益发放|收益到账|收益入账|理财收益|利息发放|利息到账)", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.INCOME, direction = AutoRuleDirection.ANY, description = "收益语义：基金/理财收益与本金划转分开"),
         AutoRule("self-chaochao", pattern = "(朝朝宝.*(转入|转出)|(转入|转出).*朝朝宝)(?!.*(手续费|收益|利息))", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.SELF_TRANSFER, description = "朝朝宝转入/转出"),
         AutoRule("self-fund-action", pattern = "基金", matchType = AutoRuleMatchType.CONTAINS, field = AutoRuleField.ANY, action = AutoRuleAction.SELF_TRANSFER, description = "基金本金动作由本地识别器进一步判断"),
     )

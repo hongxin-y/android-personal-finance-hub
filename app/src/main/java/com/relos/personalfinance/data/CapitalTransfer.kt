@@ -111,12 +111,15 @@ object CapitalTransferRules {
         if (isExplicitExpenseDebit(merchant, product, transactionType, note, sourceCategory, paymentMethod, direction = direction)) return null
         val fundPurchase = PURCHASE_PHRASES.any { text.contains(it) } ||
             (text.contains("基金") && PURCHASE_ACTIONS.any { text.contains(it) })
-        if (!fundPurchase) return null
+        // 明确的银证/黄金账户本金动作与余额宝转银行卡，是本金在账户或投资账户之间移动。
+        // 基金申赎/买卖由上面的基金动作规则覆盖。收益、分红、利息已在上方收入保护中排除。
+        val investmentTransfer = INVESTMENT_TRANSFER_PHRASES.any { text.contains(it) }
+        if (!fundPurchase && !investmentTransfer) return null
         val antWealth = text.contains("蚂蚁财富") || text.contains("蚂蚁基金")
         return if (antWealth) {
-            "蚂蚁财富基金申购视为本人账户互转（现金转入投资账户）"
+            "蚂蚁财富投资本金动作视为本人账户互转（现金在账户之间移动）"
         } else {
-            "基金申购/买入视为本人账户互转（现金转入投资账户）"
+            "投资/理财本金动作视为本人账户互转（现金在账户之间移动）"
         }
     }
 
@@ -275,7 +278,7 @@ object CapitalTransferRules {
         "购买基金", "基金申购", "申购基金", "基金认购", "认购基金", "买入基金",
     )
 
-    private val PURCHASE_ACTIONS = listOf("购买", "申购", "认购", "买入", "定投", "赎回", "卖出", "转换")
+    private val PURCHASE_ACTIONS = listOf("购买", "申购", "认购", "买入", "定投", "赎回", "卖出", "转换", "转入", "转出", "充值", "提现")
 
     private val INCOME_CREDIT_PHRASES = listOf(
         "收益发放", "收益到账", "收益入账", "收益派发", "利息发放", "利息到账",
@@ -301,13 +304,19 @@ object CapitalTransferRules {
 
     /** 本金产品名（只在「商品说明」里出现时才参与第 4 条拆分字段判定）。 */
     private val PRODUCT_NAMES = listOf(
-        "朝朝宝", "余额宝", "零钱通", "基金", "理财", "证券", "存管",
+        "朝朝宝", "余额宝", "零钱通", "基金", "理财", "证券", "存管", "黄金",
     )
 
     /** 本金动作词（第 4 条拆分字段判定用；单出现不构成本金）。 */
     private val ACTION_WORDS = listOf(
-        "转入", "转出", "申购", "赎回", "认购", "买入", "卖出", "取出", "存入", "转存",
+        "转入", "转出", "购买", "申购", "赎回", "认购", "买入", "卖出", "取出", "存入", "转存",
         "充值", "提现",
+    )
+
+    /** 银证/黄金账户流水的摘要没有统一产品列，单独列出明确的本金动作。 */
+    private val INVESTMENT_TRANSFER_PHRASES = listOf(
+        "银证转账", "第三方存管", "黄金账户份额购买", "黄金账户份额卖出",
+        "黄金账户购买", "黄金账户卖出", "余额宝转出到银行卡", "余额宝转入银行卡", "转出到银行卡",
     )
 
     /**
@@ -347,6 +356,10 @@ object CapitalTransferRules {
         Rule(
             label = "银证转账",
             phrases = listOf("银证转账", "银期转账", "证券转银行", "银行转证券", "三方存管转账"),
+        ),
+        Rule(
+            label = "黄金账户本金动作",
+            phrases = listOf("黄金账户份额购买", "黄金账户份额卖出", "黄金账户购买", "黄金账户卖出"),
         ),
         Rule(
             label = "信用卡还款",

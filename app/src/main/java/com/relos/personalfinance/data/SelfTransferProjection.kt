@@ -113,16 +113,16 @@ object SelfTransferProjection {
             val selfRuleAllowed = incomeRule == null && expenseRule == null
             val customSelf = if (selfRuleAllowed) AutoRuleRegistry.match(AutoRuleAction.SELF_TRANSFER, fields, direction) else null
             customSelf?.let { "自动规则「${it.id}」：${it.description.ifBlank { it.action.label }}" }
-                ?: if (selfRuleAllowed) CapitalTransferRules.chaoChaoBaoSelfTransferReason(transactionType, product) else null
-            ?: if (selfRuleAllowed) CapitalTransferRules.investmentPurchaseSelfTransferReason(
-                merchant = merchant,
-                product = product,
-                transactionType = transactionType,
-                note = note,
-                sourceCategory = sourceCategory,
-                paymentMethod = paymentMethod,
-                direction = direction,
-            ) else null
+                ?: (if (selfRuleAllowed) CapitalTransferRules.chaoChaoBaoSelfTransferReason(transactionType, product) else null)
+                ?: (if (selfRuleAllowed) CapitalTransferRules.investmentPurchaseSelfTransferReason(
+                    merchant = merchant,
+                    product = product,
+                    transactionType = transactionType,
+                    note = note,
+                    sourceCategory = sourceCategory,
+                    paymentMethod = paymentMethod,
+                    direction = direction,
+                ) else null)
         },
     )
 

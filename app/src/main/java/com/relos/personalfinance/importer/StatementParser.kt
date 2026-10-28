@@ -1,6 +1,7 @@
 package com.relos.personalfinance.importer
 
 import com.relos.personalfinance.data.CategoryOrigin
+import com.relos.personalfinance.data.CapitalTransferRules
 import com.relos.personalfinance.data.DataQuality
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.RawRowStatus
@@ -297,11 +298,7 @@ object StatementParser {
                 else -> null
             }
         }
-        val direction = markerDirection ?: signedDirection ?: "UNKNOWN"
-        if (direction == "UNKNOWN") {
-            warnings += "第 $rowIndex 行无法判断收支方向，已保留为待复核记录"
-            needsReview = true
-        }
+        var direction = markerDirection ?: signedDirection ?: "UNKNOWN"
         val currencyResolution = resolveCurrency(values, rowIndex, warnings)
         if (currencyResolution.needsReview) needsReview = true
         val nativeId = resolveNativeId(first(values, *NATIVE_ID_HEADERS), rowIndex, warnings)
@@ -315,6 +312,34 @@ object StatementParser {
         }
         // 展示元数据：只从明确的展示列取值，占位符归一化为空；绝不把订单号/文件名当商户。
         val metadata = readMetadata(values, nativeId)
+        // “不计收支”类账单常把收益记录导出为 UNKNOWN。已明确命中收入/支出规则时，
+        // 规则本身就是方向证据：用它修正方向，并避免把这条确定收益错误降级为待复核。
+        val explicitIncome = CapitalTransferRules.isExplicitIncomeCredit(
+            merchant = metadata.merchant,
+            product = metadata.product,
+            transactionType = metadata.transactionType,
+            note = metadata.note,
+            sourceCategory = metadata.sourceCategory,
+            paymentMethod = metadata.paymentMethod,
+            direction = direction,
+        )
+        val explicitExpense = CapitalTransferRules.isExplicitExpenseDebit(
+            merchant = metadata.merchant,
+            product = metadata.product,
+            transactionType = metadata.transactionType,
+            note = metadata.note,
+            sourceCategory = metadata.sourceCategory,
+            paymentMethod = metadata.paymentMethod,
+            direction = direction,
+        )
+        when {
+            explicitIncome -> direction = "IN"
+            explicitExpense -> direction = "OUT"
+            direction == "UNKNOWN" -> {
+                warnings += "第 $rowIndex 行无法判断收支方向，已保留为待复核记录"
+                needsReview = true
+            }
+        }
         val suggestion = TransactionClassifier.classify(
             merchant = metadata.merchant,
             product = metadata.product,

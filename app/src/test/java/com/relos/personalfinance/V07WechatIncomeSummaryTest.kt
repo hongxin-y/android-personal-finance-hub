@@ -39,7 +39,7 @@ import java.io.File
  * 本测试锁定修复后的口径，并同时锁住不能被放松的边界：
  * - 只有**方向 IN + 微信/支付宝 + 明确入账措辞**才算收入；
  * - 方向 UNKNOWN（账单收/支为「/」）与待复核质量一律不计；
- * - 待入账 / 已转账等未完成或出账措辞不计（不把转账给他人凭空变成支出）；
+ * - 待入账等未完成措辞不计；微信明确「已转账」的出账视为已发生支出；
  * - 本人互转勾选、资本划转、已确认退款抵扣、跨来源同笔去重的口径不变。
  *
  * 全部为虚构合成账单，不对应任何真实账户或交易。
@@ -100,17 +100,17 @@ class V07WechatIncomeSummaryTest {
                 WechatRow("2026-10-04 09:00:00", "微信转账", "示例收款人丙（虚构）", "/", "50.00", "/", "已存入零钱", "wx-unknown-direction"),
                 // 未完成措辞：待入账。
                 WechatRow("2026-10-05 09:00:00", "微信转账", "示例收款人丁（虚构）", "收入", "60.00", "/", "待入账", "wx-pending"),
-                // 出账方向的「已转账」仍按未完成处理，不凭空变成支出。
+                // 微信账单的「已转账」是已完成出账，应计入支出。
                 WechatRow("2026-10-06 09:00:00", "微信转账", "示例收款人戊（虚构）", "支出", "70.00", "零钱", "已转账", "wx-out-transfer"),
             ),
         )
 
         val summary = summary()
 
-        // 全部被排除时不产生任何币种合计行，收入/支出都必须是 0。
+        // 未知方向与待入账仍不计；已转账出账要计入支出。
         assertEquals("0.00", incomeOf(summary))
-        assertEquals("0.00", expenseOf(summary))
-        assertEquals(3, summary.excludedUncertainCount)
+        assertEquals("70.00", expenseOf(summary))
+        assertEquals(2, summary.excludedUncertainCount)
     }
 
     @Test

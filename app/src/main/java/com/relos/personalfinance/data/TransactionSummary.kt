@@ -503,10 +503,17 @@ object StatementFlowEligibility {
     const val CMB_ABSENT_STATUS = "未知"
 
     fun evaluate(row: TransactionSummaryRow): EligibleFlow? {
-        if (row.quality == DataQuality.NEEDS_REVIEW.name) return null
+        val explicitIncome = CapitalTransferRules.isExplicitIncomeCredit(row)
+        val explicitExpense = CapitalTransferRules.isExplicitExpenseDebit(row)
+        // 旧版本已落库的支付宝/微信收益行可能因“收/支=不计收支”被标成
+        // UNKNOWN + NEEDS_REVIEW。明确收益/支出规则可以修正的仅是方向问题；
+        // 日期、币种等其它待复核原因仍然保持不计入。
+        if (row.quality == DataQuality.NEEDS_REVIEW.name &&
+            !(row.direction == "UNKNOWN" && (explicitIncome || explicitExpense))
+        ) return null
         val direction = when {
-            CapitalTransferRules.isExplicitIncomeCredit(row) -> FlowDirection.IN
-            CapitalTransferRules.isExplicitExpenseDebit(row) -> FlowDirection.OUT
+            explicitIncome -> FlowDirection.IN
+            explicitExpense -> FlowDirection.OUT
             row.direction == "IN" -> FlowDirection.IN
             row.direction == "OUT" -> FlowDirection.OUT
             else -> return null
@@ -526,7 +533,10 @@ object StatementFlowEligibility {
             // 唯一例外：招行文件没有状态列时按已发生的银行流水计入。
             return row.providerId == ProviderKey.CMB.name && status == CMB_ABSENT_STATUS
         }
-        if (!isExplicitlyCompleted(status) && !isWalletInflowCompleted(row, status, direction)) return false
+        if (!isExplicitlyCompleted(status) &&
+            !isWalletInflowCompleted(row, status, direction) &&
+            !isWalletOutflowCompleted(row, status, direction)
+        ) return false
         val refundWording = status.contains("退款") || row.eventType == "REFUND"
         if (refundWording && direction != FlowDirection.IN) return false
         return true
@@ -550,6 +560,17 @@ object StatementFlowEligibility {
         val text = status.trim()
         if (text.isEmpty() || containsContradictoryWording(text)) return false
         return text in WALLET_INFLOW_COMPLETED
+    }
+
+    /** 微信账单把已完成的扫码/转账出账写成「已转账」，这是已发生的支出。 */
+    fun isWalletOutflowCompleted(
+        row: TransactionSummaryRow,
+        status: String,
+        direction: FlowDirection,
+    ): Boolean {
+        if (direction != FlowDirection.OUT) return false
+        if (row.providerId != ProviderKey.WECHAT.name && row.providerId != ProviderKey.ALIPAY.name) return false
+        return status.trim() == "已转账"
     }
 
     /**

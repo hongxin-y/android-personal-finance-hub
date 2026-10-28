@@ -273,6 +273,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSameTransactionRule(rule: SameTransactionAutoMatchRule) {
         reconciliationRulePreferences.edit().putString("same_rule", rule.name).apply()
         _sameTransactionRule.value = rule
+        if (_state.value.tab == FinanceTab.ORGANIZE) refreshSameTransactions()
     }
 
     fun setRefundRule(rule: RefundAutoMatchRule) {
@@ -284,6 +285,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reconciliationRulePreferences.edit().remove("same_rule").remove("refund_rule").apply()
         _sameTransactionRule.value = SameTransactionAutoMatchRules.DEFAULT
         _refundRule.value = RefundAutoMatchRules.DEFAULT
+        if (_state.value.tab == FinanceTab.ORGANIZE) refreshSameTransactions()
     }
 
     private fun loadCustomCategories(): List<CustomCategory> {

@@ -125,6 +125,9 @@ data class TransactionFilters(
     val providerId: String? = null,
     val categoryId: String? = null,
     val month: String? = null,
+    /** 闭区间日期筛选；统计页点击某一天查看明细时使用。 */
+    val dateFrom: String? = null,
+    val dateTo: String? = null,
     val search: String = "",
     /** v0.9：收支方向筛选，null = 全部，IN = 仅收入，OUT = 仅支出。 */
     val direction: String? = null,
@@ -347,12 +350,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             transactionsFor(mode).observeTransactions(
                 filter.providerId, filter.categoryId, filter.month, filter.search.trim(), limit,
                 filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
+                dateFrom = filter.dateFrom, dateTo = filter.dateTo,
                 // 保留原始结果供编辑和现有状态观察；列表展示用 visibleEvents 应用同一排除规则。
                 excludeSelfTransfers = false, sort = filter.sort.name,
             ),
             transactionsFor(mode).observeMatchingCount(
                 filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
                 filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
+                dateFrom = filter.dateFrom, dateTo = filter.dateTo,
                 excludeSelfTransfers = exclude,
             ),
             dao.availableMonthsFlow(),
@@ -371,6 +376,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
             request.excludeSelfTransfers, mode = request.mode,
             merchant = filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
+            dateFrom = filter.dateFrom, dateTo = filter.dateTo,
         )
             .map { request.copy(value = it, loading = false) }
             .onStart { emit(request) }
@@ -509,6 +515,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openTransactionsForCategory(category: String) {
         val id = category.trim().ifBlank { return }
         changeFilters(TransactionFilters(categoryId = id))
+        _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
+    }
+
+    /** 从统计热力图打开某个自然日的完整账单明细。 */
+    fun openTransactionsForDate(date: String) {
+        val normalized = date.trim().ifBlank { return }
+        changeFilters(TransactionFilters(dateFrom = normalized, dateTo = normalized))
         _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
     }
 

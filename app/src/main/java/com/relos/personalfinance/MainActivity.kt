@@ -193,6 +193,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                             onReset = vm::resetStatisticsFilters,
                             onOpenMerchant = vm::openTransactionsForMerchant,
                             onOpenCategory = vm::openTransactionsForCategory,
+                            onOpenDate = vm::openTransactionsForDate,
                             customCategories = customCategories,
                             onFxOpen = {
                                 statisticsFxOpen = true

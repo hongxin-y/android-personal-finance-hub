@@ -94,6 +94,7 @@ internal fun StatisticsScreen(
     onReset: () -> Unit,
     onOpenMerchant: (String) -> Unit,
     onOpenCategory: (String) -> Unit = {},
+    onOpenDate: (String) -> Unit = {},
     onFxOpen: () -> Unit = {},
     onOpenMerchantConfig: () -> Unit = {},
     customCategories: List<CustomCategory> = emptyList(),
@@ -155,6 +156,7 @@ internal fun StatisticsScreen(
                 dateRange = feed.dateRange,
                 loading = feed.loading,
                 filters = filters,
+                onOpenDate = onOpenDate,
             )
         }
         item {
@@ -606,7 +608,13 @@ private fun heatmapColor(day: HeatmapCell?, metric: StatisticsHeatmapMetric): Co
 }
 
 @Composable
-private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateRange?, loading: Boolean, filters: StatisticsFilters) {
+private fun HeatmapCard(
+    snapshot: StatisticsSnapshot,
+    dateRange: StatisticsDateRange?,
+    loading: Boolean,
+    filters: StatisticsFilters,
+    onOpenDate: (String) -> Unit,
+) {
     val heatmapRange = filters.resolvedHeatmapRange(LocalDate.now(), dateRange)
     val heatmap = remember(snapshot, heatmapRange, filters.heatmapMetric, filters.heatmapCurrency) {
         StatisticsHeatmapBuilder.build(snapshot.days, heatmapRange, metric = filters.heatmapMetric, currency = filters.heatmapCurrency ?: snapshot.currencies.firstOrNull()?.currency)
@@ -685,7 +693,12 @@ private fun HeatmapCard(snapshot: StatisticsSnapshot, dateRange: StatisticsDateR
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { selectedDay = null }) { Text("关闭") } },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = { onOpenDate(day.date); selectedDay = null }) { Text("查看当日明细") }
+                    TextButton(onClick = { selectedDay = null }) { Text("关闭") }
+                }
+            },
         )
     }
 }
@@ -815,8 +828,15 @@ private fun GroupChartCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            val maxValue = groups.maxOfOrNull { groupMetric(it, metric).abs() } ?: BigDecimal.ZERO
-            val visibleGroups = if (showAllGroups) groups else groups.take(12)
+            // 分组顺序必须跟随当前指标。之前复用了“支出优先”的快照顺序，切换到收入后
+            // 仍按支出排序，导致最大收入被挤到列表末尾。
+            val orderedGroups = groups.sortedWith(
+                compareByDescending<StatisticsGroup> { groupMetric(it, metric).abs() }
+                    .thenByDescending { it.includedCount }
+                    .thenBy { it.key },
+            )
+            val maxValue = orderedGroups.maxOfOrNull { groupMetric(it, metric).abs() } ?: BigDecimal.ZERO
+            val visibleGroups = if (showAllGroups) orderedGroups else orderedGroups.take(12)
             visibleGroups.forEach { group ->
                 GroupBar(
                     group = group,
@@ -833,7 +853,7 @@ private fun GroupChartCard(
             if (groups.size > 12) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (showAllGroups) "已显示全部 ${groups.size} 个分组。" else "只显示金额最高的 12 个分组（共 ${groups.size} 个）。",
+                        if (showAllGroups) "已显示全部 ${groups.size} 个分组。" else "只显示${metric.label}最高的 12 个分组（共 ${groups.size} 个）。",
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -851,7 +871,6 @@ private fun GroupChartCard(
     }
 }
 
-@Composable
 private fun groupMetric(group: StatisticsGroup, metric: StatisticsChartMetric): BigDecimal = when (metric) {
     StatisticsChartMetric.INCOME -> group.primaryIncome
     StatisticsChartMetric.EXPENSE -> group.primaryExpense

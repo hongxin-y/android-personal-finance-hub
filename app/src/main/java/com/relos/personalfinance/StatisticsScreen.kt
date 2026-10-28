@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -73,6 +74,16 @@ import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+
+private enum class StatisticsChartSortMode(val label: String) {
+    ABSOLUTE("绝对值"),
+    SIGNED("相对值"),
+}
+
+private enum class StatisticsChartSortOrder(val label: String) {
+    ASCENDING("正序（小→大）"),
+    DESCENDING("逆序（大→小）"),
+}
 
 /**
  * v0.8 独立统计页（底部导航「统计」）。
@@ -782,6 +793,8 @@ private fun GroupChartCard(
     customCategories: List<CustomCategory> = emptyList(),
 ) {
     var metric by remember { mutableStateOf(StatisticsChartMetric.EXPENSE) }
+    var sortMode by rememberSaveable(mode, metric) { mutableStateOf(StatisticsChartSortMode.ABSOLUTE) }
+    var sortOrder by rememberSaveable(mode, metric, sortMode) { mutableStateOf(StatisticsChartSortOrder.DESCENDING) }
     var showAllGroups by rememberSaveable(mode, metric) { mutableStateOf(false) }
     val groups: List<StatisticsGroup> =
         when (mode) {
@@ -821,6 +834,30 @@ private fun GroupChartCard(
                     )
                 }
             }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("排序", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                StatisticsChartSortMode.entries.forEach { item ->
+                    FilterChip(
+                        selected = sortMode == item,
+                        onClick = { sortMode = item },
+                        label = { Text(item.label, fontSize = 11.sp) },
+                        modifier = Modifier.testTag("statistics-chart-sort-mode-${item.name}"),
+                    )
+                }
+                StatisticsChartSortOrder.entries.forEach { item ->
+                    FilterChip(
+                        selected = sortOrder == item,
+                        onClick = { sortOrder = item },
+                        label = { Text(item.label, fontSize = 11.sp) },
+                        modifier = Modifier.testTag("statistics-chart-sort-order-${item.name}"),
+                    )
+                }
+            }
+            Text(
+                "柱子以 0 为中线：负数向左、正数向右；金额标签始终保留正负号。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (groups.isEmpty()) {
                 Text(
                     "没有可汇总的分组：换个时间段或清空筛选试试。",
@@ -828,14 +865,21 @@ private fun GroupChartCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            // 分组顺序必须跟随当前指标。之前复用了“支出优先”的快照顺序，切换到收入后
-            // 仍按支出排序，导致最大收入被挤到列表末尾。
+            // 分组顺序跟随当前指标和排序口径：绝对值模式按柱长排序，相对值模式按带符号数值排序。
             val orderedGroups = groups.sortedWith(
-                compareByDescending<StatisticsGroup> { groupMetric(it, metric).abs() }
-                    .thenByDescending { it.includedCount }
-                    .thenBy { it.key },
+                Comparator { left, right ->
+                    val leftAmount = chartMetricAmount(left, metric)
+                    val rightAmount = chartMetricAmount(right, metric)
+                    val primary = when (sortMode) {
+                        StatisticsChartSortMode.ABSOLUTE -> leftAmount.abs().compareTo(rightAmount.abs())
+                        StatisticsChartSortMode.SIGNED -> leftAmount.compareTo(rightAmount)
+                    }
+                    val directed = if (sortOrder == StatisticsChartSortOrder.ASCENDING) primary else -primary
+                    if (directed != 0) directed
+                    else right.includedCount.compareTo(left.includedCount).takeIf { it != 0 } ?: left.key.compareTo(right.key)
+                },
             )
-            val maxValue = orderedGroups.maxOfOrNull { groupMetric(it, metric).abs() } ?: BigDecimal.ZERO
+            val maxValue = orderedGroups.maxOfOrNull { chartMetricAmount(it, metric).abs() } ?: BigDecimal.ZERO
             val visibleGroups = if (showAllGroups) orderedGroups else orderedGroups.take(12)
             visibleGroups.forEach { group ->
                 GroupBar(
@@ -853,7 +897,7 @@ private fun GroupChartCard(
             if (groups.size > 12) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (showAllGroups) "已显示全部 ${groups.size} 个分组。" else "只显示${metric.label}最高的 12 个分组（共 ${groups.size} 个）。",
+                        if (showAllGroups) "已显示全部 ${groups.size} 个分组。" else "只显示当前排序下前 12 个分组（共 ${groups.size} 个）。",
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -871,22 +915,16 @@ private fun GroupChartCard(
     }
 }
 
-private fun groupMetric(group: StatisticsGroup, metric: StatisticsChartMetric): BigDecimal = when (metric) {
+private fun chartMetricAmount(group: StatisticsGroup, metric: StatisticsChartMetric): BigDecimal = when (metric) {
     StatisticsChartMetric.INCOME -> group.primaryIncome
-    StatisticsChartMetric.EXPENSE -> group.primaryExpense
+    StatisticsChartMetric.EXPENSE -> group.primaryExpense.negate()
     StatisticsChartMetric.NET_INCOME -> group.primaryIncome.subtract(group.primaryExpense)
 }
 
 @Composable
 private fun GroupBar(group: StatisticsGroup, metric: StatisticsChartMetric, maxValue: BigDecimal, onClick: (() -> Unit)?, label: String = group.label) {
     val primary = group.amounts.firstOrNull()
-    val amount = primary?.let {
-        when (metric) {
-            StatisticsChartMetric.INCOME -> BigDecimal(it.incomeDecimal)
-            StatisticsChartMetric.EXPENSE -> BigDecimal(it.expenseDecimal)
-            StatisticsChartMetric.NET_INCOME -> BigDecimal(it.incomeDecimal).subtract(BigDecimal(it.expenseDecimal))
-        }
-    } ?: BigDecimal.ZERO
+    val amount = chartMetricAmount(group, metric)
     val fraction = StatisticsCalculator.barFraction(amount.abs(), maxValue)
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -898,24 +936,35 @@ private fun GroupBar(group: StatisticsGroup, metric: StatisticsChartMetric, maxV
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                "${group.includedCount} 笔" + (primary?.let { " · ${it.currency} ${metric.label} ${TransactionSummaryCalculator.formatDecimal(amount)}" } ?: ""),
+                "${group.includedCount} 笔" + (primary?.let { " · ${it.currency} ${metric.label} ${signedCurrencyAmount(amount.toPlainString(), it.currency)}" } ?: ""),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Box(
-            Modifier.fillMaxWidth().height(8.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp)),
-        ) {
-            if (fraction > 0f) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(fraction.coerceIn(0.02f, 1f))
-                        .height(8.dp)
-                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp)),
-                )
+        Box(Modifier.fillMaxWidth().height(10.dp)) {
+            Row(
+                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterEnd) {
+                    if (amount.signum() < 0 && fraction > 0f) {
+                        Box(
+                            Modifier.fillMaxWidth(fraction.coerceIn(0.02f, 1f)).fillMaxHeight()
+                                .background(Color(0xFFE05A5A), RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)),
+                        )
+                    }
+                }
+                Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.onSurfaceVariant))
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                    if (amount.signum() >= 0 && fraction > 0f) {
+                        Box(
+                            Modifier.fillMaxWidth(fraction.coerceIn(0.02f, 1f)).fillMaxHeight()
+                                .background(Color(0xFF63D6A1), RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)),
+                        )
+                    }
+                }
             }
         }
         if (group.amounts.size > 1) {
@@ -923,10 +972,10 @@ private fun GroupBar(group: StatisticsGroup, metric: StatisticsChartMetric, maxV
                 group.amounts.drop(1).joinToString(" · ") { other ->
                     val otherAmount = when (metric) {
                         StatisticsChartMetric.INCOME -> BigDecimal(other.incomeDecimal)
-                        StatisticsChartMetric.EXPENSE -> BigDecimal(other.expenseDecimal)
+                        StatisticsChartMetric.EXPENSE -> BigDecimal(other.expenseDecimal).negate()
                         StatisticsChartMetric.NET_INCOME -> BigDecimal(other.incomeDecimal).subtract(BigDecimal(other.expenseDecimal))
                     }
-                    "${other.currency} ${metric.label} ${TransactionSummaryCalculator.formatDecimal(otherAmount)}"
+                    "${other.currency} ${metric.label} ${signedCurrencyAmount(otherAmount.toPlainString(), other.currency)}"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

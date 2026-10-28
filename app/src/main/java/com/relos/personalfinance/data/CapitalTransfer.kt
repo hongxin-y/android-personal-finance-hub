@@ -63,6 +63,7 @@ object CapitalTransferRules {
      * [SelfTransferProjection.excludedFromSummary] 按口径决定。
      */
     fun chaoChaoBaoSelfTransferReason(transactionType: String, product: String): String? {
+        if (!AutoRuleRegistry.useBuiltInFallback) return null
         val structured = "${transactionType.trim()} ${product.trim()}".trim()
         if (structured.isEmpty()) return null
         val independent = structured.replace(UNSPLIT_AMOUNT_WORDING, "")
@@ -95,6 +96,7 @@ object CapitalTransferRules {
         sourceCategory: String = "",
         paymentMethod: String = "",
     ): String? {
+        if (!AutoRuleRegistry.useBuiltInFallback) return null
         val text = listOf(merchant, product, transactionType, note, sourceCategory, paymentMethod)
             .joinToString(" ") { it.trim() }
         if (text.isBlank()) return null
@@ -127,6 +129,7 @@ object CapitalTransferRules {
                 RuleFields(merchant, product, note, transactionType, sourceCategory, paymentMethod),
             ) != null
         ) return true
+        if (!AutoRuleRegistry.useBuiltInFallback) return false
         if (FEE_WORDS.any { text.contains(it) }) return false
         return INCOME_CREDIT_PHRASES.any { text.contains(it) }
     }

@@ -46,8 +46,12 @@ object AutoRuleDefaults {
 /** 进程内规则快照；由 ViewModel 从 SharedPreferences 加载并在编辑后更新。 */
 object AutoRuleRegistry {
     @Volatile var rules: List<AutoRule> = AutoRuleDefaults.rules
+    @Volatile var useBuiltInFallback: Boolean = true
 
-    fun replace(value: List<AutoRule>) { rules = value }
+    fun replace(value: List<AutoRule>, useFallback: Boolean = true) {
+        rules = value
+        useBuiltInFallback = useFallback
+    }
 
     fun match(action: AutoRuleAction, fields: RuleFields): AutoRule? =
         rules.firstOrNull { it.enabled && it.action == action && it.matches(fields) }

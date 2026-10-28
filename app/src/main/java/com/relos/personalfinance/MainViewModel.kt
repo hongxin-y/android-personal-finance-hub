@@ -335,7 +335,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatisticsFeed())
 
     init {
-        AutoRuleRegistry.replace(_autoRules.value)
+        AutoRuleRegistry.replace(_autoRules.value, useFallback = !autoRulePreferences.contains("rules"))
         enrichTransactions(false)
     }
 
@@ -369,7 +369,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             })
         }
         autoRulePreferences.edit().putString("rules", array.toString()).apply()
-        AutoRuleRegistry.replace(rules)
+        AutoRuleRegistry.replace(rules, useFallback = false)
         _autoRules.value = rules
     }
 

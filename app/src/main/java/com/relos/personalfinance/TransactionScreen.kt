@@ -309,6 +309,8 @@ internal fun TransactionsScreen(
                             .testTag("filter-self-transfer-toggle")
                             .semantics { contentDescription = "只看本人互转（含朝朝宝转入转出）" },
                     )
+                    // 给横向筛选条留出末端缓冲，最后一个筛选项不会只露出半个胶囊。
+                    Spacer(Modifier.width(12.dp))
                 }
             }
             IconButton(onClick = { searchOpen = !searchOpen }, modifier = Modifier.semantics { contentDescription = "搜索交易" }) {

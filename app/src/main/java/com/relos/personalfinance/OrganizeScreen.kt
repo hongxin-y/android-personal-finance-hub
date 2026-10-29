@@ -101,8 +101,9 @@ internal fun OrganizeScreen(
 ) {
     var mode by remember { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
     Column(Modifier.fillMaxSize()) {
+        // 页面切换与配置入口分两层，避免用户把四个入口误认为同级 Tab。
         Row(
-            // 四个入口在窄屏上会超过一行；保留单行层级并允许横向滑动，避免规则入口被截断。
+            // 窄屏上保留完整的二级切换项，允许横向滑动而不压缩文字。
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -115,6 +116,12 @@ internal fun OrganizeScreen(
                     modifier = Modifier.testTag("organize-mode:${candidate.name}"),
                 )
             }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             TextButton(onClick = onOpenAutoRuleConfig) { Text("自动规则") }
             TextButton(onClick = onOpenReconciliationRuleConfig) { Text("对账规则") }
         }
@@ -257,8 +264,12 @@ private fun SameTransactionReviewScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("待匹配 · 候选唯一（${feed.pending.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                    Button(onClick = onConfirmAll, enabled = !feed.busy && !feed.loading, modifier = Modifier.testTag("same-confirm-all"), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("一键确认全部") }
                     Text(if (pendingExpanded) "⌃" else "⌄", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(onClick = onConfirmAll, enabled = !feed.busy && !feed.loading, modifier = Modifier.testTag("same-confirm-all")) { Text("一键确认全部") }
                 }
             }
             if (pendingExpanded) {

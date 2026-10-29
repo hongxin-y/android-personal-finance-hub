@@ -82,19 +82,15 @@ internal fun RefundReviewScreen(
             Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("自动匹配退款", style = MaterialTheme.typography.titleMedium)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("当前规则：${rule.label}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    Text("当前规则：${rule.label}", style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { ruleDialog = true }) { Text("规则配置") }
                         TextButton(onClick = { rule = RefundAutoMatchRules.DEFAULT; onRuleSelected(RefundAutoMatchRules.DEFAULT) }) { Text("恢复默认") }
                     }
-                    Text(
-                        "按现有退款规则一次确认确定性候选：同平台、同币种、同标准店名、时间窗与剩余额度都符合；" +
-                            "默认规则是「商户 + 币种 + 金额一致 + 就近」：存在精确金额候选时优先在其中选择唯一最近的一笔付款；" +
-                            "没有精确金额候选时才允许同商户部分退款规则，最近距离并列时保留待核对（不按 eventId 任意挑一笔）；" +
-                            "超出剩余额度的仍不自动。没有候选的退款会在下方单独显示。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("自动匹配要求同平台、同币种、同标准店名，并满足时间窗与剩余额度。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("默认先选金额一致且时间最近的唯一付款；金额不同、最近距离并列或超出剩余额度的记录保留待核对。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Button(
                         onClick = { onAutoMatch(rule) },
                         enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null,
@@ -134,8 +130,12 @@ internal fun RefundReviewScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("待核对候选（${feed.suggestions.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Button(onClick = onConfirmAll, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, modifier = Modifier.testTag("refund-confirm-all"), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("一键确认全部唯一候选") }
                     Text(if (suggestionsExpanded) "⌃" else "⌄", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(onClick = onConfirmAll, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, modifier = Modifier.testTag("refund-confirm-all")) { Text("一键确认全部唯一候选") }
                 }
             }
             if (suggestionsExpanded) {
@@ -262,13 +262,13 @@ private fun UnmatchedRefundCard(
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
+        color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.testTag("refund-unmatched:${unmatched.refund.eventId}"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("未匹配退款", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onErrorContainer)
+            Text("未匹配退款", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.error)
             PairRow("退款", unmatched.refund)
-            Text(unmatched.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+            Text(unmatched.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { onManual(unmatched.refund) }, enabled = enabled) { Text("手动核对候选") }
         }
     }

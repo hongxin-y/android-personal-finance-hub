@@ -180,6 +180,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         onSummaryMode = vm::setSummaryMode,
                         onOrganize = { vm.selectTab(FinanceTab.ORGANIZE) },
                         fxPanel = fxPanel,
+                        fxResult = fxPanel?.result,
                         onFxOpen = { fxOpen = true; if (fxPanel == null) vm.convertCurrency("CNY") },
                         onFxClear = vm::clearFxConversion,
                         customCategories = customCategories,

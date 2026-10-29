@@ -87,6 +87,7 @@ import com.relos.personalfinance.data.SelfTransferRules
 import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.data.CapitalTransferRules
 import com.relos.personalfinance.data.RefundRecognition
+import com.relos.personalfinance.forex.FxConversionResult
 
 /** 手势滚动（用户拖动 + 惯性）才触发统计卡收起/展开；程序化滚动不触发。 */
 private fun NestedScrollSource.isUserScroll(): Boolean =
@@ -198,6 +199,7 @@ internal fun TransactionsScreen(
     onSummaryMode: (SummaryMode) -> Unit = {},
     onOrganize: () -> Unit = {},
     fxPanel: FxPanelState? = null,
+    fxResult: FxConversionResult? = null,
     onFxOpen: () -> Unit = {},
     onFxClear: () -> Unit = {},
     customCategories: List<CustomCategory> = emptyList(),
@@ -207,6 +209,16 @@ internal fun TransactionsScreen(
     val scrollAccumulator = remember { floatArrayOf(0f) }
     val threshold = with(LocalDensity.current) { 40.dp.toPx() }
     val collapseEnabled = stats != null || statsLoading
+    val convertedAmounts = fxResult?.convertedAmountByEvent.orEmpty()
+    val displayEvents = if ((filters.sort == TransactionSort.AMOUNT_DESC || filters.sort == TransactionSort.AMOUNT_ASC) && convertedAmounts.isNotEmpty()) {
+        val comparator = compareBy<EventWithProvenance> {
+            convertedAmounts[it.eventId]?.toBigDecimalOrNull()
+                ?: it.amountDecimal.toBigDecimalOrNull()
+                ?: java.math.BigDecimal.ZERO
+        }
+            .thenBy { it.eventId }
+        if (filters.sort == TransactionSort.AMOUNT_DESC) feed.visibleEvents.sortedWith(comparator.reversed()) else feed.visibleEvents.sortedWith(comparator)
+    } else feed.visibleEvents
 
     // v0.8 辅助路径：交易列表滚动（主路径是拖动下方的分界线 SummaryDivider）。
     // - 列表向上滚（手指上滑）累计到阈值 -> 统计卡收起为「仅收入/支出」；
@@ -461,7 +473,7 @@ internal fun TransactionsScreen(
             feed.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
             }
-            feed.visibleEvents.isEmpty() -> Column(
+            displayEvents.isEmpty() -> Column(
                 Modifier.fillMaxWidth().weight(1f).padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
@@ -493,7 +505,7 @@ internal fun TransactionsScreen(
                 // 金额排序必须是整个筛选结果的全局顺序。日期分组只适用于时间排序；
                 // 否则会把已经按金额排好的记录重新搬回日期块里，视觉上就变成“每天取一个最大值”。
                 if (filters.sort == TransactionSort.TIME_DESC || filters.sort == TransactionSort.TIME_ASC) {
-                    feed.visibleEvents.groupBy { TransactionPresentation.dayKey(it.occurredAtText) }.forEach { (day, records) ->
+                    displayEvents.groupBy { TransactionPresentation.dayKey(it.occurredAtText) }.forEach { (day, records) ->
                         item(key = "day-$day") {
                             Text(
                                 TransactionPresentation.dayLabel(day),
@@ -511,11 +523,12 @@ internal fun TransactionsScreen(
                                 onMerchant = { onMerchantFilter(event.merchant) },
                                 summaryMode = summaryMode,
                                 customCategories = customCategories,
+                                fxResult = fxResult,
                             )
                         }
                     }
                 } else {
-                    items(feed.visibleEvents, key = { it.eventId }) { event ->
+                    items(displayEvents, key = { it.eventId }) { event ->
                         TransactionRow(
                             event = event,
                             onClick = { onEvent(event) },
@@ -524,13 +537,14 @@ internal fun TransactionsScreen(
                             onMerchant = { onMerchantFilter(event.merchant) },
                             summaryMode = summaryMode,
                             customCategories = customCategories,
+                            fxResult = fxResult,
                         )
                     }
                 }
-                if (feed.visibleEvents.size < feed.matchingCount) {
+                if (displayEvents.size < feed.matchingCount) {
                     item {
                         TextButton(onClick = onLoadMore, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (feed.limit < 2_000) "继续加载 · 已显示 ${feed.visibleEvents.size} / ${feed.matchingCount} 笔" else "已显示前 2000 笔，请按月份或分类缩小范围")
+                            Text(if (feed.limit < 2_000) "继续加载 · 已显示 ${displayEvents.size} / ${feed.matchingCount} 笔" else "已显示前 2000 笔，请按月份或分类缩小范围")
                         }
                     }
                 }
@@ -623,6 +637,7 @@ private fun TransactionRow(
     onMerchant: () -> Unit,
     summaryMode: SummaryMode,
     customCategories: List<CustomCategory> = emptyList(),
+    fxResult: FxConversionResult? = null,
 ) {
     val category = TransactionCategory.fromId(event.effectiveCategory)
     val categoryLabel = categoryLabelOf(event.effectiveCategory, customCategories)
@@ -669,6 +684,14 @@ private fun TransactionRow(
                             color = if (TransactionPresentation.effectiveDirection(event) == "IN") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    fxResult?.convertedAmountByEvent?.get(event.eventId)?.let { equivalent ->
+                        Text(
+                            "≈ ${TransactionPresentation.currencyAmount(equivalent, fxResult.targetCurrency)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                        )
+                    }
                     TransactionPresentation.refundLabel(event, summaryMode)?.let { label ->
                         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 2)
                     }
@@ -822,30 +845,50 @@ internal fun CategoryPickerSheet(
 ) {
     var applyToMerchant by rememberSaveable(event.eventId) { mutableStateOf(false) }
     var applyToCategory by rememberSaveable(event.eventId) { mutableStateOf(false) }
+    var pendingSelection by rememberSaveable(event.eventId) { mutableStateOf<String?>(null) }
+    var bulkDialogOpen by rememberSaveable(event.eventId) { mutableStateOf(false) }
+    var bulkSelectionArmed by rememberSaveable(event.eventId) { mutableStateOf(false) }
     var customDialogOpen by rememberSaveable(event.eventId) { mutableStateOf(false) }
     var customDraft by rememberSaveable(event.eventId) { mutableStateOf("") }
-    fun choose(category: TransactionCategory?) {
+    fun commitSelection(requestedSelection: String? = null) {
+        val selection = requestedSelection ?: pendingSelection ?: return
+        val category = selection.takeIf { it.isNotEmpty() }?.let { TransactionCategory.fromId(it) }
+        val custom = selection.takeIf { it.isNotEmpty() }?.let { id -> customCategories.firstOrNull { it.id == id } }
+        var applied = false
         if (applyToCategory && event.effectiveCategory.isNotBlank()) {
-            if (customCategories.any { it.id == event.effectiveCategory } && onSelectForCategoryCustom != null) {
-                onSelectForCategoryCustom(event.effectiveCategory, category?.name)
+            val sourceIsCustom = customCategories.any { it.id == event.effectiveCategory }
+            if (sourceIsCustom && onSelectForCategoryCustom != null) {
+                onSelectForCategoryCustom(event.effectiveCategory, selection.takeIf { it.isNotEmpty() })
+                applied = true
             } else if (onSelectForCategory != null) {
                 onSelectForCategory(TransactionCategory.fromId(event.effectiveCategory), category)
-            } else {
-                onSelect(category)
+                applied = true
             }
-        } else if (applyToMerchant && event.merchant.trim().isNotEmpty() && onSelectForMerchant != null) {
-            onSelectForMerchant(category)
-        } else {
-            onSelect(category)
         }
+        if (applyToMerchant && event.merchant.trim().isNotEmpty()) {
+            if (custom != null && onSelectForMerchantCustom != null) {
+                onSelectForMerchantCustom(custom.id)
+                applied = true
+            } else if (onSelectForMerchant != null) {
+                onSelectForMerchant(category)
+                applied = true
+            }
+        }
+        if (!applied) {
+            if (custom != null) onSelectCustom?.invoke(custom.id) else onSelect(category)
+        }
+        bulkDialogOpen = false
+        pendingSelection = null
     }
-    fun chooseCustom(category: CustomCategory) {
-        if (applyToCategory && onSelectForCategoryCustom != null && event.effectiveCategory.isNotBlank()) {
-            onSelectForCategoryCustom(event.effectiveCategory, category.id)
-        } else if (applyToMerchant && event.merchant.trim().isNotEmpty() && onSelectForMerchantCustom != null) {
-            onSelectForMerchantCustom(category.id)
+    fun requestSelection(categoryId: String) {
+        if (bulkSelectionArmed) {
+            pendingSelection = categoryId
+            applyToMerchant = false
+            applyToCategory = false
+            bulkSelectionArmed = false
+            bulkDialogOpen = true
         } else {
-            onSelectCustom?.invoke(category.id)
+            commitSelection(categoryId)
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
@@ -867,16 +910,22 @@ internal fun CategoryPickerSheet(
                     Text("同时应用到分类「${categoryLabelOf(event.effectiveCategory, customCategories)}」的全部记录", style = MaterialTheme.typography.bodySmall)
                 }
             }
+            if (onSelectForMerchant != null || onSelectForCategory != null) {
+                OutlinedButton(
+                    onClick = { bulkSelectionArmed = true },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                ) { Text(if (bulkSelectionArmed) "请选择标签，随后设置批量范围" else "批量应用范围…") }
+            }
             LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(TransactionCategory.entries) { category ->
                     val selected = category.name == event.effectiveCategory
-                    Surface(onClick = { choose(category) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                    Surface(onClick = { requestSelection(category.name) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
                         Text(category.label + if (selected) " ✓" else "", Modifier.padding(vertical = 16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
                     }
                 }
                 items(customCategories) { category ->
                     val selected = category.id == event.effectiveCategory
-                    Surface(onClick = { chooseCustom(category) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                    Surface(onClick = { requestSelection(category.id) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
                         Text(category.label + if (selected) " ✓" else "", Modifier.padding(vertical = 16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -884,7 +933,7 @@ internal fun CategoryPickerSheet(
             if (onCreateCustomCategory != null) {
                 OutlinedButton(onClick = { customDraft = ""; customDialogOpen = true }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), shape = RoundedCornerShape(14.dp)) { Text("＋ 新增自定义标签") }
             }
-            TextButton(onClick = { choose(null) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("恢复账单 / 自动分类") }
+            TextButton(onClick = { requestSelection("") }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("恢复账单 / 自动分类") }
             Text("手动分类只修改用途标签，原始账单和金额保持不变。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -905,11 +954,37 @@ internal fun CategoryPickerSheet(
                 TextButton(onClick = {
                     onCreateCustomCategory(customDraft)?.let { created ->
                         customDialogOpen = false
-                        chooseCustom(created)
+                        requestSelection(created.id)
                     }
                 }, enabled = customDraft.trim().isNotEmpty()) { Text("保存并应用") }
             },
             dismissButton = { TextButton(onClick = { customDialogOpen = false }) { Text("取消") } },
+        )
+    }
+    if (bulkDialogOpen && pendingSelection != null) {
+        val selectedLabel = pendingSelection.orEmpty().takeIf { it.isNotEmpty() }?.let { id -> categoryLabelOf(id, customCategories) } ?: "账单 / 自动分类"
+        AlertDialog(
+            onDismissRequest = { bulkDialogOpen = false; pendingSelection = null },
+            title = { Text("应用范围") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("已选择「$selectedLabel」。不勾选时只修改当前账单。")
+                    if (onSelectForMerchant != null && event.merchant.trim().isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth().testTag("bulk-merchant-category").clickable { applyToMerchant = !applyToMerchant }, verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = applyToMerchant, onCheckedChange = { applyToMerchant = it })
+                            Text("应用到商户「${event.merchant.trim()}」的全部记录", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (onSelectForCategory != null && event.effectiveCategory.isNotBlank()) {
+                        Row(Modifier.fillMaxWidth().testTag("bulk-category-category").clickable { applyToCategory = !applyToCategory }, verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = applyToCategory, onCheckedChange = { applyToCategory = it })
+                            Text("应用到分类「${categoryLabelOf(event.effectiveCategory, customCategories)}」的全部记录", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = ::commitSelection) { Text("应用") } },
+            dismissButton = { TextButton(onClick = { bulkDialogOpen = false; pendingSelection = null }) { Text("取消") } },
         )
     }
 }

@@ -41,6 +41,7 @@ import com.relos.personalfinance.data.TransactionSummaryCalculator
 import com.relos.personalfinance.data.EventTimeParser
 import com.relos.personalfinance.data.ReviewExplanation
 import com.relos.personalfinance.forex.FxContribution
+import com.relos.personalfinance.forex.FxConversionResult
 import com.relos.personalfinance.forex.HistoricalFxRepository
 import com.relos.personalfinance.demo.DemoRepository
 import com.relos.personalfinance.importer.CancelOutcome
@@ -99,6 +100,7 @@ private data class TransactionListRequest(
     val limit: Int,
     val excludeSelfTransfers: Boolean,
     val excludeReconciledRefunds: Boolean,
+    val fxResult: FxConversionResult? = null,
 )
 
 data class MainUiState(
@@ -374,10 +376,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val transactions: StateFlow<TransactionFeed> = combine(demoMode, _filters, displayLimit, _excludeSelfTransfers, _excludeReconciledRefunds) { mode, filters, limit, exclude, excludeRefunds ->
         TransactionListRequest(mode, filters, limit, exclude, excludeRefunds)
-    }.combine(_autoRules) { request, _ -> request }.flatMapLatest { request ->
+    }.combine(_autoRules) { request, _ -> request }
+        .combine(_fxPanel) { request, panel -> request.copy(fxResult = panel?.takeIf { it.demoMode == request.demo }?.result) }
+        .flatMapLatest { request ->
         val mode = request.demo
         val filter = request.filters
-        val limit = request.limit
+        val limit = if ((filter.sort == TransactionSort.AMOUNT_DESC || filter.sort == TransactionSort.AMOUNT_ASC) && request.fxResult != null) 2_000 else request.limit
         val exclude = request.excludeSelfTransfers
         val excludeRefunds = request.excludeReconciledRefunds
         val dao = daoFor(mode)
@@ -543,10 +547,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val members = aliases.map(String::trim).filter(String::isNotEmpty).distinct()
         if (name.isEmpty() || members.isEmpty()) return
         pushMerchantUndo()
+        val relatedGroups = _merchantAliases.value.filter { group ->
+            group.canonical == name ||
+                name in group.aliases ||
+                group.aliases.any { it in members } ||
+                group.canonical in members
+        }
+        val preservedMembers = relatedGroups
+            .flatMap { group -> listOf(group.canonical) + group.aliases }
+            .filter(String::isNotEmpty)
         val merged = _merchantAliases.value
-            .filterNot { group -> group.canonical == name || group.aliases.any { it in members } || group.aliases.contains(name) }
+            .filterNot { it in relatedGroups }
             .toMutableList()
-        merged += MerchantAliasGroup(name, (members + name).distinct())
+        merged += MerchantAliasGroup(name, (members + preservedMembers + name).distinct())
         MerchantAliasStore.save(merchantAliasPreferences, merged)
         _merchantAliases.value = merged
     }

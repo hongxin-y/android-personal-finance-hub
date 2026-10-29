@@ -46,6 +46,8 @@ data class FxConversionResult(
     val rates: List<FxRateUse>,
     val missing: List<FxMissing>,
     val warnings: List<String> = emptyList(),
+    /** 每条交易折算后的绝对金额，供明细排序与原币金额旁的等值提示使用。 */
+    val convertedAmountByEvent: Map<String, String> = emptyMap(),
 )
 
 fun interface FxTransport {
@@ -134,6 +136,7 @@ class HistoricalFxRepository(
             else -> null
         }
         return Item(
+            eventId = contribution.eventId,
             rawCurrency = currency.ifBlank { contribution.currency.trim() },
             rawDate = contribution.date.trim(),
             date = date ?: currentDay,
@@ -326,6 +329,7 @@ class HistoricalFxRepository(
         var missingCount = 0
         val rateUses = LinkedHashMap<RateKey, FxRateUse>()
         val missing = LinkedHashMap<MissingKey, Int>()
+        val convertedByEvent = LinkedHashMap<String, String>()
         for ((index, item) in items.withIndex()) {
             if (index % 256 == 0) currentCoroutineContext().ensureActive()
             val problem = item.problem
@@ -337,6 +341,8 @@ class HistoricalFxRepository(
             if (item.currency == target) {
                 incomeTotal = incomeTotal.add(item.income)
                 expenseTotal = expenseTotal.add(item.expense)
+                val amount = item.income.add(item.expense)
+                if (amount.signum() != 0) convertedByEvent[item.eventId] = money(amount)
                 convertedCount++
                 continue
             }
@@ -366,6 +372,8 @@ class HistoricalFxRepository(
             val rateToTarget = BigDecimal.ONE.divide(row.rate, FX_MATH)
             incomeTotal = incomeTotal.add(item.income.multiply(rateToTarget, FX_MATH))
             expenseTotal = expenseTotal.add(item.expense.multiply(rateToTarget, FX_MATH))
+            val amount = item.income.add(item.expense).multiply(rateToTarget, FX_MATH)
+            if (amount.signum() != 0) convertedByEvent[item.eventId] = money(amount)
             convertedCount++
             val key = RateKey(item.currency, item.date.toString(), row.date.toString(), series.source)
             val existing = rateUses[key]
@@ -398,6 +406,7 @@ class HistoricalFxRepository(
             rates = rates,
             missing = missingList,
             warnings = resultWarnings.toList(),
+            convertedAmountByEvent = convertedByEvent,
         )
     }
 
@@ -436,6 +445,7 @@ class HistoricalFxRepository(
     private data class MissingKey(val currency: String, val date: String, val reason: String)
 
     private class Item(
+        val eventId: String,
         val rawCurrency: String,
         val rawDate: String,
         val date: LocalDate,

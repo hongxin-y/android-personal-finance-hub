@@ -48,6 +48,11 @@ internal fun AutoRuleConfigScreen(
     var editingId by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf<AutoRule?>(null) }
     var resetConfirm by remember { mutableStateOf(false) }
+    // 审计 R-09：编辑中的规则是草稿，离开前必须明确放弃。
+    var discardConfirm by remember { mutableStateOf(false) }
+    fun requestClose() {
+        if (editingId != null) discardConfirm = true else onClose()
+    }
     LazyColumn(
         Modifier.fillMaxSize().testTag("auto-rule-config"),
         contentPadding = PaddingValues(20.dp),
@@ -56,7 +61,7 @@ internal fun AutoRuleConfigScreen(
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("自动规则", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = onClose) { Text("完成") }
+                TextButton(onClick = { requestClose() }) { Text("完成") }
             }
             Text("规则只在本机匹配账单字段，不修改原始记录。每条规则都明确作用对象：本人互转、收入或支出；收入/支出规则还可限制生效方向。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
@@ -68,10 +73,15 @@ internal fun AutoRuleConfigScreen(
                 }) { Text("新增自定义规则") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TextButton(onClick = onUndo, enabled = undoAvailable) { Text("回退一步") }
+                // 审计 R-10：文案点明撤销对象；审计 R-09：说明历史只存在内存里。
+                TextButton(onClick = onUndo, enabled = undoAvailable) { Text("撤销上一次规则修改") }
                 TextButton(onClick = { resetConfirm = true }) { Text("恢复新版规则") }
             }
-            Text("最多保留最近 10 步修改；恢复新版规则会覆盖自定义规则。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "开关改动会立即保存；编辑规则内容需点「保存规则」才生效。撤销最多回退最近 10 步，且只在本次运行内有效，重启后不可回退。恢复新版规则会覆盖自定义规则。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         items(localRules, key = { it.id }) { rule ->
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
@@ -106,6 +116,19 @@ internal fun AutoRuleConfigScreen(
                 }
             }
         }
+    }
+    if (discardConfirm) {
+        AlertDialog(
+            onDismissRequest = { discardConfirm = false },
+            title = { Text("放弃未保存的规则修改？") },
+            text = { Text("正在编辑的规则还没点「保存规则」。离开后这次改动不会保留；已保存的规则和开关状态不受影响。") },
+            confirmButton = {
+                TextButton(onClick = { discardConfirm = false; editingId = null; draft = null; onClose() }) {
+                    Text("放弃修改", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { discardConfirm = false }) { Text("继续编辑") } },
+        )
     }
     if (resetConfirm) {
         AlertDialog(

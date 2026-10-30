@@ -32,6 +32,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -197,6 +201,7 @@ fun ProtoTextField(
     trailingIcon: (@Composable () -> Unit)? = null,
     leadingIcon: (@Composable () -> Unit)? = null,
     isError: Boolean = false,
+    supportingText: (@Composable () -> Unit)? = null,
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(11.dp),
 ) {
     OutlinedTextField(
@@ -213,6 +218,7 @@ fun ProtoTextField(
         trailingIcon = trailingIcon,
         leadingIcon = leadingIcon,
         isError = isError,
+        supportingText = supportingText,
         shape = shape,
         colors = OutlinedTextFieldDefaults.colors(
             unfocusedBorderColor = MaterialTheme.colorScheme.outline,
@@ -342,6 +348,48 @@ fun ProtoSheet(
                 Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     foot()
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 审计 U-07：账单页与统计页原本各有一套「月份 / 排序」下拉实现（一套胶囊、一套描边按钮），
+ * 这里统一成一个组件，两页共用同一造型与点击行为。
+ */
+@Composable
+fun ProtoFilterMenu(
+    label: String,
+    options: List<Pair<String?, String>>,
+    selected: String?,
+    onSelected: (String?) -> Unit,
+    filled: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Box {
+        androidx.compose.material3.Surface(
+            modifier = modifier,
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(24.dp),
+            color = if (filled) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+        ) {
+            Text(
+                "$label  ⌄",
+                Modifier.padding(horizontal = if (filled) 13.dp else 0.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = 360.dp),
+        ) {
+            options.forEach { (id, text) ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(text, color = if (id == selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) },
+                    onClick = { expanded = false; onSelected(id) },
+                )
             }
         }
     }

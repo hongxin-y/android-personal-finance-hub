@@ -292,7 +292,8 @@ object StatisticsCalculator {
                 ?.let { AmountSplitRules.validParts(row.amountDecimal, it) }
             if (validParts != null && validParts.isNotEmpty()) {
                 val outbound = expense.signum() != 0
-                for (part in validParts) {
+                // 退款/冲正可能使实际净额小于原始订单金额，按原拆分比例确定性分摊净额。
+                for (part in AmountSplitRules.allocate(if (outbound) expense else income, validParts)) {
                     val partIncome = if (outbound) BigDecimal.ZERO else part.amount
                     val partExpense = if (outbound) part.amount else BigDecimal.ZERO
                     categoryTotals

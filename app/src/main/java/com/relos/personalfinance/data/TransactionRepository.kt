@@ -91,6 +91,28 @@ class TransactionRepository(
         setCategoryForMerchantId(merchant, category?.name)
     }
 
+    /**
+     * 审计 D-05：批量改分类前查询影响面（笔数/跨月/已有手动分类数）。
+     * scope: "MERCHANT" / "CATEGORY"，其它值按「当前交易」返回单笔预览。
+     */
+    suspend fun previewCategoryBulk(scope: String, merchant: String?, categoryId: String?): CategoryBulkPreview =
+        withContext(Dispatchers.IO) {
+            val dao = database.dao()
+            when (scope) {
+                "MERCHANT" -> {
+                    val exact = merchant?.trim().orEmpty()
+                    if (exact.isEmpty()) CategoryBulkPreview.EMPTY
+                    else CategoryBulkPreview.from(dao.categoryBulkPreviewForMerchant(exact))
+                }
+                "CATEGORY" -> {
+                    val exact = categoryId?.trim().orEmpty()
+                    if (exact.isEmpty()) CategoryBulkPreview.EMPTY
+                    else CategoryBulkPreview.from(dao.categoryBulkPreviewForCategory(exact))
+                }
+                else -> CategoryBulkPreview(affectedCount = 1)
+            }
+        }
+
     suspend fun setCategoryForMerchantId(merchant: String, categoryId: String?) {
         val exactMerchant = merchant.trim()
         if (exactMerchant.isEmpty()) return
@@ -170,6 +192,22 @@ class TransactionRepository(
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * 审计 D-07：批量标记本人互转前，先给出「会影响多少笔」的预览，
+     * 避免用户在不了解影响面时一键改动统计口径。
+     */
+    suspend fun selfTransferBulkPreview(merchant: String): CategoryBulkPreview {
+        val exactMerchant = merchant.trim()
+        if (exactMerchant.isEmpty()) return CategoryBulkPreview.EMPTY
+        return withContext(Dispatchers.IO) {
+            val dao = database.dao()
+            val ids = dao.eventIdsByMerchant(exactMerchant)
+            if (ids.isEmpty()) return@withContext CategoryBulkPreview.EMPTY
+            val manual = ids.count { dao.eventTransfer(it) != null }
+            CategoryBulkPreview(affectedCount = ids.size, manualCount = manual)
         }
     }
 
@@ -426,9 +464,17 @@ class TransactionRepository(
         dateTo: String? = null,
         selfTransferOnly: Boolean = false,
         excludeReconciledRefunds: Boolean = false,
+        /** 审计 §9.1：只看已匹配退款（与 [excludeReconciledRefunds] 互斥，断言在 SQL 谓词里）。 */
+        refundOnly: Boolean = false,
     ): Flow<TransactionSummary> {
         val dao = database.dao()
         val trimmed = search.trim()
+        // 退款可见性统一折算成 SQL 的稳定整数：0 原始 / 1 折叠净额 / 2 只看退款。
+        val refundVisibility = when {
+            refundOnly -> RefundVisibility.REFUND_ONLY.sqlMode
+            excludeReconciledRefunds -> RefundVisibility.NET_FOLD.sqlMode
+            else -> RefundVisibility.RAW_ALL.sqlMode
+        }
         // 商户筛选统一在这里归一化：空白一律视为「不筛选」，避免 `'   '` 变成匹配不到任何记录的条件。
         val merchantFilter = merchant?.trim()?.takeUnless { it.isEmpty() }
         val dateFilter = dateFrom?.trim()?.takeUnless { it.isEmpty() }
@@ -438,13 +484,13 @@ class TransactionRepository(
             dao.reconciledSummaryRowsFlow(
                 providerId, categoryId, month, trimmed,
                 merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
-                excludeReconciledRefunds,
+                false, refundVisibility,
             ),
             dao.refundLinkRowsFlow(),
             dao.reconciledSourceCountFlow(
                 providerId, categoryId, month, trimmed,
                 merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
-                excludeReconciledRefunds,
+                false, refundVisibility,
             ),
         ) { rows, refunds, deduplicatedSources -> SummaryInput(rows, refunds, deduplicatedSources) }
             .map { input ->
@@ -490,13 +536,30 @@ class TransactionRepository(
         excludeSelfTransfers: Boolean = true,
         mode: SummaryMode = SummaryMode.PERSONAL,
         merchantAliases: Map<String, String> = emptyMap(),
+        /**
+         * v0.9（审计 P0-11）：统计页与账单页必须吃**同一份**可见性选项。
+         * 此前这里把 `selfTransferOnly` 写死 false、也完全不传退款可见性，
+         * 于是「隐藏本人互转」在统计页生效、在账单页又不生效，两个页面互相打脸。
+         */
+        selfTransferOnly: Boolean = false,
+        excludeReconciledRefunds: Boolean = false,
+        refundOnly: Boolean = false,
     ): Flow<StatisticsSnapshot> {
         val dao = database.dao()
+        val refundVisibility = when {
+            refundOnly -> RefundVisibility.REFUND_ONLY.sqlMode
+            excludeReconciledRefunds -> RefundVisibility.NET_FOLD.sqlMode
+            else -> RefundVisibility.RAW_ALL.sqlMode
+        }
         return combine(
             dao.reconciledSummaryRowsFlow(
                 providerId, categoryId, null, "",
                 merchant?.trim()?.takeUnless { it.isEmpty() },
-                direction, dateFrom, dateTo, false,
+                direction, dateFrom, dateTo, selfTransferOnly,
+                // 本人互转不在 SQL 里剔除：统计页要能报告「排除了多少笔互转」，
+                // 排除逻辑统一由 StatisticsCalculator 按同一个口径执行。
+                false,
+                refundVisibility,
             ),
             dao.refundLinkRowsFlow(),
             dao.observeAllSplitsFlow(),
@@ -539,6 +602,8 @@ class TransactionRepository(
         excludeSelfTransfers: Boolean = false,
         excludeReconciledRefunds: Boolean = false,
         sort: String = "TIME_DESC",
+        /** 审计 §9.1：只看已匹配退款（与 [excludeReconciledRefunds] 互斥）。 */
+        refundOnly: Boolean = false,
     ): Flow<List<EventWithProvenance>> =
         database.dao()
             .reconciledTransactionsFlow(
@@ -549,7 +614,7 @@ class TransactionRepository(
                 dateTo?.trim()?.takeUnless { it.isEmpty() },
                 selfTransferOnly,
                 excludeSelfTransfers,
-                excludeReconciledRefunds,
+                refundVisibilityOf(excludeReconciledRefunds, refundOnly),
                 sort,
             )
             .map { rows -> withRefundProjection(rows) }
@@ -568,6 +633,7 @@ class TransactionRepository(
         selfTransferOnly: Boolean = false,
         excludeSelfTransfers: Boolean = false,
         excludeReconciledRefunds: Boolean = false,
+        refundOnly: Boolean = false,
     ): Flow<Int> =
         database.dao()
             .reconciledMatchingCountFlow(
@@ -578,9 +644,20 @@ class TransactionRepository(
                 dateTo?.trim()?.takeUnless { it.isEmpty() },
                 selfTransferOnly,
                 excludeSelfTransfers,
-                excludeReconciledRefunds,
+                refundVisibilityOf(excludeReconciledRefunds, refundOnly),
             )
             .flowOn(Dispatchers.IO)
+
+    /**
+     * 三个可见性布尔 → SQL 稳定整数（0 原始 / 1 折叠净额 / 2 只看退款）。
+     * 折叠优先于「只看退款」不会同时成立：调用方用 [LedgerViewOptions] 保证互斥，
+     * 这里只做一个确定的兜底顺序，避免真的同时传 true 时语义随实现漂移。
+     */
+    private fun refundVisibilityOf(foldRefunds: Boolean, refundOnly: Boolean): Int = when {
+        refundOnly -> RefundVisibility.REFUND_ONLY.sqlMode
+        foldRefunds -> RefundVisibility.NET_FOLD.sqlMode
+        else -> RefundVisibility.RAW_ALL.sqlMode
+    }
 
     /**
      * v0.6：解释一条记录为什么需要核对 / 为什么不计入日常收支（**只读**）。

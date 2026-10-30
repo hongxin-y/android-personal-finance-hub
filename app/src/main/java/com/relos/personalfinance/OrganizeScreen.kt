@@ -2,6 +2,7 @@ package com.relos.personalfinance
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -90,6 +93,7 @@ internal fun OrganizeScreen(
     onManualRefund: (EventWithProvenance) -> Unit,
     onAutoMatchRefund: (RefundAutoMatchRule) -> Unit = {},
     onConfirmAllRefunds: () -> Unit = {},
+    onUnlinkRefund: (String) -> Unit = {},
     onConfirmAllSamePending: () -> Unit = {},
     onOpenAutoRuleConfig: () -> Unit = {},
     onOpenReconciliationRuleConfig: () -> Unit = {},
@@ -120,14 +124,10 @@ internal fun OrganizeScreen(
                 )
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onOpenAutoRuleConfig) { Text("自动规则") }
-            TextButton(onClick = onOpenReconciliationRuleConfig) { Text("对账规则") }
-        }
+        ComponentRuleEntry(
+            onOpenAutoRuleConfig = onOpenAutoRuleConfig,
+            onOpenReconciliationRuleConfig = onOpenReconciliationRuleConfig,
+        )
         when (mode) {
             OrganizeMode.SAME_TRANSACTION -> SameTransactionReviewScreen(
                 feed = sameTransactions,
@@ -150,6 +150,34 @@ internal fun OrganizeScreen(
                 initialRule = refundRule,
                 onRuleSelected = onRefundRuleSelected,
                 onConfirmAll = onConfirmAllRefunds,
+                onUnlinkMatch = onUnlinkRefund,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComponentRuleEntry(
+    onOpenAutoRuleConfig: () -> Unit,
+    onOpenReconciliationRuleConfig: () -> Unit,
+) {
+    // 审计 R-01：整理页只留**一个**「规则设置」入口，避免「自动规则 / 对账规则」被读成
+    // 与跨商户匹配 / 退款匹配同级的 Tab；两种规则合并进同一个菜单，各自的当前规则摘要
+    // 仍显示在对应子页里。
+    var menuOpen by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth().padding(end = 20.dp), contentAlignment = Alignment.CenterEnd) {
+        TextButton(
+            onClick = { menuOpen = true },
+            modifier = Modifier.testTag("organize-rule-settings"),
+        ) { Text("规则设置  ⌄") }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("自动分类与匹配规则") },
+                onClick = { menuOpen = false; onOpenAutoRuleConfig() },
+            )
+            DropdownMenuItem(
+                text = { Text("对账 / 退款匹配规则") },
+                onClick = { menuOpen = false; onOpenReconciliationRuleConfig() },
             )
         }
     }
@@ -173,6 +201,9 @@ private fun SameTransactionReviewScreen(
     var pendingExpanded by rememberSaveable { mutableStateOf(true) }
     var ambiguousExpanded by rememberSaveable { mutableStateOf(true) }
     var unmatchedExpanded by rememberSaveable { mutableStateOf(true) }
+    var confirmAllDialog by remember { mutableStateOf(false) }
+    var resetRuleDialog by remember { mutableStateOf(false) }
+    var rulesExpanded by rememberSaveable { mutableStateOf(false) }
     LazyColumn(
         Modifier.fillMaxSize().testTag("same-transaction-review"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
@@ -197,9 +228,15 @@ private fun SameTransactionReviewScreen(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("当前规则：${rule.label}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { ruleDialog = true }) { Text("规则配置") }
-                        TextButton(onClick = { rule = SameTransactionAutoMatchRules.DEFAULT; onRuleSelected(SameTransactionAutoMatchRules.DEFAULT); ruleDialog = false }) { Text("恢复默认") }
+                        // 审计 U-14：「恢复默认」与撤销类操作相邻且不可逆感强，改为危险色 + 二次确认。
+                        TextButton(onClick = { resetRuleDialog = true }) {
+                            Text("恢复默认", color = MaterialTheme.colorScheme.error)
+                        }
                     }
-                    Text(
+                    TextButton(onClick = { rulesExpanded = !rulesExpanded }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                        Text(if (rulesExpanded) "收起匹配原则" else "查看匹配原则")
+                    }
+                    if (rulesExpanded) Text(
                         "只写入双向唯一的配对：一笔钱包记录只有一个招行候选，且这笔招行流水也只对应这一笔钱包记录。" +
                             "多个候选（或一笔流水对应多笔钱包记录）时保留未匹配，交给下面手动核对。" +
                             "招商银行 PDF 只有记账日期而同日同额时，默认不会猜；可在规则配置中选择‘并列按导入顺序’后自动选择。" +
@@ -271,7 +308,9 @@ private fun SameTransactionReviewScreen(
             }
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    PButtonPrimary(onClick = onConfirmAll, enabled = !feed.busy && !feed.loading, modifier = Modifier.testTag("same-confirm-all")) { Text("一键确认全部") }
+                    // 审计 R-05：「确认全部候选」与「自动匹配」风险等级不同，不能都用同一个
+                    // 主色按钮；这里降级为次要按钮 + 强制确认弹窗。
+                    PButtonSecondary(onClick = { confirmAllDialog = true }, enabled = !feed.busy && !feed.loading, modifier = Modifier.testTag("same-confirm-all")) { Text("确认全部 ${feed.pending.size} 组候选") }
                 }
             }
             if (pendingExpanded) {
@@ -360,6 +399,63 @@ private fun SameTransactionReviewScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { ruleDialog = false }) { Text("知道了") } },
+        )
+    }
+    if (resetRuleDialog) {
+        AlertDialog(
+            onDismissRequest = { resetRuleDialog = false },
+            title = { Text("恢复默认匹配规则？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("当前规则：${rule.label}")
+                    Text("恢复为：${SameTransactionAutoMatchRules.DEFAULT.label}")
+                    Text("只改规则偏好，不会删除或重写任何已有匹配；下次自动匹配才使用默认规则。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    resetRuleDialog = false
+                    rule = SameTransactionAutoMatchRules.DEFAULT
+                    onRuleSelected(SameTransactionAutoMatchRules.DEFAULT)
+                    ruleDialog = false
+                }) { Text("恢复默认", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { resetRuleDialog = false }) { Text("保留当前规则") } },
+        )
+    }
+    if (confirmAllDialog) {
+        val months = feed.pending.mapNotNull { it.wallet.occurredAtText.take(7).takeIf { m -> m.length == 7 } }.distinct().sorted()
+        AlertDialog(
+            onDismissRequest = { if (!feed.busy) confirmAllDialog = false },
+            title = { Text("确认批量关联跨来源同笔") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("将确认 ${feed.pending.size} 组候选，并把每组钱包与招商银行记录合并为一笔统计。")
+                    // 审计 P0-12：确认前先说清「预期变化、影响范围、还剩多少没处理」。
+                    Text(
+                        "预期影响：统计笔数减少 ${feed.pending.size} 笔（两笔合并为一笔），净支出总额不变。",
+                        Modifier.testTag("same-confirm-all-effect"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (months.isNotEmpty()) {
+                        Text(
+                            "受影响月份 ${months.size} 个：${months.joinToString("、") { it.replace("-", "年") + "月" }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text("仍有 ${feed.ambiguous.size} 组候选不唯一、${feed.unmatchedWalletCount} 笔钱包记录没有可用候选，不会被处理。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("确认后会影响去重后的统计，可在已匹配列表中逐组取消关联。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirmAllDialog = false; onConfirmAll() },
+                    enabled = !feed.busy,
+                ) { Text("确认批量关联") }
+            },
+            dismissButton = { TextButton(onClick = { confirmAllDialog = false }, enabled = !feed.busy) { Text("返回核对") } },
         )
     }
 }

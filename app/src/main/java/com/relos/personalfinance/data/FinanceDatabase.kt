@@ -288,144 +288,16 @@ interface FinanceDao {
      * - 已确认「同一笔交易」的银行影子（secondary）**不出现**；
      * - `providerId = CMB` 时，已配对的**钱包规范记录**也会命中（界面展示 支付宝*招商银行）；
      * - 搜索范围包含规范记录自己的 merchant/paymentMethod 与其银行来源的展示文本；
-     * - 去影子在 SQL 里完成，所以 [limit] 是「去掉影子之后」的条数，不会被影子占满。
+     * - 去影子、互转可见性、退款可见性全部在 SQL 里完成，所以 [limit] 是
+     *   「按当前显示规则过滤之后」的条数 —— 前 200 笔被隐藏时仍能继续加载（审计 P0-10）。
      *
      * `refundTotalDecimal` / `netExpenseDecimal` / `refundParentEventId` 由仓库用
      * [java.math.BigDecimal] 补算（SQL 绝不做 REAL 求和），这里只给占位列。
      */
     @Query(
-        """
-        SELECT e.eventId AS eventId, e.providerId AS providerId, e.occurredAtText AS occurredAtText,
-               e.direction AS direction, e.amountDecimal AS amountDecimal, e.currency AS currency,
-               e.status AS status, e.eventType AS eventType, e.quality AS quality,
-               e.nativeId AS nativeId,
-               COALESCE(e.documentId, r.documentId) AS documentId,
-               COALESCE(e.sourceRowNumber, r.rowIndex) AS sourceRowNumber,
-               d.fileName AS fileName, d.sha256 AS fileSha256, r.parserVersion AS rowParserVersion,
-               e.merchant AS merchant, e.product AS product, e.note AS note,
-               e.paymentMethod AS paymentMethod, e.transactionType AS transactionType,
-               e.sourceCategory AS sourceCategory, e.suggestedCategory AS suggestedCategory,
-               e.categoryOrigin AS categoryOrigin, e.metadataVersion AS metadataVersion,
-               m.categoryId AS manualCategory,
-               COALESCE(m.categoryId, e.suggestedCategory) AS effectiveCategory,
-               CASE WHEN m.categoryId IS NOT NULL THEN 'MANUAL' ELSE e.categoryOrigin END
-                   AS effectiveCategoryOrigin,
-               t.decision AS selfTransferDecision,
-               fp.providerId AS fundingProviderId, fp.eventId AS fundingEventId,
-               sl.linkId AS sameTransactionLinkId,
-               '0.00' AS refundTotalDecimal, NULL AS netExpenseDecimal,
-               NULL AS refundParentEventId
+        LEDGER_LIST_SELECT + """
         FROM normalized_events e
-        LEFT JOIN raw_records r ON r.rawId = e.rawId
-        LEFT JOIN source_documents d ON d.documentId = COALESCE(e.documentId, r.documentId)
-        LEFT JOIN event_categories m ON m.eventId = e.eventId
-        LEFT JOIN event_transfers t ON t.eventId = e.eventId
-        LEFT JOIN event_links sl ON sl.kind = 'SAME_TRANSACTION' AND sl.primaryEventId = e.eventId
-        LEFT JOIN normalized_events fp ON fp.eventId = sl.secondaryEventId
-        WHERE NOT EXISTS (
-                  SELECT 1 FROM event_links sh
-                  WHERE sh.kind = 'SAME_TRANSACTION' AND sh.secondaryEventId = e.eventId)
-          AND (:providerId IS NULL OR :providerId = '' OR e.providerId = :providerId
-               OR EXISTS (
-                   SELECT 1 FROM event_links pl
-                   JOIN normalized_events pn ON pn.eventId = pl.secondaryEventId
-                   WHERE pl.kind = 'SAME_TRANSACTION' AND pl.primaryEventId = e.eventId
-                     AND pn.providerId = :providerId))
-          AND (:categoryId IS NULL OR :categoryId = ''
-               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId
-               OR EXISTS (
-                   SELECT 1 FROM event_amount_splits s
-                   WHERE s.eventId = e.eventId AND s.categoryId = :categoryId))
-          AND (:month IS NULL OR :month = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 7)
-               END = :month)
-          AND (:search = '' OR instr(
-                   lower(e.merchant || ' ' || e.product || ' ' || e.note || ' ' ||
-                         e.paymentMethod || ' ' || e.transactionType || ' ' || e.sourceCategory || ' ' ||
-                         e.eventType || ' ' || e.status || ' ' || e.providerId || ' ' ||
-                         e.amountDecimal || ' ' || COALESCE(e.nativeId, '') || ' ' ||
-                         COALESCE(d.fileName, '') || ' ' ||
-                         COALESCE(fp.merchant, '') || ' ' || COALESCE(fp.product, '') || ' ' ||
-                         COALESCE(fp.note, '') || ' ' || COALESCE(fp.paymentMethod, '') || ' ' ||
-                         COALESCE(fp.providerId, '')),
-                   lower(:search)) > 0)
-          AND (:merchant IS NULL OR :merchant = '' OR
-               instr(lower(COALESCE(e.merchant, '')), lower(:merchant)) > 0)
-          AND (:direction IS NULL OR :direction = '' OR e.direction = :direction)
-          AND (:dateFrom IS NULL OR :dateFrom = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
-               END >= :dateFrom)
-          AND (:dateTo IS NULL OR :dateTo = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
-               END <= :dateTo)
-           AND (
-                :excludeReconciledRefunds = 0 OR NOT EXISTS (
-                    SELECT 1 FROM event_links rr
-                    WHERE rr.kind = 'REFUND' AND rr.isFullRefund = 1
-                      AND (rr.primaryEventId = e.eventId OR e.eventId IN (
-                        SELECT el2.secondaryEventId FROM event_links el2
-                        WHERE el2.kind = 'REFUND' AND el2.primaryEventId = rr.primaryEventId
-                      ))
-                )
-           )
-           AND (
-                :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
-                (COALESCE(t.decision, '') = '' AND (
-                    instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
-                    instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
-                    instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
-                    instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
-                    (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)) OR
-                    ((instr(lower(COALESCE(e.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(e.merchant, '')), '蚂蚁基金') > 0) AND
-                     (instr(e.merchant, '购买基金') > 0 OR instr(e.merchant, '基金申购') > 0 OR instr(e.product, '购买基金') > 0 OR
-                      instr(e.product, '基金申购') > 0 OR instr(e.transactionType, '购买基金') > 0 OR instr(e.transactionType, '基金申购') > 0 OR
-                      instr(e.transactionType, '申购基金') > 0 OR instr(e.transactionType, '基金认购') > 0 OR instr(e.transactionType, '认购基金') > 0 OR
-                      instr(e.transactionType, '买入基金') > 0))
-                ))
-           )
-           AND (
-                :excludeSelfTransfers = 0 OR NOT (
-                    COALESCE(t.decision, '') = 'SELF' OR
-                    (COALESCE(t.decision, '') = '' AND (
-                        instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
-                        instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
-                        instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
-                        instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
-                        (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)) OR
-                        ((instr(lower(COALESCE(e.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(e.merchant, '')), '蚂蚁基金') > 0) AND
-                         (instr(e.merchant, '购买基金') > 0 OR instr(e.merchant, '基金申购') > 0 OR instr(e.product, '购买基金') > 0 OR
-                          instr(e.product, '基金申购') > 0 OR instr(e.transactionType, '购买基金') > 0 OR instr(e.transactionType, '基金申购') > 0 OR
-                          instr(e.transactionType, '申购基金') > 0 OR instr(e.transactionType, '基金认购') > 0 OR instr(e.transactionType, '认购基金') > 0 OR
-                          instr(e.transactionType, '买入基金') > 0))
-                    ))
-                )
-           )
-           AND (:excludeSelfTransfers = 0 OR NOT (
-                COALESCE(t.decision, '') = '' AND
-                instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '基金') > 0 AND
-                (instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '购买') > 0 OR instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '申购') > 0 OR instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '认购') > 0 OR
-                 instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '买入') > 0 OR instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '定投') > 0 OR instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '赎回') > 0 OR
-                 instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '卖出') > 0 OR instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '转换') > 0) AND
-                instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '收益') = 0 AND instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '分红') = 0 AND instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '利息') = 0
-           ))
-        ORDER BY
-          CASE WHEN :sort = 'AMOUNT_DESC' THEN CAST(e.amountDecimal AS REAL) END DESC,
-          CASE WHEN :sort = 'AMOUNT_ASC' THEN CAST(e.amountDecimal AS REAL) END ASC,
-          CASE WHEN :sort = 'TIME_ASC' THEN e.occurredAtText END ASC,
-          CASE WHEN :sort = 'TIME_DESC' OR :sort = '' THEN e.occurredAtText END DESC,
-          e.eventId ASC
+""" + LEDGER_EVENT_JOINS + LEDGER_SHADOW_EXCLUSION + LEDGER_EVENT_FILTER + LEDGER_EVENT_ORDER + """
         LIMIT :limit
         """,
     )
@@ -441,119 +313,22 @@ interface FinanceDao {
         dateTo: String?,
         selfTransferOnly: Boolean,
         excludeSelfTransfers: Boolean,
-        excludeReconciledRefunds: Boolean,
+        refundVisibility: Int,
         sort: String,
     ): Flow<List<EventWithProvenance>>
 
-    /** 与 [reconciledTransactionsFlow] 完全相同的筛选，返回全库匹配条数（不受 LIMIT 影响）。 */
+    /**
+     * 与 [reconciledTransactionsFlow] **逐字相同**的筛选，返回全库匹配条数（不受 LIMIT 影响）。
+     *
+     * 两个数字同源、同一个函数：
+     * - 「当前显示」= 传入真实 [LedgerViewOptions]；
+     * - 「全部匹配」= 三个可见性参数都传默认值（`false/false/0`）。
+     */
     @Query(
         """
         SELECT COUNT(*)
         FROM normalized_events e
-        LEFT JOIN raw_records r ON r.rawId = e.rawId
-        LEFT JOIN source_documents d ON d.documentId = COALESCE(e.documentId, r.documentId)
-        LEFT JOIN event_categories m ON m.eventId = e.eventId
-        LEFT JOIN event_transfers t ON t.eventId = e.eventId
-        LEFT JOIN event_links sl ON sl.kind = 'SAME_TRANSACTION' AND sl.primaryEventId = e.eventId
-        LEFT JOIN normalized_events fp ON fp.eventId = sl.secondaryEventId
-        WHERE NOT EXISTS (
-                  SELECT 1 FROM event_links sh
-                  WHERE sh.kind = 'SAME_TRANSACTION' AND sh.secondaryEventId = e.eventId)
-          AND (:providerId IS NULL OR :providerId = '' OR e.providerId = :providerId
-               OR EXISTS (
-                   SELECT 1 FROM event_links pl
-                   JOIN normalized_events pn ON pn.eventId = pl.secondaryEventId
-                   WHERE pl.kind = 'SAME_TRANSACTION' AND pl.primaryEventId = e.eventId
-                     AND pn.providerId = :providerId))
-          AND (:categoryId IS NULL OR :categoryId = ''
-               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId
-               OR EXISTS (
-                   SELECT 1 FROM event_amount_splits s
-                   WHERE s.eventId = e.eventId AND s.categoryId = :categoryId))
-          AND (:month IS NULL OR :month = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 7)
-               END = :month)
-          AND (:search = '' OR instr(
-                   lower(e.merchant || ' ' || e.product || ' ' || e.note || ' ' ||
-                         e.paymentMethod || ' ' || e.transactionType || ' ' || e.sourceCategory || ' ' ||
-                         e.eventType || ' ' || e.status || ' ' || e.providerId || ' ' ||
-                         e.amountDecimal || ' ' || COALESCE(e.nativeId, '') || ' ' ||
-                         COALESCE(d.fileName, '') || ' ' ||
-                         COALESCE(fp.merchant, '') || ' ' || COALESCE(fp.product, '') || ' ' ||
-                         COALESCE(fp.note, '') || ' ' || COALESCE(fp.paymentMethod, '') || ' ' ||
-                         COALESCE(fp.providerId, '')),
-                   lower(:search)) > 0)
-          AND (:merchant IS NULL OR :merchant = '' OR
-               instr(lower(COALESCE(e.merchant, '')), lower(:merchant)) > 0)
-          AND (:direction IS NULL OR :direction = '' OR e.direction = :direction)
-          AND (:dateFrom IS NULL OR :dateFrom = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
-               END >= :dateFrom)
-          AND (:dateTo IS NULL OR :dateTo = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
-               END <= :dateTo)
-           AND (
-                :excludeReconciledRefunds = 0 OR NOT EXISTS (
-                    SELECT 1 FROM event_links rr
-                    WHERE rr.kind = 'REFUND' AND rr.isFullRefund = 1
-                      AND (rr.primaryEventId = e.eventId OR e.eventId IN (
-                        SELECT el2.secondaryEventId FROM event_links el2
-                        WHERE el2.kind = 'REFUND' AND el2.primaryEventId = rr.primaryEventId
-                      ))
-                )
-           )
-           AND (
-                :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
-                (COALESCE(t.decision, '') = '' AND (
-                    instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
-                    instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
-                    instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
-                    instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
-                    (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)) OR
-                    ((instr(lower(COALESCE(e.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(e.merchant, '')), '蚂蚁基金') > 0) AND
-                     (instr(e.merchant, '购买基金') > 0 OR instr(e.merchant, '基金申购') > 0 OR instr(e.product, '购买基金') > 0 OR
-                      instr(e.product, '基金申购') > 0 OR instr(e.transactionType, '购买基金') > 0 OR instr(e.transactionType, '基金申购') > 0 OR
-                      instr(e.transactionType, '申购基金') > 0 OR instr(e.transactionType, '基金认购') > 0 OR instr(e.transactionType, '认购基金') > 0 OR
-                      instr(e.transactionType, '买入基金') > 0))
-                ))
-           )
-           AND (
-                :excludeSelfTransfers = 0 OR NOT (
-                    COALESCE(t.decision, '') = 'SELF' OR
-                    (COALESCE(t.decision, '') = '' AND (
-                        instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
-                        instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
-                        instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
-                        instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
-                        (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)) OR
-                        ((instr(lower(COALESCE(e.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(e.merchant, '')), '蚂蚁基金') > 0) AND
-                         (instr(e.merchant, '购买基金') > 0 OR instr(e.merchant, '基金申购') > 0 OR instr(e.product, '购买基金') > 0 OR
-                          instr(e.product, '基金申购') > 0 OR instr(e.transactionType, '购买基金') > 0 OR instr(e.transactionType, '基金申购') > 0 OR
-                          instr(e.transactionType, '申购基金') > 0 OR instr(e.transactionType, '基金认购') > 0 OR instr(e.transactionType, '认购基金') > 0 OR
-                          instr(e.transactionType, '买入基金') > 0))
-                    ))
-                )
-           )
-           AND (:excludeSelfTransfers = 0 OR NOT (
-                COALESCE(t.decision, '') = '' AND
-                instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '基金') > 0 AND
-                (instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '购买') > 0 OR instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '申购') > 0 OR instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '认购') > 0 OR
-                 instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '买入') > 0 OR instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '定投') > 0 OR instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '赎回') > 0 OR
-                 instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '卖出') > 0 OR instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '转换') > 0) AND
-                instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '收益') = 0 AND instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '分红') = 0 AND instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '利息') = 0
-           ))
+""" + LEDGER_EVENT_JOINS + LEDGER_SHADOW_EXCLUSION + LEDGER_EVENT_FILTER + """
         """,
     )
     fun reconciledMatchingCountFlow(
@@ -567,7 +342,7 @@ interface FinanceDao {
         dateTo: String?,
         selfTransferOnly: Boolean,
         excludeSelfTransfers: Boolean,
-        excludeReconciledRefunds: Boolean,
+        refundVisibility: Int,
     ): Flow<Int>
 
     /**
@@ -598,100 +373,14 @@ interface FinanceDao {
      * v0.5 汇总投影：筛选语义与 [reconciledTransactionsFlow] **逐字相同**（同样去掉银行影子），
      * 但不带 LIMIT，因此覆盖全部匹配记录。
      *
-     * 只取判定与累加需要的紧凑字段；退款抵扣在仓库里用 BigDecimal 精确计算，
-     * 并且**不受当前月份筛选影响**（跨月退款也能拿到，抵扣额归原消费月份）。
+     * 退款可见性在这里固定传 `0`（不折叠）：汇总需要看到原始退款行才能把
+     * 「计入 / 已抵扣 / 未匹配 / 本金 / 待复核」五个桶的条数算平（见
+     * [TransactionSummary] 的恒等式），折叠只影响列表怎么摆。
      */
     @Query(
-        """
-        SELECT e.eventId AS eventId, e.providerId AS providerId,
-               e.amountDecimal AS amountDecimal, e.currency AS currency,
-               e.direction AS direction, e.status AS status, e.eventType AS eventType,
-               e.quality AS quality, e.occurredAtText AS occurredAtText,
-               t.decision AS selfTransferDecision,
-               e.merchant AS merchant, e.product AS product, e.note AS note,
-               e.transactionType AS transactionType, e.sourceCategory AS sourceCategory,
-               e.paymentMethod AS paymentMethod,
-               COALESCE(m.categoryId, e.suggestedCategory) AS effectiveCategory
+        LEDGER_SUMMARY_SELECT + """
         FROM normalized_events e
-        LEFT JOIN raw_records r ON r.rawId = e.rawId
-        LEFT JOIN source_documents d ON d.documentId = COALESCE(e.documentId, r.documentId)
-        LEFT JOIN event_categories m ON m.eventId = e.eventId
-        LEFT JOIN event_transfers t ON t.eventId = e.eventId
-        LEFT JOIN event_links sl ON sl.kind = 'SAME_TRANSACTION' AND sl.primaryEventId = e.eventId
-        LEFT JOIN normalized_events fp ON fp.eventId = sl.secondaryEventId
-        WHERE NOT EXISTS (
-                  SELECT 1 FROM event_links sh
-                  WHERE sh.kind = 'SAME_TRANSACTION' AND sh.secondaryEventId = e.eventId)
-          AND (:providerId IS NULL OR :providerId = '' OR e.providerId = :providerId
-               OR EXISTS (
-                   SELECT 1 FROM event_links pl
-                   JOIN normalized_events pn ON pn.eventId = pl.secondaryEventId
-                   WHERE pl.kind = 'SAME_TRANSACTION' AND pl.primaryEventId = e.eventId
-                     AND pn.providerId = :providerId))
-          AND (:categoryId IS NULL OR :categoryId = ''
-               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId
-               OR EXISTS (
-                   SELECT 1 FROM event_amount_splits s
-                   WHERE s.eventId = e.eventId AND s.categoryId = :categoryId))
-          AND (:month IS NULL OR :month = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 7)
-               END = :month)
-          AND (:search = '' OR instr(
-                   lower(e.merchant || ' ' || e.product || ' ' || e.note || ' ' ||
-                         e.paymentMethod || ' ' || e.transactionType || ' ' || e.sourceCategory || ' ' ||
-                         e.eventType || ' ' || e.status || ' ' || e.providerId || ' ' ||
-                         e.amountDecimal || ' ' || COALESCE(e.nativeId, '') || ' ' ||
-                         COALESCE(d.fileName, '') || ' ' ||
-                         COALESCE(fp.merchant, '') || ' ' || COALESCE(fp.product, '') || ' ' ||
-                         COALESCE(fp.note, '') || ' ' || COALESCE(fp.paymentMethod, '') || ' ' ||
-                         COALESCE(fp.providerId, '')),
-                   lower(:search)) > 0)
-          AND (:merchant IS NULL OR :merchant = '' OR
-               instr(lower(COALESCE(e.merchant, '')), lower(:merchant)) > 0)
-          AND (:direction IS NULL OR :direction = '' OR e.direction = :direction)
-          AND (:dateFrom IS NULL OR :dateFrom = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
-               END >= :dateFrom)
-          AND (:dateTo IS NULL OR :dateTo = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
-               END <= :dateTo)
-           AND (
-                :excludeReconciledRefunds = 0 OR NOT EXISTS (
-                    SELECT 1 FROM event_links rr
-                    WHERE rr.kind = 'REFUND' AND rr.isFullRefund = 1
-                      AND (rr.primaryEventId = e.eventId OR e.eventId IN (
-                        SELECT el2.secondaryEventId FROM event_links el2
-                        WHERE el2.kind = 'REFUND' AND el2.primaryEventId = rr.primaryEventId
-                      ))
-                )
-           )
-           AND (
-                :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
-                (COALESCE(t.decision, '') = '' AND (
-                    instr(e.transactionType, '朝朝宝转入') > 0 OR instr(e.transactionType, '转入朝朝宝') > 0 OR
-                    instr(e.transactionType, '朝朝宝转出') > 0 OR instr(e.transactionType, '转出朝朝宝') > 0 OR
-                    instr(e.product, '朝朝宝转入') > 0 OR instr(e.product, '转入朝朝宝') > 0 OR
-                    instr(e.product, '朝朝宝转出') > 0 OR instr(e.product, '转出朝朝宝') > 0 OR
-                    (instr(e.product, '朝朝宝') > 0 AND (instr(e.transactionType, '转入') > 0 OR instr(e.transactionType, '转出') > 0)) OR
-                    ((instr(lower(COALESCE(e.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(e.merchant, '')), '蚂蚁基金') > 0) AND
-                     (instr(e.merchant, '购买基金') > 0 OR instr(e.merchant, '基金申购') > 0 OR instr(e.product, '购买基金') > 0 OR
-                      instr(e.product, '基金申购') > 0 OR instr(e.transactionType, '购买基金') > 0 OR instr(e.transactionType, '基金申购') > 0 OR
-                      instr(e.transactionType, '申购基金') > 0 OR instr(e.transactionType, '基金认购') > 0 OR instr(e.transactionType, '认购基金') > 0 OR
-                      instr(e.transactionType, '买入基金') > 0))
-                ))
-           )
+""" + LEDGER_EVENT_JOINS + LEDGER_SHADOW_EXCLUSION + LEDGER_EVENT_FILTER + """
         """,
     )
     fun reconciledSummaryRowsFlow(
@@ -704,7 +393,8 @@ interface FinanceDao {
         dateFrom: String?,
         dateTo: String?,
         selfTransferOnly: Boolean,
-        excludeReconciledRefunds: Boolean = false,
+        excludeSelfTransfers: Boolean,
+        refundVisibility: Int,
     ): Flow<List<TransactionSummaryRow>>
 
     /**
@@ -717,78 +407,10 @@ interface FinanceDao {
         """
         SELECT COUNT(*)
         FROM event_links sh
-        JOIN normalized_events c ON c.eventId = sh.primaryEventId
-        LEFT JOIN raw_records r ON r.rawId = c.rawId
-        LEFT JOIN source_documents d ON d.documentId = COALESCE(c.documentId, r.documentId)
-        LEFT JOIN event_categories m ON m.eventId = c.eventId
-        LEFT JOIN event_transfers t ON t.eventId = c.eventId
-        LEFT JOIN event_links sl ON sl.kind = 'SAME_TRANSACTION' AND sl.primaryEventId = c.eventId
-        LEFT JOIN normalized_events fp ON fp.eventId = sl.secondaryEventId
+        JOIN normalized_events e ON e.eventId = sh.primaryEventId
+""" + LEDGER_EVENT_JOINS + """
         WHERE sh.kind = 'SAME_TRANSACTION'
-          AND (:providerId IS NULL OR :providerId = '' OR c.providerId = :providerId
-               OR EXISTS (
-                   SELECT 1 FROM event_links pl
-                   JOIN normalized_events pn ON pn.eventId = pl.secondaryEventId
-                   WHERE pl.kind = 'SAME_TRANSACTION' AND pl.primaryEventId = c.eventId
-                     AND pn.providerId = :providerId))
-          AND (:categoryId IS NULL OR :categoryId = ''
-               OR COALESCE(m.categoryId, c.suggestedCategory) = :categoryId)
-          AND (:month IS NULL OR :month = '' OR
-               CASE
-                   WHEN c.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(c.occurredAtText, 5, 1) <> '-'
-                   THEN substr(c.occurredAtText, 1, 4) || '-' || substr(c.occurredAtText, 5, 2)
-                   ELSE substr(replace(replace(replace(c.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 7)
-               END = :month)
-          AND (:search = '' OR instr(
-                   lower(c.merchant || ' ' || c.product || ' ' || c.note || ' ' ||
-                         c.paymentMethod || ' ' || c.transactionType || ' ' || c.sourceCategory || ' ' ||
-                         c.eventType || ' ' || c.status || ' ' || c.providerId || ' ' ||
-                         c.amountDecimal || ' ' || COALESCE(c.nativeId, '') || ' ' ||
-                         COALESCE(d.fileName, '') || ' ' ||
-                         COALESCE(fp.merchant, '') || ' ' || COALESCE(fp.product, '') || ' ' ||
-                         COALESCE(fp.note, '') || ' ' || COALESCE(fp.paymentMethod, '') || ' ' ||
-                         COALESCE(fp.providerId, '')),
-                   lower(:search)) > 0)
-          AND (:merchant IS NULL OR :merchant = '' OR
-               instr(lower(COALESCE(c.merchant, '')), lower(:merchant)) > 0)
-          AND (:direction IS NULL OR :direction = '' OR c.direction = :direction)
-          AND (:dateFrom IS NULL OR :dateFrom = '' OR
-               CASE
-                   WHEN c.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(c.occurredAtText, 5, 1) <> '-'
-                   THEN substr(c.occurredAtText, 1, 4) || '-' || substr(c.occurredAtText, 5, 2) || '-' || substr(c.occurredAtText, 7, 2)
-                   ELSE substr(replace(replace(replace(c.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
-               END >= :dateFrom)
-          AND (:dateTo IS NULL OR :dateTo = '' OR
-               CASE
-                   WHEN c.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(c.occurredAtText, 5, 1) <> '-'
-                   THEN substr(c.occurredAtText, 1, 4) || '-' || substr(c.occurredAtText, 5, 2) || '-' || substr(c.occurredAtText, 7, 2)
-                   ELSE substr(replace(replace(replace(c.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
-               END <= :dateTo)
-           AND (
-                :excludeReconciledRefunds = 0 OR NOT EXISTS (
-                    SELECT 1 FROM event_links rr
-                    WHERE rr.kind = 'REFUND'
-                      AND (rr.primaryEventId = c.eventId OR rr.secondaryEventId = c.eventId)
-                )
-           )
-           AND (
-                :selfTransferOnly = 0 OR COALESCE(t.decision, '') = 'SELF' OR
-                (COALESCE(t.decision, '') = '' AND (
-                    instr(c.transactionType, '朝朝宝转入') > 0 OR instr(c.transactionType, '转入朝朝宝') > 0 OR
-                    instr(c.transactionType, '朝朝宝转出') > 0 OR instr(c.transactionType, '转出朝朝宝') > 0 OR
-                    instr(c.product, '朝朝宝转入') > 0 OR instr(c.product, '转入朝朝宝') > 0 OR
-                    instr(c.product, '朝朝宝转出') > 0 OR instr(c.product, '转出朝朝宝') > 0 OR
-                    (instr(c.product, '朝朝宝') > 0 AND (instr(c.transactionType, '转入') > 0 OR instr(c.transactionType, '转出') > 0)) OR
-                    ((instr(lower(COALESCE(c.merchant, '')), '蚂蚁财富') > 0 OR instr(lower(COALESCE(c.merchant, '')), '蚂蚁基金') > 0) AND
-                     (instr(c.merchant, '购买基金') > 0 OR instr(c.merchant, '基金申购') > 0 OR instr(c.product, '购买基金') > 0 OR
-                      instr(c.product, '基金申购') > 0 OR instr(c.transactionType, '购买基金') > 0 OR instr(c.transactionType, '基金申购') > 0 OR
-                      instr(c.transactionType, '申购基金') > 0 OR instr(c.transactionType, '基金认购') > 0 OR instr(c.transactionType, '认购基金') > 0 OR
-                      instr(c.transactionType, '买入基金') > 0))
-                ))
-           )
+""" + LEDGER_EVENT_FILTER + """
         """,
     )
     fun reconciledSourceCountFlow(
@@ -801,9 +423,9 @@ interface FinanceDao {
         dateFrom: String?,
         dateTo: String?,
         selfTransferOnly: Boolean,
-        excludeReconciledRefunds: Boolean = false,
+        excludeSelfTransfers: Boolean,
+        refundVisibility: Int,
     ): Flow<Int>
-
     @Query("SELECT COUNT(*) FROM normalized_events WHERE eventId = :eventId")
     suspend fun eventExists(eventId: String): Int
 
@@ -844,6 +466,36 @@ interface FinanceDao {
 
     @Query("SELECT e.eventId FROM normalized_events e LEFT JOIN event_categories c ON c.eventId = e.eventId WHERE COALESCE(c.categoryId, e.suggestedCategory) = :category ORDER BY e.eventId ASC")
     suspend fun eventIdsByEffectiveCategory(category: String): List<String>
+
+    /**
+     * 审计 D-05：批量改分类前先算清影响面（N 笔、跨哪些月份、其中多少笔已有手动分类）。
+     * 用一条聚合查询，避免把整批 eventId 拉到内存。
+     */
+    @Query(
+        """
+        SELECT COUNT(*) AS affectedCount,
+               SUM(CASE WHEN c.categoryId IS NOT NULL THEN 1 ELSE 0 END) AS manualCount,
+               MIN(e.occurredAtText) AS earliest,
+               MAX(e.occurredAtText) AS latest
+        FROM normalized_events e
+        LEFT JOIN event_categories c ON c.eventId = e.eventId
+        WHERE e.merchant = :merchant
+        """,
+    )
+    suspend fun categoryBulkPreviewForMerchant(merchant: String): CategoryBulkPreviewRow
+
+    @Query(
+        """
+        SELECT COUNT(*) AS affectedCount,
+               SUM(CASE WHEN c.categoryId IS NOT NULL THEN 1 ELSE 0 END) AS manualCount,
+               MIN(e.occurredAtText) AS earliest,
+               MAX(e.occurredAtText) AS latest
+        FROM normalized_events e
+        LEFT JOIN event_categories c ON c.eventId = e.eventId
+        WHERE COALESCE(c.categoryId, e.suggestedCategory) = :category
+        """,
+    )
+    suspend fun categoryBulkPreviewForCategory(category: String): CategoryBulkPreviewRow
 
     @Query("SELECT COUNT(*) FROM event_transfers")
     suspend fun eventTransferCount(): Int
@@ -1314,6 +966,49 @@ interface FinanceDao {
     /** 删除指向该文档的全部导入审计记录。 */
     @Query("DELETE FROM import_attempts WHERE documentId = :documentId")
     suspend fun deleteAttemptsByDocument(documentId: String): Int
+
+    /** 当前源文档被多少条导入审计记录引用。重复导入时同一个 documentId 会被共享。 */
+    @Query("SELECT COUNT(*) FROM import_attempts WHERE documentId = :documentId")
+    suspend fun attemptCountByDocument(documentId: String): Int
+
+    /** 当前源文档的导入审计记录 ID，用于删除前向用户说明共享关系。 */
+    @Query("SELECT attemptId FROM import_attempts WHERE documentId = :documentId ORDER BY createdAtEpochMs ASC, attemptId ASC")
+    suspend fun attemptIdsByDocument(documentId: String): List<String>
+
+    /** 当前源文档包含的原始行数，包含无效/重复/页脚行。 */
+    @Query("SELECT COUNT(*) FROM raw_records WHERE documentId = :documentId")
+    suspend fun rawRecordCountByDocument(documentId: String): Int
+
+    /** 当前源文档事件涉及的退款/同账/跨来源关联数。 */
+    @Query(
+        """
+        SELECT COUNT(*) FROM event_links
+        WHERE primaryEventId IN (
+            SELECT e.eventId FROM normalized_events e
+            LEFT JOIN raw_records r ON r.rawId = e.rawId
+            WHERE e.documentId = :documentId OR r.documentId = :documentId
+        )
+        OR secondaryEventId IN (
+            SELECT e.eventId FROM normalized_events e
+            LEFT JOIN raw_records r ON r.rawId = e.rawId
+            WHERE e.documentId = :documentId OR r.documentId = :documentId
+        )
+        """,
+    )
+    suspend fun eventLinkCountByDocument(documentId: String): Int
+
+    /** 当前源文档事件的金额拆分项数。 */
+    @Query(
+        """
+        SELECT COUNT(*) FROM event_amount_splits
+        WHERE eventId IN (
+            SELECT e.eventId FROM normalized_events e
+            LEFT JOIN raw_records r ON r.rawId = e.rawId
+            WHERE e.documentId = :documentId OR r.documentId = :documentId
+        )
+        """,
+    )
+    suspend fun splitCountByDocument(documentId: String): Int
 
     /** 按 ID 删除一条导入审计记录（用于删除未成功/无文档的导入记录）。 */
     @Query("DELETE FROM import_attempts WHERE attemptId = :attemptId")

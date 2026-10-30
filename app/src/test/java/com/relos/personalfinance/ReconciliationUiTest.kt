@@ -50,7 +50,8 @@ class ReconciliationUiTest {
         compose.onNodeWithText("退款 · 示例商店").performScrollTo().performClick()
         compose.runOnIdle { assertNull(confirmed) }
         compose.waitForIdle()
-        compose.onNodeWithText("确认退款抵扣").performScrollTo().assertIsDisplayed()
+        // 审计 R-08：确认操作固定在面板底部，不在可滚动内容里。
+        compose.onNodeWithText("确认退款抵扣").assertIsDisplayed()
         saveScreenshot("refund-confirmation.png")
         compose.onNodeWithText("确认退款抵扣").performClick()
         compose.runOnIdle { assertEquals("refund", confirmed) }
@@ -238,13 +239,15 @@ class ReconciliationUiTest {
         compose.onNodeWithText("未匹配退款（1 笔）").assertExists()
         compose.onNodeWithText("没有同平台、同币种、同标准店名且在时间窗内的付款候选").assertIsDisplayed()
         compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-confirm:payment-1/refund-3"))
+        // 折叠标题在滚动到列表末尾后可能被 LazyColumn 回收，先滚回标题再断言。
+        compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-suggestions-toggle"))
         compose.onNodeWithText("待核对候选（1 组）").assertExists()
     }
 
     @Test fun convertedSummaryClearlyLabelsMissingForeignRatesInsteadOfClaimingACompleteTotal() {
         val summary = TransactionSummary(matchingCount = 2, includedCount = 2, currencies = listOf(CurrencySummary("USD", "0.00", "20.00", 1), CurrencySummary("CNY", "0.00", "80.00", 1)))
         val converted = FxConversionResult("CNY", "0.00", "80.00", 1, 1, emptyList(), listOf(FxMissing("USD", "2026-10-20", 1, "离线且无缓存")))
-        compose.setContent { FinanceTheme { FlowSummaryCard(summary, false, true, {}, fxPanel = FxPanelState(loading = false, result = converted)) } }
+        compose.setContent { FinanceTheme { FlowSummaryCard(summary, false, fxPanel = FxPanelState(loading = false, result = converted)) } }
         compose.onNodeWithText("¥80.00").assertIsDisplayed()
         compose.onNodeWithText("仅已折算 1 笔 · 1 笔未折算").assertIsDisplayed()
         compose.onNodeWithText("USD ⌄").assertDoesNotExist()
@@ -254,16 +257,21 @@ class ReconciliationUiTest {
     @Test fun exchangeRateSheetShowsTradeDateAndEarlierReferenceDateAndNeverReportsMissingCoverageAsZero() {
         val converted = FxConversionResult("CNY", "0.00", "50.00", 1, 0, listOf(FxRateUse("USD", "2026-09-06", "2026-09-04", "5.0", "ECB via Frankfurter", true, 1)), emptyList())
         compose.setContent { FinanceTheme { FxConversionSheet(FxPanelState(loading = false, result = converted), listOf("USD"), {}, { _, _ -> }, {}) } }
+        // 审计 I-07：汇率明细默认收起，先展开再看明细。
+        compose.onNodeWithTag("fx-rates-toggle").performScrollTo().performClick()
         compose.onNodeWithText("所用汇率与日期").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("交易日 2026-09-06 · 参考价日期 2026-09-04 · 1 笔").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("ECB via Frankfurter · 本地缓存").assertIsDisplayed()
+        // 收起后明细不再占首屏。
+        compose.onNodeWithTag("fx-rates-toggle").performScrollTo().performClick()
+        compose.onNodeWithText("交易日 2026-09-06 · 参考价日期 2026-09-04 · 1 笔").assertDoesNotExist()
         saveScreenshot("historical-fx-details.png")
     }
 
     @Test fun missingAllForeignRatesShowsUnavailableAmountsRatherThanZeroTotals() {
         val summary = TransactionSummary(matchingCount = 1, includedCount = 1, currencies = listOf(CurrencySummary("USD", "0.00", "20.00", 1)))
         val converted = FxConversionResult("CNY", "0.00", "0.00", 0, 1, emptyList(), listOf(FxMissing("USD", "2026-10-20", 1, "离线且无缓存")))
-        compose.setContent { FinanceTheme { FlowSummaryCard(summary, false, true, {}, fxPanel = FxPanelState(loading = false, result = converted)) } }
+        compose.setContent { FinanceTheme { FlowSummaryCard(summary, false, fxPanel = FxPanelState(loading = false, result = converted)) } }
         compose.onNodeWithText("仅已折算 0 笔 · 1 笔未折算").assertIsDisplayed()
         compose.onNodeWithText("¥0.00").assertDoesNotExist()
         compose.onAllNodesWithText("—").assertCountEquals(2)

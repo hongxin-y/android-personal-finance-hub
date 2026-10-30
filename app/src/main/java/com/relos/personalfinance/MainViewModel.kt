@@ -17,6 +17,9 @@ import com.relos.personalfinance.data.SelfTransferDecision
 import com.relos.personalfinance.data.SelfTransferProjection
 import com.relos.personalfinance.data.TransactionSummary
 import com.relos.personalfinance.data.LinkKind
+import com.relos.personalfinance.data.LedgerViewOptions
+import com.relos.personalfinance.data.RefundVisibility
+import com.relos.personalfinance.data.SelfTransferVisibility
 import com.relos.personalfinance.data.ReconciliationRepository
 import com.relos.personalfinance.data.RefundSuggestion
 import com.relos.personalfinance.data.RefundAutoMatchRule
@@ -42,6 +45,8 @@ import com.relos.personalfinance.data.EventTimeParser
 import com.relos.personalfinance.data.ReviewExplanation
 import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.AmountSplitRules
+import com.relos.personalfinance.data.CategoryBulkPreview
+import com.relos.personalfinance.data.EditResult
 import com.relos.personalfinance.forex.FxContribution
 import com.relos.personalfinance.forex.FxConversionResult
 import com.relos.personalfinance.forex.FxGroupAmount
@@ -49,6 +54,8 @@ import com.relos.personalfinance.forex.HistoricalFxRepository
 import com.relos.personalfinance.demo.DemoRepository
 import com.relos.personalfinance.importer.CancelOutcome
 import com.relos.personalfinance.importer.ConfirmOutcome
+import com.relos.personalfinance.importer.ImportDeleteMode
+import com.relos.personalfinance.importer.ImportDeletePreview
 import com.relos.personalfinance.importer.ImportPreview
 import com.relos.personalfinance.importer.ImportRepository
 import com.relos.personalfinance.importer.PrepareOutcome
@@ -104,8 +111,7 @@ private data class TransactionListRequest(
     val demo: Boolean,
     val filters: TransactionFilters,
     val limit: Int,
-    val excludeSelfTransfers: Boolean,
-    val excludeReconciledRefunds: Boolean,
+    val options: LedgerViewOptions = LedgerViewOptions.DEFAULT,
     val fxResult: FxConversionResult? = null,
 )
 
@@ -122,6 +128,10 @@ data class MainUiState(
     val categorySavingId: String? = null,
     val transferSavingId: String? = null,
     val notice: String? = null,
+    /** 导入历史删除确认所需的只读影响预览（审计 I-0x：先给影响再确认）。 */
+    val importDeletePreview: ImportDeletePreview? = null,
+    val importDeleteMode: ImportDeleteMode = ImportDeleteMode.RECORD_ONLY,
+    val deletingImportAttemptId: String? = null,
 )
 
 /**
@@ -151,9 +161,12 @@ data class TransactionFeed(
     val demoMode: Boolean = false,
     val filters: TransactionFilters = TransactionFilters(),
     val events: List<EventWithProvenance> = emptyList(),
-    /** 原始筛选结果保留给详情编辑；界面展示使用这个已应用列表级排除的投影。 */
+    /** 显示规则已下推 SQL，这里与 [events] 保持同一份投影（保留字段避免调用方大面积改动）。 */
     val visibleEvents: List<EventWithProvenance> = events,
+    /** 当前显示规则下的笔数（列表里真正能看到的条数）。 */
     val matchingCount: Int = 0,
+    /** 同一套基本筛选、但**不**套显示规则的笔数；用于「共 N 笔，当前显示 0 笔」。 */
+    val allMatchingCount: Int = matchingCount,
     val months: List<String> = emptyList(),
     val limit: Int = 200,
     val loading: Boolean = true,
@@ -167,6 +180,8 @@ data class SummarySnapshot(
     val value: TransactionSummary? = null,
     val loading: Boolean = true,
     val mode: SummaryMode = SummaryMode.PERSONAL,
+    /** 供汇总卡显示「当前规则」文案；与列表/统计使用同一个来源。 */
+    val options: LedgerViewOptions = LedgerViewOptions.DEFAULT,
 )
 
 data class DatabaseCounts(val events: Int = 0, val documents: Int = 0, val attempts: Int = 0)
@@ -188,6 +203,16 @@ data class StatisticsFeed(
 )
 
 data class RecordExplanationState(val eventId: String, val value: ReviewExplanation? = null, val loading: Boolean = true)
+
+/**
+ * 审计 U-16 / U-10：补全、年份修复这类「维护动作」的结果不再只是一条会被覆盖的提示，
+ * 而是可在「数据维护与诊断」里回看的记录（本次运行内保留最近 20 条）。
+ */
+data class MaintenanceRecord(
+    val atEpochMs: Long,
+    val title: String,
+    val detail: String,
+)
 
 /** 给整个数据库快照加上模式，切换时不展示另一数据库缓存的数据。 */
 data class LedgerSnapshot(
@@ -224,7 +249,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val fxSequence = AtomicLong()
     private val _recordExplanation = MutableStateFlow<RecordExplanationState?>(null)
     val recordExplanation: StateFlow<RecordExplanationState?> = _recordExplanation.asStateFlow()
+
+    /** 审计 U-16：维护与诊断记录（本次运行内最近 20 条，按时间倒序）。 */
+    private val _maintenanceLog = MutableStateFlow<List<MaintenanceRecord>>(emptyList())
+    val maintenanceLog: StateFlow<List<MaintenanceRecord>> = _maintenanceLog.asStateFlow()
     private var explanationJob: Job? = null
+
+    /**
+     * 审计 D-12 / P0-07：分类、互转、拆分的统一保存结果。
+     * UI 只在 [EditResult.Success] 时关闭编辑弹窗，[EditResult.Error] 保留草稿。
+     */
+    private val editSequence = AtomicLong()
+    private val _transactionEdit = MutableStateFlow<EditResult>(EditResult.Idle)
+    val transactionEdit: StateFlow<EditResult> = _transactionEdit.asStateFlow()
     private val summaryPreferences = application.getSharedPreferences("summary_preferences", android.content.Context.MODE_PRIVATE)
     private val merchantAliasPreferences = application.getSharedPreferences("merchant_aliases", android.content.Context.MODE_PRIVATE)
     private val autoRulePreferences = application.getSharedPreferences("auto_rules", android.content.Context.MODE_PRIVATE)
@@ -249,11 +286,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 账单列表内点击商户/快捷筛选前的条件；系统返回时恢复，避免用户手动删除筛选 chip。 */
     private val _transactionBackFilters = MutableStateFlow<TransactionFilters?>(null)
     val transactionBackFilters: StateFlow<TransactionFilters?> = _transactionBackFilters.asStateFlow()
-    private val _excludeSelfTransfers = MutableStateFlow(readSummaryExclusion(false))
+
+    /**
+     * 审计 S-04：从统计页下钻到明细页时，显示规则（互转/退款）是**临时上下文**。
+     * 进入时记下用户原来的显示规则，返回统计页时还原，避免「点一次分类就永久改掉总账口径」。
+     */
+    private var drilldownPreviousOptions: LedgerViewOptions? = null
+    /**
+     * 审计 §9.1：**交易显示规则**的唯一来源。
+     *
+     * 以前「本人互转」是两套布尔（`TransactionFilters.selfTransferOnly` 与
+     * `_excludeSelfTransfers`），「已匹配退款」又是第三套，于是同一屏上会出现
+     * 「仅看互转」和「排除互转」同时生效、汇总卡与列表各算各的口径。
+     * 现在只保留一个 [LedgerViewOptions]，列表 / 笔数 / 汇总 / 统计 / 图表全部由它驱动；
+     * 旧的两个布尔 StateFlow 退化成**只读镜像**，唯一写入口是 [applyViewOptions]。
+     */
+    private val _viewOptions = MutableStateFlow(readViewOptions(false))
+    val viewOptions: StateFlow<LedgerViewOptions> = _viewOptions.asStateFlow()
+
+    /** 兼容镜像：只由 [applyViewOptions] 写入，供既有界面/测试继续读取布尔值。 */
+    private val _excludeSelfTransfers = MutableStateFlow(_viewOptions.value.excludeSelfTransfers)
     val excludeSelfTransfers: StateFlow<Boolean> = _excludeSelfTransfers.asStateFlow()
     private fun refundExclusionPreferenceKey(mode: Boolean) = if (mode) "exclude_reconciled_refunds_demo" else "exclude_reconciled_refunds_main"
     private fun readReconciledRefundExclusion(mode: Boolean) = summaryPreferences.getBoolean(refundExclusionPreferenceKey(mode), false)
-    private val _excludeReconciledRefunds = MutableStateFlow(readReconciledRefundExclusion(false))
+    private val _excludeReconciledRefunds = MutableStateFlow(_viewOptions.value.excludeReconciledRefunds)
     val excludeReconciledRefunds: StateFlow<Boolean> = _excludeReconciledRefunds.asStateFlow()
     private val _summaryMode = MutableStateFlow(readSummaryMode(false))
     val summaryMode: StateFlow<SummaryMode> = _summaryMode.asStateFlow()
@@ -294,6 +350,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var statisticsFxJob: Job? = null
     private val statisticsFxSequence = AtomicLong(0)
 
+    /**
+     * 审计 S-0x：统计页的「图表折算」与「合计折算」是两个独立动作 ——
+     * 合计卡片折算不应悄悄改写柱状图数字，反之亦然。因此图表单独保存一份结果。
+     */
+    private val _statisticsChartFx = MutableStateFlow<FxPanelState?>(null)
+    val statisticsChartFx: StateFlow<FxPanelState?> = _statisticsChartFx.asStateFlow()
+    private var statisticsChartFxJob: Job? = null
+    private val statisticsChartFxSequence = AtomicLong(0)
+
     private fun exclusionPreferenceKey(mode: Boolean) = if (mode) "exclude_self_demo" else "exclude_self_main"
     private fun fxTargetPreferenceKey(mode: Boolean) = if (mode) "fx_target_demo" else "fx_target_main"
     private fun readFxTarget(mode: Boolean): String? = summaryPreferences.getString(fxTargetPreferenceKey(mode), null)
@@ -307,6 +372,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun readSummaryExclusion(mode: Boolean) = summaryPreferences.getBoolean(exclusionPreferenceKey(mode), true)
     private fun summaryModeKey(demo: Boolean) = if (demo) "summary_mode_demo" else "summary_mode_main"
     private fun readSummaryMode(demo: Boolean) = SummaryMode.entries.firstOrNull { it.name == summaryPreferences.getString(summaryModeKey(demo), null) } ?: SummaryMode.PERSONAL
+
+    private fun viewSelfTransferKey(mode: Boolean) = if (mode) "view_self_transfer_demo" else "view_self_transfer_main"
+    private fun viewRefundKey(mode: Boolean) = if (mode) "view_refund_demo" else "view_refund_main"
+
+    /**
+     * 读取显示规则偏好；旧的布尔键（`exclude_self_*` / `exclude_reconciled_refunds_*`）作为迁移来源，
+     * 让升级后第一次打开的手感与上一版一致，但之后只写新的枚举键。
+     */
+    private fun readViewOptions(mode: Boolean): LedgerViewOptions = LedgerViewOptions.restore(
+        selfTransferId = summaryPreferences.getString(viewSelfTransferKey(mode), null),
+        refundId = summaryPreferences.getString(viewRefundKey(mode), null),
+        legacyExcludeSelf = readSummaryExclusion(mode),
+        legacyExcludeRefund = readReconciledRefundExclusion(mode),
+    )
+
+    private fun saveViewOptions(mode: Boolean, options: LedgerViewOptions) {
+        summaryPreferences.edit()
+            .putString(viewSelfTransferKey(mode), options.selfTransfer.name)
+            .putString(viewRefundKey(mode), options.refund.name)
+            // 继续写旧键：万一回退到旧版本，布尔偏好不会因为新键无效而跳回默认。
+            .putBoolean(exclusionPreferenceKey(mode), options.excludeSelfTransfers)
+            .putBoolean(refundExclusionPreferenceKey(mode), options.excludeReconciledRefunds)
+            .apply()
+    }
+
+    private fun applyViewOptions(options: LedgerViewOptions) {
+        if (options != _viewOptions.value) {
+            _viewOptions.value = options
+            saveViewOptions(demoMode.value, options)
+            invalidateFxConversion()
+            scheduleFxRestore()
+        }
+        // 镜像始终与唯一来源对齐（包含"没有变化"的重复设置，避免外部改坏后不同步）。
+        _excludeSelfTransfers.value = options.excludeSelfTransfers
+        _excludeReconciledRefunds.value = options.excludeReconciledRefunds
+        val filter = _filters.value
+        if (options.selfTransferOnly != filter.selfTransferOnly) {
+            _filters.value = filter.copy(selfTransferOnly = options.selfTransferOnly)
+        }
+    }
+
+    /** 本人互转三态：全部 → 仅互转 → 隐藏互转 → 全部（再点一次回到全部）。 */
+    fun setSelfTransferVisibility(visibility: SelfTransferVisibility) {
+        applyViewOptions(_viewOptions.value.withSelfTransfer(visibility))
+    }
+
+    /** 退款三态：原始行 → 净额折叠 → 只看退款 → 原始行。 */
+    fun setRefundVisibility(visibility: RefundVisibility) {
+        applyViewOptions(_viewOptions.value.withRefund(visibility))
+    }
+
+    /**
+     * 写入**完整**的显示规则（账单页「交易显示规则」一行用这个入口）。
+     *
+     * 与 [setSelfTransferVisibility] / [setRefundVisibility] 的效果等价，只是允许一次改两项，
+     * 避免两个 setter 连续调用时产生两次 fx 失效与两次列表重查。
+     */
+    fun setViewOptions(options: LedgerViewOptions) {
+        applyViewOptions(options)
+    }
+
+    fun cycleSelfTransferVisibility() {
+        val next = when (_viewOptions.value.selfTransfer) {
+            SelfTransferVisibility.ALL -> SelfTransferVisibility.ONLY
+            SelfTransferVisibility.ONLY -> SelfTransferVisibility.HIDE
+            SelfTransferVisibility.HIDE -> SelfTransferVisibility.ALL
+        }
+        applyViewOptions(_viewOptions.value.withSelfTransfer(next))
+    }
+
+    fun cycleRefundVisibility() {
+        val next = when (_viewOptions.value.refund) {
+            RefundVisibility.RAW_ALL -> RefundVisibility.NET_FOLD
+            RefundVisibility.NET_FOLD -> RefundVisibility.REFUND_ONLY
+            RefundVisibility.REFUND_ONLY -> RefundVisibility.RAW_ALL
+        }
+        applyViewOptions(_viewOptions.value.withRefund(next))
+    }
+
+    /** 只重置「交易显示规则」，不动平台/分类/月份/搜索等基本筛选。 */
+    fun resetViewOptions() = applyViewOptions(LedgerViewOptions.DEFAULT)
 
     private fun readSameTransactionRule() = SameTransactionAutoMatchRule.entries.firstOrNull {
         it.name == reconciliationRulePreferences.getString("same_rule", null)
@@ -399,85 +545,104 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun transactionsFor(mode: Boolean): TransactionRepository = if (mode) demo().transactions else mainTransactions
     private fun reconciliationFor(mode: Boolean): ReconciliationRepository = if (mode) demo().reconciliation else mainReconciliation
 
-    val transactions: StateFlow<TransactionFeed> = combine(demoMode, _filters, displayLimit, _excludeSelfTransfers, _excludeReconciledRefunds) { mode, filters, limit, exclude, excludeRefunds ->
-        TransactionListRequest(mode, filters, limit, exclude, excludeRefunds)
+    val transactions: StateFlow<TransactionFeed> = combine(demoMode, _filters, displayLimit, _viewOptions) { mode, filters, limit, options ->
+        TransactionListRequest(mode, filters, limit, options)
     }.combine(_autoRules) { request, _ -> request }
         .combine(_fxPanel) { request, panel -> request.copy(fxResult = panel?.takeIf { it.demoMode == request.demo }?.result) }
         .flatMapLatest { request ->
         val mode = request.demo
-        val filter = request.filters
+        val options = request.options
+        // 列表里的 selfTransferOnly 只是 options 的投影，绝不再单独生效（审计 §9.1）。
+        val filter = request.filters.copy(selfTransferOnly = options.selfTransferOnly)
         val limit = if ((filter.sort == TransactionSort.AMOUNT_DESC || filter.sort == TransactionSort.AMOUNT_ASC) && request.fxResult != null) 2_000 else request.limit
-        val exclude = request.excludeSelfTransfers
-        val excludeRefunds = request.excludeReconciledRefunds
         val dao = daoFor(mode)
+        val repository = transactionsFor(mode)
         combine(
-            transactionsFor(mode).observeTransactions(
+            repository.observeTransactions(
                 filter.providerId, filter.categoryId, filter.month, filter.search.trim(), limit,
-                filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
+                filter.merchant, direction = filter.direction, selfTransferOnly = options.selfTransferOnly,
                 dateFrom = filter.dateFrom, dateTo = filter.dateTo,
-                // 保留原始结果供编辑和现有状态观察；列表展示用 visibleEvents 应用同一排除规则。
-                excludeSelfTransfers = false, excludeReconciledRefunds = excludeRefunds, sort = filter.sort.name,
+                // 审计 P0-02 / P0-10：可见性**只**在 SQL 里判定，不再在取到 limit 之后做客户端过滤，
+                // 否则「前 200 笔恰好全被隐藏」时列表会空着却仍提示还有更多。
+                excludeSelfTransfers = options.excludeSelfTransfers,
+                excludeReconciledRefunds = options.excludeReconciledRefunds,
+                refundOnly = options.refundOnly,
+                sort = filter.sort.name,
             ),
-            transactionsFor(mode).observeMatchingCount(
+            repository.observeMatchingCount(
                 filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
-                filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
+                filter.merchant, direction = filter.direction, selfTransferOnly = options.selfTransferOnly,
                 dateFrom = filter.dateFrom, dateTo = filter.dateTo,
-                excludeSelfTransfers = exclude,
-                excludeReconciledRefunds = excludeRefunds,
+                excludeSelfTransfers = options.excludeSelfTransfers,
+                excludeReconciledRefunds = options.excludeReconciledRefunds,
+                refundOnly = options.refundOnly,
+            ),
+            // 同一套基本筛选、但**不**套显示规则：用于「共 N 笔，当前显示 0 笔」的空态说明。
+            repository.observeMatchingCount(
+                filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
+                filter.merchant, direction = filter.direction, selfTransferOnly = false,
+                dateFrom = filter.dateFrom, dateTo = filter.dateTo,
+                excludeSelfTransfers = false,
+                excludeReconciledRefunds = false,
             ),
             dao.availableMonthsFlow(),
-        ) { events, count, months ->
-            // 排除自转只做展示层过滤；排除已匹配退款用动态「净额 == 0」判断（兼容历史库：
-            // 旧链接没有 isFullRefund 标记，SQL 层隐藏不掉，这里按实际累计退款兜底）。
-            val visible = events.filter { ev ->
-                if (exclude && SelfTransferProjection.of(ev).isSelf) return@filter false
-                if (excludeRefunds && isRefundHoldbackHidden(ev)) return@filter false
-                true
-            }
-            TransactionFeed(demoMode = mode, filters = filter, events = events, visibleEvents = visible, matchingCount = count, months = months, limit = limit, loading = false)
+        ) { events, count, totalCount, months ->
+            TransactionFeed(
+                demoMode = mode,
+                filters = filter,
+                events = events,
+                visibleEvents = events,
+                matchingCount = count,
+                allMatchingCount = totalCount,
+                months = months,
+                limit = limit,
+                loading = false,
+            )
         }
             .onStart { emit(TransactionFeed(demoMode = mode, filters = filter, limit = limit)) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionFeed())
 
-    /**
-     * 「排除已匹配退款对」勾选时的展示层隐藏规则：
-     * - 退款行（已是某笔原消费的匹配退款）整体隐藏——它的金额已体现在原消费的净支出里；
-     * - 原消费已全额退回（净支出 == 0）整体隐藏——避免列表残留一条 0.00。
-     * 部分退款的原消费保留并显示净额（由 `displayAmount` 用 netExpenseDecimal 呈现）。
-     * 兼容历史库：旧链接没有 isFullRefund 标记，SQL 层隐藏不掉，这里按实际累计退款兜底。
-     */
-    private fun isRefundHoldbackHidden(event: EventWithProvenance): Boolean {
-        if (event.refundParentEventId != null) return true
-        val net = event.netExpenseDecimal
-        if (net != null && runCatching { BigDecimal(net).signum() == 0 }.getOrDefault(false)) return true
-        return false
-    }
-
-    val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _excludeSelfTransfers, _excludeReconciledRefunds, _summaryMode) { demo, filter, exclude, excludeRefunds, mode ->
-        SummarySnapshot(demo, filter, exclude, excludeRefunds, mode = mode)
+    val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _viewOptions, _summaryMode) { demo, filter, options, mode ->
+        SummarySnapshot(
+            demoMode = demo,
+            filters = filter.copy(selfTransferOnly = options.selfTransferOnly),
+            excludeSelfTransfers = options.excludeSelfTransfers,
+            excludeReconciledRefunds = options.excludeReconciledRefunds,
+            mode = mode,
+            options = options,
+        )
     }.combine(_autoRules) { request, _ -> request }.flatMapLatest { request ->
         val filter = request.filters
+        val options = request.options
         transactionsFor(request.demoMode).observeSummary(
             filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
-            request.excludeSelfTransfers, mode = request.mode,
-            merchant = filter.merchant, direction = filter.direction, selfTransferOnly = filter.selfTransferOnly,
+            options.excludeSelfTransfers, mode = request.mode,
+            merchant = filter.merchant, direction = filter.direction,
+            selfTransferOnly = options.selfTransferOnly,
             dateFrom = filter.dateFrom, dateTo = filter.dateTo,
-            excludeReconciledRefunds = request.excludeReconciledRefunds,
+            excludeReconciledRefunds = options.excludeReconciledRefunds,
+            refundOnly = options.refundOnly,
         )
             .map { request.copy(value = it, loading = false) }
             .onStart { emit(request) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SummarySnapshot())
 
     /**
-     * v0.8 统计页数据流。
+     * 统计页数据流。
      *
      * - 日期区间在这里解析（`today` 注入，便于纯函数测试固定日期）；
      * - 所有筛选（平台 / 分类 / 商户 / 方向 / 起止日期）都下推 SQL，与列表使用同一段条件；
-     * - 自定义区间无效时不下推日期条件并给出中文提示，避免悄悄变成「全部」。
+     * - 自定义区间无效时不下推日期条件并给出中文提示，避免悄悄变成「全部」；
+     * - 审计 P0-11：**本人互转 / 退款可见性也来自 [_viewOptions]**，不再只读统计页私有布尔，
+     *   否则「账单页隐藏了互转、统计页还算进去」。
      */
-    val statistics: StateFlow<StatisticsFeed> = combine(demoMode, _statisticsFilters, _merchantAliases, _autoRules) { demo, filters, aliases, _ ->
-        Triple(demo, filters, aliases)
-    }.flatMapLatest { (demo, filters, aliases) ->
+    val statistics: StateFlow<StatisticsFeed> = combine(demoMode, _statisticsFilters, _merchantAliases, _autoRules, _viewOptions) { demo, filters, aliases, _, options ->
+        StatisticsRequest(demo, filters, aliases, options)
+    }.flatMapLatest { request ->
+        val demo = request.demo
+        val filters = request.filters
+        val aliases = request.aliases
+        val options = request.options
         val today = LocalDate.now()
         val dateRange = filters.resolvedRange(today)
         val notice = if (filters.range == StatisticsRange.CUSTOM && dateRange == null) {
@@ -492,13 +657,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             direction = filters.direction,
             dateFrom = dateRange?.from,
             dateTo = dateRange?.to,
-            excludeSelfTransfers = filters.excludeSelfTransfers,
+            excludeSelfTransfers = options.excludeSelfTransfers,
             mode = filters.mode,
             merchantAliases = MerchantAliasStore.toMap(aliases),
+            selfTransferOnly = options.selfTransferOnly,
+            excludeReconciledRefunds = options.excludeReconciledRefunds,
+            refundOnly = options.refundOnly,
         )
             .map { StatisticsFeed(demo, filters, dateRange, it, loading = false, rangeNotice = notice) }
             .onStart { emit(StatisticsFeed(demo, filters, dateRange, loading = true, rangeNotice = notice)) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatisticsFeed())
+
+    private data class StatisticsRequest(
+        val demo: Boolean,
+        val filters: StatisticsFilters,
+        val aliases: List<MerchantAliasGroup>,
+        val options: LedgerViewOptions,
+    )
 
     init {
         AutoRuleRegistry.replace(_autoRules.value, useFallback = !autoRulePreferences.contains("rules"))
@@ -577,11 +752,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoRuleUndoAvailable.value = autoRuleUndo.isNotEmpty()
     }
 
+    /**
+     * 应用账单页基本筛选。
+     *
+     * 审计 P0-01：`filters.selfTransferOnly` 不再是一个独立布尔，而是显示规则里
+     * 「本人互转 = 仅互转」的投影。这里把它折进 [_viewOptions]，
+     * 并保证「仅互转」与「排除互转」**不可能同时为真**（同一枚举的两个值）。
+     */
     private fun applyTransactionFilters(filters: TransactionFilters, preserveBackState: Boolean = false) {
         if (!preserveBackState) _transactionBackFilters.value = null
         invalidateFxConversion()
         displayLimit.value = 200
-        _filters.value = filters
+        val current = _viewOptions.value
+        val options = if (filters.selfTransferOnly && !current.selfTransferOnly) {
+            current.withSelfTransfer(SelfTransferVisibility.ONLY)
+        } else if (!filters.selfTransferOnly && current.selfTransferOnly) {
+            current.withSelfTransfer(SelfTransferVisibility.ALL)
+        } else {
+            current
+        }
+        if (options != current) {
+            _viewOptions.value = options
+            saveViewOptions(demoMode.value, options)
+        }
+        _excludeSelfTransfers.value = options.excludeSelfTransfers
+        _excludeReconciledRefunds.value = options.excludeReconciledRefunds
+        _filters.value = filters.copy(selfTransferOnly = options.selfTransferOnly)
         scheduleFxRestore()
     }
 
@@ -590,7 +786,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** v0.8 统计页筛选变更（同时清理统计页的历史汇率结果，避免用旧范围展示折算额）。 */
     fun changeStatisticsFilters(filters: StatisticsFilters) {
         clearStatisticsFx()
+        clearStatisticsChartFx()
         _statisticsFilters.value = filters
+        // 统计页的「排除本人互转」开关同样写回单一来源，账单页立刻跟着变。
+        val options = _viewOptions.value.withSelfTransfer(
+            if (filters.excludeSelfTransfers) SelfTransferVisibility.HIDE else SelfTransferVisibility.ALL,
+        )
+        if (options != _viewOptions.value) {
+            _viewOptions.value = options
+            saveViewOptions(demoMode.value, options)
+            _excludeSelfTransfers.value = options.excludeSelfTransfers
+            _excludeReconciledRefunds.value = options.excludeReconciledRefunds
+        }
+        if (_summaryMode.value != filters.mode) _summaryMode.value = filters.mode
     }
 
     fun mergeMerchantAliases(canonical: String, aliases: List<String>) {
@@ -696,8 +904,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyStatisticsDrilldownContext(filters: StatisticsFilters) {
-        _excludeSelfTransfers.value = filters.excludeSelfTransfers
+        // 审计 S-04：只在首次下钻时记录原显示规则，返回时还原。
+        if (drilldownPreviousOptions == null) drilldownPreviousOptions = _viewOptions.value
         _summaryMode.value = filters.mode
+        // 互转可见性同样走单一来源：从统计页下钻时按统计页的开关同步总账显示规则。
+        val options = _viewOptions.value.withSelfTransfer(
+            if (filters.excludeSelfTransfers) SelfTransferVisibility.HIDE else SelfTransferVisibility.ALL,
+        )
+        if (options != _viewOptions.value) {
+            _viewOptions.value = options
+            saveViewOptions(demoMode.value, options)
+        }
+        _excludeSelfTransfers.value = options.excludeSelfTransfers
+        _excludeReconciledRefunds.value = options.excludeReconciledRefunds
     }
 
     /**
@@ -719,12 +938,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (target != null) {
             _returnTab.value = null
             _transactionBackFilters.value = null
+            restoreDrilldownOptions()
             _state.value = _state.value.copy(tab = target)
             return
         }
         val previousFilters = _transactionBackFilters.value ?: return
         _transactionBackFilters.value = null
+        restoreDrilldownOptions()
         applyTransactionFilters(previousFilters, preserveBackState = true)
+    }
+
+    /** 审计 S-04：还原下钻前的显示规则（互转/退款三态），并同步旧布尔镜像。 */
+    private fun restoreDrilldownOptions() {
+        val previous = drilldownPreviousOptions ?: return
+        drilldownPreviousOptions = null
+        val current = _viewOptions.value
+        if (previous == current) return
+        _viewOptions.value = previous
+        saveViewOptions(demoMode.value, previous)
+        _excludeSelfTransfers.value = previous.excludeSelfTransfers
+        _excludeReconciledRefunds.value = previous.excludeReconciledRefunds
+        _filters.value = _filters.value.copy(selfTransferOnly = previous.selfTransferOnly)
     }
 
     fun loadMoreTransactions() {
@@ -795,6 +1029,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val demo = demoMode.value
         val filters = _filters.value
         val exclude = _excludeSelfTransfers.value
+        val options = _viewOptions.value
         val mode = _summaryMode.value
         val dao = daoFor(demo)
         _fxPanel.value = FxPanelState(demoMode = demo, targetCurrency = target)
@@ -804,7 +1039,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 combine(
                     dao.reconciledSummaryRowsFlow(
                         filters.providerId, filters.categoryId, filters.month, filters.search.trim(),
-                        filters.merchant, null, null, null, filters.selfTransferOnly,
+                        filters.merchant, filters.direction, filters.dateFrom, filters.dateTo,
+                        options.selfTransferOnly, exclude, options.refund.sqlMode,
                     ),
                     dao.refundLinkRowsFlow(),
                 ) { rows, refunds -> FxLedgerInput(rows, refunds) }
@@ -845,6 +1081,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _statisticsFx.value = null
     }
 
+    fun clearStatisticsChartFx() {
+        statisticsChartFxSequence.incrementAndGet()
+        statisticsChartFxJob?.cancel()
+        _statisticsChartFx.value = null
+    }
+
     /**
      * v0.8 统计页的「统一币种（历史汇率）」：**用户点击后才请求**，范围与统计页筛选逐条一致。
      *
@@ -853,29 +1095,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * - 结果只用于显示折算合计，原币种统计始终保留（不覆盖、不联网上传账本）。
      */
     fun convertStatisticsCurrency(target: String = "CNY", forceRefresh: Boolean = false) {
-        clearStatisticsFx()
-        val sequence = statisticsFxSequence.get()
+        convertStatisticsGroup(target, forceRefresh, chart = false)
+    }
+
+    /** 柱状图/分组图表的独立折算：结果只写 [statisticsChartFx]，不影响合计卡片。 */
+    fun convertStatisticsChartCurrency(target: String = "CNY", forceRefresh: Boolean = false) {
+        convertStatisticsGroup(target, forceRefresh, chart = true)
+    }
+
+    private fun convertStatisticsGroup(target: String, forceRefresh: Boolean, chart: Boolean) {
+        val sequenceCounter = if (chart) statisticsChartFxSequence else statisticsFxSequence
+        val stateFlow = if (chart) _statisticsChartFx else _statisticsFx
+        if (chart) statisticsChartFxJob?.cancel() else statisticsFxJob?.cancel()
+        sequenceCounter.incrementAndGet()
+        val sequence = sequenceCounter.get()
         val demo = demoMode.value
         val filters = _statisticsFilters.value
+        val options = _viewOptions.value
         val dateRange = filters.resolvedRange(LocalDate.now())
         val dao = daoFor(demo)
-        _statisticsFx.value = FxPanelState(demoMode = demo, targetCurrency = target)
-        statisticsFxJob = viewModelScope.launch {
+        stateFlow.value = FxPanelState(demoMode = demo, targetCurrency = target)
+        val job = viewModelScope.launch {
             try {
                 var refreshRequested = forceRefresh
                 combine(
                     dao.reconciledSummaryRowsFlow(
                         filters.providerId, filters.categoryId, null, "",
                         filters.merchant.trim().ifBlank { null },
-                        filters.direction, dateRange?.from, dateRange?.to, false,
+                        filters.direction, dateRange?.from, dateRange?.to,
+                        options.selfTransferOnly, options.excludeSelfTransfers, options.refund.sqlMode,
                     ),
                     dao.refundLinkRowsFlow(),
                     dao.observeAllSplitsFlow(),
                 ) { rows, refunds, splits -> StatisticsFxInput(rows, refunds, splits) }
                     .distinctUntilChanged()
                     .collectLatest { input ->
-                        if (statisticsFxSequence.get() == sequence) {
-                            _statisticsFx.value = FxPanelState(demo, target)
+                        if (sequenceCounter.get() == sequence) {
+                            stateFlow.value = FxPanelState(demo, target)
                         }
                         val prepared = withContext(Dispatchers.Default) {
                             val byParent = input.refunds.groupBy { it.primaryEventId }
@@ -884,7 +1140,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 if (index % 128 == 0) coroutineContext.ensureActive()
                                 val relevant = (byParent[row.eventId].orEmpty() + bySecondary[row.eventId].orEmpty()).distinct()
                                 val one = TransactionSummaryCalculator.calculate(
-                                    listOf(row), filters.excludeSelfTransfers, refunds = relevant, mode = filters.mode,
+                                    listOf(row),
+                                    options.excludeSelfTransfers,
+                                    refunds = relevant,
+                                    mode = filters.mode,
+                                    selfTransferOnly = options.selfTransferOnly,
                                 )
                                 if (one.includedCount == 0) null else one.currencies.firstOrNull()?.let { totals ->
                                     StatisticsFxRow(
@@ -901,13 +1161,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                         val result = forexRepository.convert(prepared.map { it.contribution }, target, refreshRequested) { progress ->
-                            if (statisticsFxSequence.get() == sequence) {
-                                _statisticsFx.value = _statisticsFx.value?.copy(progress = progress)
+                            if (sequenceCounter.get() == sequence) {
+                                stateFlow.value = stateFlow.value?.copy(progress = progress)
                             }
                         }
                         refreshRequested = false
-                        if (statisticsFxSequence.get() == sequence) {
-                            _statisticsFx.value = FxPanelState(
+                        if (sequenceCounter.get() == sequence) {
+                            stateFlow.value = FxPanelState(
                                 demo,
                                 target,
                                 loading = false,
@@ -922,14 +1182,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                if (statisticsFxSequence.get() == sequence) {
-                    _statisticsFx.value = FxPanelState(
+                if (sequenceCounter.get() == sequence) {
+                    stateFlow.value = FxPanelState(
                         demo, target, loading = false,
                         error = "折算未完成：${error.message ?: "请重试"}；仍保留各原币种统计",
                     )
                 }
             }
         }
+        if (chart) statisticsChartFxJob = job else statisticsFxJob = job
     }
 
     /**
@@ -1333,18 +1594,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 兼容入口（旧界面/测试）：勾选 = 隐藏本人互转，取消 = 显示全部。 */
     fun setExcludeSelfTransfers(enabled: Boolean) {
-        invalidateFxConversion()
-        _excludeSelfTransfers.value = enabled
-        summaryPreferences.edit().putBoolean(exclusionPreferenceKey(demoMode.value), enabled).apply()
-        scheduleFxRestore()
+        applyViewOptions(
+            _viewOptions.value.withSelfTransfer(
+                if (enabled) SelfTransferVisibility.HIDE else SelfTransferVisibility.ALL,
+            ),
+        )
     }
 
+    /** 兼容入口（旧界面/测试）：勾选 = 按净额折叠退款，取消 = 显示原始退款行。 */
     fun setExcludeReconciledRefunds(enabled: Boolean) {
-        invalidateFxConversion()
-        _excludeReconciledRefunds.value = enabled
-        summaryPreferences.edit().putBoolean(refundExclusionPreferenceKey(demoMode.value), enabled).apply()
-        scheduleFxRestore()
+        applyViewOptions(
+            _viewOptions.value.withRefund(
+                if (enabled) RefundVisibility.NET_FOLD else RefundVisibility.RAW_ALL,
+            ),
+        )
     }
 
     fun setSelfTransfer(eventId: String, decision: SelfTransferDecision?) {
@@ -1403,16 +1668,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.categorySavingId != null) return
         val mode = demoMode.value
         _state.value = _state.value.copy(categorySavingId = eventId)
+        markEditLoading()
         viewModelScope.launch {
             try {
                 transactionsFor(mode).setCategoryId(eventId, categoryId)
-                if (demoMode.value == mode) _state.value = _state.value.copy(
-                    notice = if (categoryId == null) "已恢复账单 / 自动分类" else "已归类为${categoryLabelOf(categoryId, _customCategories.value)}",
-                )
+                val message = if (categoryId == null) "已恢复账单 / 自动分类" else "已归类为${categoryLabelOf(categoryId, _customCategories.value)}"
+                if (demoMode.value == mode) _state.value = _state.value.copy(notice = message)
+                markEditSuccess(message)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                _state.value = _state.value.copy(notice = "分类未保存：${error.message ?: "请重试"}")
+                val message = "分类未保存：${error.message ?: "请重试"}"
+                _state.value = _state.value.copy(notice = message)
+                markEditError(message)
             } finally {
                 _state.value = _state.value.copy(categorySavingId = null)
             }
@@ -1428,16 +1696,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.categorySavingId != null || exactMerchant.isEmpty()) return
         val mode = demoMode.value
         _state.value = _state.value.copy(categorySavingId = "merchant:$exactMerchant")
+        markEditLoading()
         viewModelScope.launch {
             try {
                 transactionsFor(mode).setCategoryForMerchantId(exactMerchant, categoryId)
-                if (demoMode.value == mode) _state.value = _state.value.copy(
-                    notice = if (categoryId == null) "已恢复商户「$exactMerchant」全部记录的自动分类" else "已将分类应用到商户「$exactMerchant」的全部记录",
-                )
+                val message = if (categoryId == null) "已恢复商户「$exactMerchant」全部记录的自动分类" else "已将分类应用到商户「$exactMerchant」的全部记录"
+                if (demoMode.value == mode) _state.value = _state.value.copy(notice = message)
+                markEditSuccess(message)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (demoMode.value == mode) _state.value = _state.value.copy(notice = "批量分类未保存：${error.message ?: "请重试"}")
+                val message = "批量分类未保存：${error.message ?: "请重试"}"
+                if (demoMode.value == mode) _state.value = _state.value.copy(notice = message)
+                markEditError(message)
             } finally {
                 if (demoMode.value == mode) _state.value = _state.value.copy(categorySavingId = null)
             }
@@ -1452,16 +1723,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.categorySavingId != null) return
         val mode = demoMode.value
         _state.value = _state.value.copy(categorySavingId = "category:$sourceCategoryId")
+        markEditLoading()
         viewModelScope.launch {
             try {
                 transactionsFor(mode).setCategoryForCategoryId(sourceCategoryId, categoryId)
-                if (demoMode.value == mode) _state.value = _state.value.copy(
-                    notice = if (categoryId == null) "已恢复分类「${categoryLabelOf(sourceCategoryId, _customCategories.value)}」全部记录的自动分类" else "已将分类应用到「${categoryLabelOf(sourceCategoryId, _customCategories.value)}」全部记录",
-                )
+                val message = if (categoryId == null) "已恢复分类「${categoryLabelOf(sourceCategoryId, _customCategories.value)}」全部记录的自动分类" else "已将分类应用到「${categoryLabelOf(sourceCategoryId, _customCategories.value)}」全部记录"
+                if (demoMode.value == mode) _state.value = _state.value.copy(notice = message)
+                markEditSuccess(message)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (demoMode.value == mode) _state.value = _state.value.copy(notice = "批量分类未保存：${error.message ?: "请重试"}")
+                val message = "批量分类未保存：${error.message ?: "请重试"}"
+                if (demoMode.value == mode) _state.value = _state.value.copy(notice = message)
+                markEditError(message)
             } finally {
                 if (demoMode.value == mode) _state.value = _state.value.copy(categorySavingId = null)
             }
@@ -1472,6 +1746,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun observeEventSplits(eventId: String): Flow<List<EventAmountSplitEntity>> =
         demoMode.flatMapLatest { transactionsFor(it).observeSplits(eventId) }
 
+    /** 审计 D-05：批量分类前查询影响面。 */
+    suspend fun categoryBulkPreview(scope: String, merchant: String?, categoryId: String?): CategoryBulkPreview =
+        transactionsFor(demoMode.value).previewCategoryBulk(scope, merchant, categoryId)
+
+    /** 审计 D-07：批量标记本人互转前的影响面（笔数 / 已有手动标记数）。 */
+    suspend fun selfTransferBulkPreview(merchant: String): CategoryBulkPreview =
+        transactionsFor(demoMode.value).selfTransferBulkPreview(merchant)
+
+    /** 编辑结果被 UI 消费后回到 idle，避免重复触发关闭/提示。 */
+    fun clearTransactionEdit() {
+        if (_transactionEdit.value !is EditResult.Loading) _transactionEdit.value = EditResult.Idle
+    }
+
+    private fun markEditLoading() {
+        _transactionEdit.value = EditResult.Loading
+    }
+
+    private fun markEditSuccess(message: String) {
+        _transactionEdit.value = EditResult.Success(message, editSequence.incrementAndGet())
+    }
+
+    private fun markEditError(message: String) {
+        _transactionEdit.value = EditResult.Error(message)
+    }
+
     /**
      * v0.6 多分类金额拆分：原子保存拆分项。
      * [splits] 为空 = 恢复整笔单分类；否则按金额守恒校验后替换保存。
@@ -1480,22 +1779,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.categorySavingId != null) return
         val mode = demoMode.value
         _state.value = _state.value.copy(categorySavingId = "splits:$eventId")
+        markEditLoading()
         viewModelScope.launch {
             try {
                 val saved = transactionsFor(mode).saveSplits(eventId, splits)
-                if (demoMode.value == mode) _state.value = _state.value.copy(
-                    notice = when {
-                        splits.isEmpty() -> "已恢复整笔单分类"
-                        saved -> "已保存分类拆分"
-                        else -> "拆分未保存：金额合计必须等于原金额"
-                    },
-                )
+                val message = when {
+                    splits.isEmpty() -> "已恢复整笔单分类"
+                    saved -> "已保存分类拆分"
+                    else -> "拆分未保存：金额合计必须等于原金额"
+                }
+                if (demoMode.value == mode) _state.value = _state.value.copy(notice = message)
+                if (saved) markEditSuccess(message) else markEditError(message)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (demoMode.value == mode) _state.value = _state.value.copy(
-                    notice = "拆分未保存：${error.message ?: "请重试"}",
-                )
+                val message = "拆分未保存：${error.message ?: "请重试"}"
+                if (demoMode.value == mode) _state.value = _state.value.copy(notice = message)
+                markEditError(message)
             } finally {
                 if (demoMode.value == mode) _state.value = _state.value.copy(categorySavingId = null)
             }
@@ -1513,8 +1813,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val directions = transactionsFor(mode).repairKnownDirections()
                     Triple(enrichment, directions, repairedDates)
                 }
-                if (demoMode.value == mode) _state.value = _state.value.copy(
-                    enrichmentNotice = buildString {
+                if (demoMode.value == mode) {
+                    val message = buildString {
                         val d = repairedCreditCardDates
                         if (d.repairedEvents > 0) {
                             append("已修复 ${d.repairedEvents} 笔招行信用卡交易的年份；原始账单和关联保持不变。")
@@ -1531,17 +1831,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (d.hasDiagnostics) {
                             append("招行年份复查：${d.documentsUnreadable} 个账单不可读，${d.documentsParseFailed} 个解析失败，${d.documentsNotCreditCard} 个非信用卡账单，${d.eventsNoSourceRow} 笔无源行，${d.eventsUnmatched} 笔无法匹配，${d.eventsFieldMismatch} 笔语义不符。")
                         }
-                    }.ifBlank { null },
-                )
+                    }.ifBlank { null }
+                    _state.value = _state.value.copy(enrichmentNotice = message)
+                    recordMaintenance("补全与修复", message ?: "本次检查完成：没有需要修复或补全的记录。")
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (demoMode.value == mode) _state.value = _state.value.copy(enrichmentNotice = "部分交易说明暂未补全，已有账单不受影响。")
+                if (demoMode.value == mode) {
+                    _state.value = _state.value.copy(enrichmentNotice = "部分交易说明暂未补全，已有账单不受影响。")
+                    recordMaintenance("补全与修复", "执行失败：部分交易说明暂未补全，已有账单不受影响。")
+                }
             } finally {
                 enrichingModes.remove(mode)
                 if (demoMode.value == mode) _state.value = _state.value.copy(enrichmentBusy = false)
             }
         }
+    }
+
+    /** 审计 U-16：维护/诊断动作由用户在「数据维护与诊断」里主动触发，也能回看历史结果。 */
+    fun runMaintenance() {
+        recordMaintenance("手动检查", "已手动触发：重新补全交易说明、复查招行信用卡年份、修复收支方向。")
+        enrichTransactions(demoMode.value)
+    }
+
+    private fun recordMaintenance(title: String, detail: String) {
+        val records: List<MaintenanceRecord> = _maintenanceLog.value
+        _maintenanceLog.value = (listOf(MaintenanceRecord(System.currentTimeMillis(), title, detail)) + records).take(20)
+    }
+
+    /**
+     * 审计 L-09：补全结果是一段说明，不是常驻横幅 —— 用户可以主动收起，
+     * 收起后本次会话不再重复弹出（下一次补全完成时会重新给出）。
+     */
+    fun clearEnrichmentNotice() {
+        if (_state.value.enrichmentNotice == null) return
+        _state.value = _state.value.copy(enrichmentNotice = null)
     }
 
     val ledger: StateFlow<LedgerSnapshot> = demoMode
@@ -1564,6 +1889,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 用户主动点底部导航切换：清掉「返回统计页」的挂起目标，后续系统返回按常规处理。
         _returnTab.value = null
         _transactionBackFilters.value = null
+        // 审计 S-04：下钻上下文随切换结束，恢复下钻前的显示规则。
+        if (changed) restoreDrilldownOptions()
         if (tab == FinanceTab.ORGANIZE && changed) {
             refreshRefundSuggestions()
             refreshSameTransactions()
@@ -1745,6 +2072,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---- 导入历史删除：先给只读影响预览，再二次确认（审计 I-05/I-06）----
+
+    /**
+     * 打开删除确认。**只读**：先读出这次导入影响到多少交易/关联/拆分、
+     * 原始文件是否与其它导入记录共用，然后由界面展示后再决定删什么。
+     */
+    fun requestImportDelete(attemptId: String) {
+        if (_state.value.deletingImportAttemptId != null) return
+        val mode = demoMode.value
+        viewModelScope.launch {
+            val preview = runCatching { repositoryFor(mode).previewImportDelete(attemptId) }.getOrNull()
+            if (demoMode.value != mode) return@launch
+            _state.value = if (preview == null) {
+                _state.value.copy(statusMessage = "找不到这条导入记录，可能已被删除")
+            } else {
+                _state.value.copy(
+                    importDeletePreview = preview,
+                    importDeleteMode = if (preview.documentId == null) {
+                        ImportDeleteMode.RECORD_ONLY
+                    } else {
+                        ImportDeleteMode.BILL_AND_TRANSACTIONS
+                    },
+                )
+            }
+        }
+    }
+
+    fun setImportDeleteMode(mode: ImportDeleteMode) {
+        val preview = _state.value.importDeletePreview ?: return
+        // 没写入过交易的导入记录，没有「连账单一起删」这个选项。
+        if (preview.documentId == null && mode == ImportDeleteMode.BILL_AND_TRANSACTIONS) return
+        _state.value = _state.value.copy(importDeleteMode = mode)
+    }
+
+    fun dismissImportDelete() {
+        if (_state.value.deletingImportAttemptId != null) return
+        _state.value = _state.value.copy(importDeletePreview = null)
+    }
+
+    fun confirmImportDelete() {
+        val preview = _state.value.importDeletePreview ?: return
+        if (_state.value.deletingImportAttemptId != null) return
+        val mode = demoMode.value
+        val deleteMode = _state.value.importDeleteMode
+        _state.value = _state.value.copy(deletingImportAttemptId = preview.attemptId)
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    repositoryFor(mode).deleteImportAttempt(preview.attemptId, deleteMode)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (demoMode.value == mode) {
+                    _state.value = _state.value.copy(
+                        deletingImportAttemptId = null,
+                        statusMessage = "删除失败：${error.message ?: "未知错误"}；已有账本不受影响",
+                    )
+                }
+                return@launch
+            }
+            if (demoMode.value != mode) return@launch
+            _state.value = _state.value.copy(
+                deletingImportAttemptId = null,
+                importDeletePreview = null,
+                statusMessage = when {
+                    !result.deleted -> "没有删除任何记录（可能已被删除）"
+                    deleteMode == ImportDeleteMode.RECORD_ONLY -> "已删除导入记录；交易仍保留在账本中"
+                    result.preservedSharedDocument ->
+                        "已删除该次导入的交易；同一个账单文件仍被其它导入记录引用，原始文件已保留"
+                    else -> "已删除导入记录、原始文件与 ${result.deletedEvents} 笔交易"
+                },
+            )
+        }
+    }
+
     /** 仅 Debug 构建可见：进入完全隔离的虚构演示库。 */
     fun enterDemoMode() {
         if (!BuildConfig.DEBUG || _state.value.busy || _state.value.preview != null ||
@@ -1772,8 +2175,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 closeReconciliation()
                 demoMode.value = true
-                _excludeSelfTransfers.value = readSummaryExclusion(true)
-                _excludeReconciledRefunds.value = readReconciledRefundExclusion(true)
+                _viewOptions.value = readViewOptions(true)
+                applyViewOptions(_viewOptions.value)
                 _summaryMode.value = readSummaryMode(true)
                 refundReviewJob?.cancel()
                 _refundReview.value = RefundReviewFeed(demoMode = true)
@@ -1813,8 +2216,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         closeReconciliation()
         demoMode.value = false
-        _excludeSelfTransfers.value = readSummaryExclusion(false)
-        _excludeReconciledRefunds.value = readReconciledRefundExclusion(false)
+        _viewOptions.value = readViewOptions(false)
+        applyViewOptions(_viewOptions.value)
         _summaryMode.value = readSummaryMode(false)
         refundReviewJob?.cancel()
         _refundReview.value = RefundReviewFeed()

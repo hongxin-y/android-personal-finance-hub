@@ -77,9 +77,10 @@ internal fun ReconciliationRuleConfigScreen(
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TextButton(onClick = onUndo, enabled = undoAvailable) { Text("回退一步") }
+                TextButton(onClick = onUndo, enabled = undoAvailable) { Text("撤销上一次规则修改") }
                 TextButton(onClick = { resetConfirm = true }) { Text("恢复默认规则") }
             }
+            Text("撤销最多回退最近 10 步，且只在本次运行内有效，重启后不可回退。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     if (resetConfirm) {

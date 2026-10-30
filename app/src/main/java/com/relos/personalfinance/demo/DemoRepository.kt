@@ -59,11 +59,17 @@ class DemoRepository(context: Context) {
         val hasReconciliationExamples = "DEMO-RECON-P1" in existingIds
         val hasPrefixExamples = "DEMO-PREFIX-P1" in existingIds
         val hasCapitalExamples = "DEMO-CAPITAL-OUT" in existingIds
-        if (existing > 0 && hasReconciliationExamples && hasPrefixExamples && hasCapitalExamples) return@withContext DemoSeedResult(importedFiles = 0, events = existing, failures = emptyList())
+        // 旧演示库可能已包含三组整理样例，但缺少重叠月份里的 F 商户；补齐素材
+        // 让演示模式升级可重复且不会因为历史缓存导致回归用例/用户看不到该记录。
+        val hasOverlapMerchantF = "DEMO-CMB-0006" in existingIds
+        if (existing > 0 && hasReconciliationExamples && hasPrefixExamples && hasCapitalExamples && hasOverlapMerchantF) {
+            return@withContext DemoSeedResult(importedFiles = 0, events = existing, failures = emptyList())
+        }
         val inputs = fixtureInputs().filter { existing == 0 ||
             !hasReconciliationExamples && it.fileName.orEmpty().endsWith("_reconciliation.csv") ||
             !hasPrefixExamples && it.fileName.orEmpty().endsWith("_refund_prefix.csv") ||
-            !hasCapitalExamples && it.fileName.orEmpty().endsWith("_capital.csv") }
+            !hasCapitalExamples && it.fileName.orEmpty().endsWith("_capital.csv") ||
+            !hasOverlapMerchantF && it.fileName.orEmpty().endsWith("_2026-10_overlap.csv") }
         val failures = mutableListOf<String>()
         var importedFiles = 0
         inputs.forEach { input ->

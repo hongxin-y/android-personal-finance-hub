@@ -10,6 +10,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,8 +28,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -39,12 +43,14 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,22 +61,38 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.relos.personalfinance.data.EditResult
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.importer.ImportPreview
+import com.relos.personalfinance.importer.ImportDeleteMode
+import com.relos.personalfinance.importer.ImportDeletePreview
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { FinanceTheme { FinanceHubApp() } }
+        setContent {
+            // 审计 U-03：外观可选 跟随系统 / 浅色 / 深色，选择持久化在本地偏好里。
+            var themeMode by rememberSaveable { mutableStateOf(ThemeModeStore.load(this)) }
+            FinanceTheme(darkTheme = ThemeModeStore.isDark(themeMode, isSystemInDarkTheme())) {
+                FinanceHubApp(
+                    themeMode = themeMode,
+                    onThemeMode = { mode -> themeMode = mode; ThemeModeStore.save(this, mode) },
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
+private fun FinanceHubApp(
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onThemeMode: (ThemeMode) -> Unit = {},
+    vm: MainViewModel = viewModel(),
+) {
     val state by vm.state.collectAsStateWithLifecycle()
     val snapshot by vm.ledger.collectAsStateWithLifecycle()
     val rawFeed by vm.transactions.collectAsStateWithLifecycle()
@@ -78,6 +100,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val rawSummary by vm.summary.collectAsStateWithLifecycle()
     val excludeSelfTransfers by vm.excludeSelfTransfers.collectAsStateWithLifecycle()
     val excludeReconciledRefunds by vm.excludeReconciledRefunds.collectAsStateWithLifecycle()
+    val viewOptions by vm.viewOptions.collectAsStateWithLifecycle()
     val reconciliation by vm.reconciliation.collectAsStateWithLifecycle()
     val summaryMode by vm.summaryMode.collectAsStateWithLifecycle()
     val rawRefundReview by vm.refundReview.collectAsStateWithLifecycle()
@@ -86,6 +109,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val statisticsFilters by vm.statisticsFilters.collectAsStateWithLifecycle()
     val rawStatistics by vm.statistics.collectAsStateWithLifecycle()
     val rawStatisticsFx by vm.statisticsFx.collectAsStateWithLifecycle()
+    val rawStatisticsChartFx by vm.statisticsChartFx.collectAsStateWithLifecycle()
     val merchantAliases by vm.merchantAliases.collectAsStateWithLifecycle()
     val autoRules by vm.autoRules.collectAsStateWithLifecycle()
     val customCategories by vm.customCategories.collectAsStateWithLifecycle()
@@ -95,6 +119,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val reconciliationUndoAvailable by vm.reconciliationUndoAvailable.collectAsStateWithLifecycle()
     val merchantUndoAvailable by vm.merchantUndoAvailable.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
+    val transactionEdit by vm.transactionEdit.collectAsStateWithLifecycle()
     val returnTab by vm.returnTab.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
     val feed = if (rawFeed.demoMode == state.demoMode && rawFeed.filters == filters) rawFeed
@@ -104,6 +129,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     // list state would otherwise reset scroll to the top on every tab change or
     // on "显示更多" re-emission). Lives for the whole FinanceHubApp composition.
     val transactionsListState = rememberLazyListState()
+    val statisticsListState = rememberLazyListState()
     // Key transient sheets/dialogs by the active ledger.  This resets them
     // synchronously when entering/leaving demo mode and avoids a late effect
     // clearing a sheet immediately after the user opens it.
@@ -116,8 +142,11 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     var merchantConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
     var autoRuleConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
     var reconciliationRuleConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var maintenanceOpen by remember(state.demoMode) { mutableStateOf(false) }
+    val maintenanceLog by vm.maintenanceLog.collectAsStateWithLifecycle()
     val fxPanel = rawFxPanel?.takeIf { it.demoMode == state.demoMode }
     val statisticsFx = rawStatisticsFx?.takeIf { it.demoMode == state.demoMode }
+    val statisticsChartFx = rawStatisticsChartFx?.takeIf { it.demoMode == state.demoMode }
     val statistics = if (rawStatistics.demoMode == state.demoMode && rawStatistics.filters == statisticsFilters) rawStatistics
         else StatisticsFeed(state.demoMode, statisticsFilters)
     val visibleSummary = if (rawSummary.demoMode == state.demoMode && rawSummary.filters == filters && rawSummary.excludeSelfTransfers == excludeSelfTransfers && rawSummary.excludeReconciledRefunds == excludeReconciledRefunds && rawSummary.mode == summaryMode) rawSummary
@@ -132,6 +161,13 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             vm.prepareImport(pickerProvider ?: ProviderKey.ALIPAY, uri)
+        }
+    }
+    LaunchedEffect(state.demoMode, statistics.filters, statistics.snapshot.currencies) {
+        // 混合币种的图表不能按各币种各自归一化。仅为图表请求历史汇率，
+        // 汇总卡仍由用户主动折算；基准币种按交易笔数最多（同数优先 CNY）。
+        if (!statistics.loading && statistics.snapshot.currencies.size > 1 && statisticsFx == null && statisticsChartFx == null) {
+            dominantStatisticsCurrency(statistics.snapshot)?.let(vm::convertStatisticsChartCurrency)
         }
     }
     LaunchedEffect(state.notice) {
@@ -176,8 +212,12 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                 }
             }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            // 审计 S-05：底部 Tab 只负责主导航，各页的二级页、滚动位置与搜索关键词按 Tab 独立保存，
+            // 避免切走再回来时丢掉页面内状态（此前只有两个 LazyListState 被提升）。
+            val tabStateHolder = rememberSaveableStateHolder()
             Box(Modifier.fillMaxSize()) {
-                when (state.tab) {
+                tabStateHolder.SaveableStateProvider(state.tab.name) {
+                    when (state.tab) {
                     FinanceTab.TRANSACTIONS -> TransactionsScreen(
                         feed, filters, state.enrichmentBusy, state.enrichmentNotice,
                         onFilters = vm::changeFilters,
@@ -202,6 +242,12 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         onFxOpen = { fxOpen = true; if (fxPanel == null) vm.convertCurrency("CNY") },
                         onFxClear = vm::clearFxConversion,
                         customCategories = customCategories,
+                        onDismissEnrichment = vm::clearEnrichmentNotice,
+                        // 审计 P0-01 / P0-02：可见性只有一个来源（LedgerViewOptions），
+                        // 列表、笔数、汇总、统计都由它派生，界面不再各存一份布尔。
+                        viewOptions = viewOptions,
+                        onViewOptions = vm::setViewOptions,
+                        diagnosticDetail = state.enrichmentNotice,
                     )
                     FinanceTab.STATISTICS -> if (merchantConfigOpen) {
                         MerchantConfigScreen(
@@ -227,6 +273,10 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                                 if (statisticsFx == null) vm.convertStatisticsCurrency("CNY")
                             },
                             statisticsFxResult = statisticsFx?.result,
+                            chartFxResult = statisticsChartFx?.result,
+                            chartFxLoading = statisticsChartFx?.loading == true,
+                            chartFxError = statisticsChartFx?.error,
+                            listState = statisticsListState,
                             onFxClear = { statisticsFxOpen = false; vm.clearStatisticsFx() },
                             onOpenMerchantConfig = { merchantConfigOpen = true },
                         )
@@ -264,6 +314,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         onManualRefund = vm::openReconciliation,
                         onAutoMatchRefund = vm::autoMatchRefunds,
                         onConfirmAllRefunds = vm::confirmAllRefundSuggestions,
+                        onUnlinkRefund = vm::unlinkReconciliation,
                         onOpenAutoRuleConfig = { autoRuleConfigOpen = true },
                         onOpenReconciliationRuleConfig = { reconciliationRuleConfigOpen = true },
                         sameRule = sameTransactionRule,
@@ -272,11 +323,24 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         onRefundRuleSelected = vm::setRefundRule,
                     )
                     }
-                    FinanceTab.IMPORT -> ImportTab(state, visibleSnapshot.counts, vm) { provider ->
-                        pickerProvider = provider
-                        picker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                    FinanceTab.IMPORT -> ImportTab(
+                        state = state,
+                        counts = visibleSnapshot.counts,
+                        vm = vm,
+                        themeMode = themeMode,
+                        onThemeMode = onThemeMode,
+                        onOpenMaintenance = { maintenanceOpen = true },
+                        onPickFile = { provider ->
+                            pickerProvider = provider
+                            picker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                        },
+                    )
+                    FinanceTab.HISTORY -> HistoryTab(
+                        visibleSnapshot.attempts,
+                        visibleSnapshot.counts,
+                        onDeleteAttempt = vm::requestImportDelete,
+                    )
                     }
-                    FinanceTab.HISTORY -> HistoryTab(visibleSnapshot.attempts, visibleSnapshot.counts)
                 }
             }
         }
@@ -304,35 +368,39 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
         CategoryPickerSheet(
             event = event,
-            onDismiss = { categoryEdit = null },
-            onSelfTransfer = { categoryEdit = null; transferEdit = event },
+            // 审计 D-12：成功才关闭；失败留在原处显示原因。
+            onDismiss = { categoryEdit = null; vm.clearTransactionEdit() },
             customCategories = customCategories,
             onCreateCustomCategory = vm::addCustomCategory,
             onSelect = { category ->
-                categoryEdit = null
                 vm.setCategory(event.eventId, category)
             },
             onSelectCustom = { categoryId ->
-                categoryEdit = null
                 vm.setCategoryId(event.eventId, categoryId)
             },
             onSelectForMerchant = { category ->
-                categoryEdit = null
                 vm.setCategoryForMerchant(event.merchant, category)
             },
             onSelectForMerchantCustom = { categoryId ->
-                categoryEdit = null
                 vm.setCategoryForMerchantId(event.merchant, categoryId)
             },
             onSelectForCategory = { sourceCategory, category ->
-                categoryEdit = null
                 vm.setCategoryForCategory(sourceCategory, category)
             },
             onSelectForCategoryCustom = { sourceCategoryId, categoryId ->
-                categoryEdit = null
                 vm.setCategoryForCategoryId(sourceCategoryId, categoryId)
             },
+            onBulkPreview = { scope ->
+                vm.categoryBulkPreview(scope, event.merchant, event.effectiveCategory)
+            },
+            editResult = transactionEdit,
         )
+        LaunchedEffect(transactionEdit) {
+            if (transactionEdit is EditResult.Success) {
+                categoryEdit = null
+                vm.clearTransactionEdit()
+            }
+        }
     }
     transferEdit?.let { original ->
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
@@ -342,19 +410,29 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
         }, onSelectForMerchant = { decision ->
             transferEdit = null
             vm.setSelfTransferForMerchant(event.merchant, decision)
-        })
+        }, onBulkPreview = { merchant -> vm.selfTransferBulkPreview(merchant) })
     }
     splitEdit?.let { original ->
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
         val splits by remember(event.eventId, state.demoMode) {
             vm.observeEventSplits(event.eventId)
         }.collectAsStateWithLifecycle(initialValue = emptyList<EventAmountSplitEntity>())
+        val splitSaving = state.categorySavingId == "splits:${event.eventId}"
+        // 审计 P0-07 / D-12：关闭与失败提示由保存结果驱动，而不是凭 notice 文案猜。
+        LaunchedEffect(transactionEdit) {
+            if (transactionEdit is EditResult.Success) {
+                splitEdit = null
+                vm.clearTransactionEdit()
+            }
+        }
         TransactionSplitSheet(
             event = event,
             existingSplits = splits,
             customCategories = customCategories,
-            saving = state.categorySavingId == "splits:${event.eventId}",
-            onDismiss = { splitEdit = null },
+            saving = splitSaving,
+            errorMessage = (transactionEdit as? EditResult.Error)?.message,
+            onDismiss = { splitEdit = null; vm.clearTransactionEdit() },
+            // 异步保存完成前不关闭面板，失败时保留当前草稿供用户修正/重试。
             onSave = { rows -> vm.saveTransactionSplits(event.eventId, rows) },
             onRestoreWhole = { vm.saveTransactionSplits(event.eventId, emptyList()) },
         )
@@ -370,10 +448,99 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
         onConvert = vm::convertStatisticsCurrency,
         onClear = { statisticsFxOpen = false; vm.clearStatisticsFx() },
     )
+    state.importDeletePreview?.let { preview ->
+        ImportDeleteDialog(
+            preview = preview,
+            mode = state.importDeleteMode,
+            deleting = state.deletingImportAttemptId != null,
+            onMode = vm::setImportDeleteMode,
+            onConfirm = vm::confirmImportDelete,
+            onDismiss = vm::dismissImportDelete,
+        )
+    }
+    if (maintenanceOpen) {
+        MaintenanceSheet(
+            state = state,
+            records = maintenanceLog,
+            onDismiss = { maintenanceOpen = false },
+            onRun = vm::runMaintenance,
+        )
+    }
 }
 
 @Composable
-private fun ImportTab(state: MainUiState, counts: DatabaseCounts, vm: MainViewModel, onPickFile: (ProviderKey) -> Unit) {
+internal fun ImportDeleteDialog(
+    preview: ImportDeletePreview,
+    mode: ImportDeleteMode,
+    deleting: Boolean = false,
+    onMode: (ImportDeleteMode) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // 审计 I-04：删除账单及交易不可撤销，必须显式确认后果后才能点「确认删除」。
+    var acknowledged by rememberSaveable(preview.attemptId, mode) { mutableStateOf(false) }
+    val needsAck = mode == ImportDeleteMode.BILL_AND_TRANSACTIONS
+    AlertDialog(
+        onDismissRequest = { if (!deleting) onDismiss() },
+        title = { Text("确认删除导入任务") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${providerText(preview.providerId)} · ${preview.fileName}", style = MaterialTheme.typography.titleSmall)
+                Text("原始文件：${preview.localPath.ifBlank { "未保存" }}", style = MaterialTheme.typography.bodySmall)
+                preview.documentId?.let { Text("源文档：$it", style = MaterialTheme.typography.bodySmall) }
+                preview.originalRange?.takeIf { it.isNotBlank() }?.let { Text("账单覆盖：$it", style = MaterialTheme.typography.bodySmall) }
+                Text("将影响 ${preview.transactionCount} 笔交易、${preview.rawRecordCount} 条原始行、${preview.linkedCount} 条关联、${preview.splitCount} 个拆分项。", style = MaterialTheme.typography.bodySmall)
+                if (preview.sharedDocument) {
+                    Text("此 documentId 被 ${preview.referencingAttemptCount} 个导入任务共享。删除账单时只会移除当前导入任务，交易和原始文件会保留。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                Text("请选择删除范围。取消不做任何改动；删除账单及交易不可恢复，关联的退款/同账关系会解除。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                ImportDeleteMode.entries.forEach { item ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable(enabled = !deleting) { onMode(item); acknowledged = false }
+                            .testTag("import-delete-mode-${item.name}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = mode == item, onClick = { onMode(item); acknowledged = false }, enabled = !deleting)
+                        Text(
+                            when (item) {
+                                ImportDeleteMode.RECORD_ONLY -> "仅删除导入任务（保留交易和原始文件）"
+                                ImportDeleteMode.BILL_AND_TRANSACTIONS -> "删除账单及其关联交易（不可恢复）"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+                if (needsAck) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable(enabled = !deleting) { acknowledged = !acknowledged }.testTag("import-delete-ack"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it }, enabled = !deleting)
+                        Text("我已了解：这笔删除不可撤销，退款/同账关联会解除。", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm, enabled = !deleting && (!needsAck || acknowledged)) {
+                Text(if (deleting) "正在删除…" else "确认删除")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !deleting) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun ImportTab(
+    state: MainUiState,
+    counts: DatabaseCounts,
+    vm: MainViewModel,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onThemeMode: (ThemeMode) -> Unit = {},
+    onOpenMaintenance: () -> Unit = {},
+    onPickFile: (ProviderKey) -> Unit,
+) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -411,9 +578,39 @@ private fun ImportTab(state: MainUiState, counts: DatabaseCounts, vm: MainViewMo
             PButtonSecondary(onClick = vm::enterDemoMode, enabled = !state.busy && state.preview == null && !state.demoMode, modifier = Modifier.fillMaxWidth()) { Text("进入演示模式") }
         }
         ContentCard {
+            Text("外观", style = MaterialTheme.typography.titleMedium)
+            // 审计 U-03：主题可在 App 内选择，不再只能跟随系统。
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ThemeMode.entries.forEach { mode ->
+                    ProtoChip(
+                        selected = themeMode == mode,
+                        onClick = { onThemeMode(mode) },
+                        label = { Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.weight(1f).testTag("theme-mode-${mode.name}"),
+                    )
+                }
+            }
+            Text("只影响界面配色，不改动任何账本数据。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        ContentCard {
+            Text("数据维护与诊断", style = MaterialTheme.typography.titleMedium)
+            // 审计 U-16 / L-04：年份修复、交易说明补全这类技术动作归到次级入口，
+            // 结果在面板里保留记录，账单页不再常驻长段横幅。
+            Text(
+                "补全交易说明、复查招行信用卡年份、修复收支方向；只补全和修复，不删除交易。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            PButtonSecondary(onClick = onOpenMaintenance, modifier = Modifier.fillMaxWidth().testTag("open-maintenance")) {
+                Text("打开数据维护与诊断")
+            }
+        }
+        ContentCard {
             Text("支持与说明", style = MaterialTheme.typography.titleMedium)
             Text("支持 CSV / TSV / XLSX，以及招行六列文字流水 PDF。扫描图片、其他 PDF 版式和旧版 XLS 暂不支持；加密 ZIP 请先在手机上解压。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("当前通过文件导入，账户 API 尚未接入。微信 XLSX 已有用户导入反馈；不同平台和版本的实际格式仍需逐项核对。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("版本 v${BuildConfig.VERSION_NAME} · 构建 ${BuildConfig.GIT_SHA}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(12.dp))
     }

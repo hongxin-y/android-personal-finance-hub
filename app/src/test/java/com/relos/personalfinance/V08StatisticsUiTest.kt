@@ -210,6 +210,18 @@ class V08StatisticsUiTest {
     }
 
     @Test
+    fun chartCurrencyBaselineUsesMostTransactionsAndPrefersCnyOnTie() {
+        val snapshot = StatisticsSnapshot(
+            currencies = listOf(
+                com.relos.personalfinance.data.CurrencySummary("EUR", "0.00", "1500.00", 4),
+                com.relos.personalfinance.data.CurrencySummary("CNY", "0.00", "200.00", 4),
+                com.relos.personalfinance.data.CurrencySummary("USD", "0.00", "100.00", 2),
+            ),
+        )
+        assertEquals("CNY", dominantStatisticsCurrency(snapshot))
+    }
+
+    @Test
     fun rangeChipAndChipRemovalSendNewFilters() {
         var last: StatisticsFilters? = null
         val filters = StatisticsFilters(merchant = "示例咖啡店", range = StatisticsRange.ALL)
@@ -320,8 +332,6 @@ class V08StatisticsUiTest {
                         ),
                     ),
                     loading = false,
-                    excludeSelfTransfers = true,
-                    onExcludeChange = {},
                 )
             }
         }

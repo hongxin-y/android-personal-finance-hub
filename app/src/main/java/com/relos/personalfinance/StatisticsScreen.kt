@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.input.ImeAction
+import com.relos.personalfinance.data.LedgerViewOptions
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.StatisticsCalculator
 import com.relos.personalfinance.data.StatisticsDateRange
@@ -67,6 +70,7 @@ import com.relos.personalfinance.data.StatisticsChartMetric
 import com.relos.personalfinance.data.StatisticsRange
 import com.relos.personalfinance.data.StatisticsSnapshot
 import com.relos.personalfinance.data.SummaryMode
+import com.relos.personalfinance.data.CurrencySummary
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.CustomCategory
 import com.relos.personalfinance.data.categoryLabelOf
@@ -77,6 +81,20 @@ import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+
+/**
+ * 选出统计图表的比较基准币种：先按计入统计的交易笔数，数量相同再优先 CNY，
+ * 最后按币种代码稳定排序，避免同一份数据在重组后出现不同基准。
+ */
+internal fun dominantStatisticsCurrency(snapshot: StatisticsSnapshot): String? =
+    snapshot.currencies
+        .filter { it.currency.isNotBlank() && it.includedCount > 0 }
+        .maxWithOrNull(
+            compareBy<CurrencySummary> { it.includedCount }
+                .thenBy { if (it.currency.equals("CNY", ignoreCase = true)) 1 else 0 }
+                .thenBy { it.currency.uppercase() },
+        )
+        ?.currency
 
 private enum class StatisticsChartSortMode(val label: String) {
     ABSOLUTE("绝对值"),
@@ -111,17 +129,27 @@ internal fun StatisticsScreen(
     onOpenDate: (String) -> Unit = {},
     onFxOpen: () -> Unit = {},
     statisticsFxResult: FxConversionResult? = null,
+    chartFxResult: FxConversionResult? = null,
+    chartFxLoading: Boolean = false,
+    chartFxError: String? = null,
     onFxClear: () -> Unit = {},
     onOpenMerchantConfig: () -> Unit = {},
     customCategories: List<CustomCategory> = emptyList(),
+    listState: LazyListState? = null,
+    // 审计 S-03：统计页与账单页共用同一个 LedgerViewOptions 单源状态（互转/退款三态），
+    // 各自可以保存自己的偏好，但组件与语义完全一致。
+    viewOptions: LedgerViewOptions = LedgerViewOptions.DEFAULT,
+    onViewOptions: (LedgerViewOptions) -> Unit = {},
 ) {
     val snapshot = feed.snapshot
     val filters = feed.filters
     var merchantInput by rememberSaveable(filters.merchant) { mutableStateOf(filters.merchant) }
     var groupMode by rememberSaveable { mutableStateOf(StatisticsGroupMode.CATEGORY) }
+    val statisticsListState = listState ?: rememberLazyListState()
 
     LazyColumn(
-        Modifier.fillMaxSize().testTag("statistics-screen"),
+        state = statisticsListState,
+        modifier = Modifier.fillMaxSize().testTag("statistics-screen"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -134,6 +162,17 @@ internal fun StatisticsScreen(
                 Text("全部来自本机账单，不联网上传；金额按币种分别统计。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        // 审计 S-01：首屏先给「各币种收支总额」，筛选区降到其后；默认只展开常用时间段，
+        // 来源 / 方向 / 分类 / 商户 / 显示规则都收进「更多筛选」。
+        item {
+            CurrencyTotalsCard(
+                snapshot = snapshot,
+                mode = filters.mode,
+                onFxOpen = onFxOpen,
+                fxResult = statisticsFxResult,
+                onFxClear = onFxClear,
+            )
+        }
         item {
             FilterCard(
                 filters = filters,
@@ -144,6 +183,8 @@ internal fun StatisticsScreen(
                 onFilters = onFilters,
                 onReset = onReset,
                 customCategories = customCategories,
+                viewOptions = viewOptions,
+                onViewOptions = onViewOptions,
             )
         }
         item { ActiveFilterChips(filters = filters, dateRange = feed.dateRange, onFilters = onFilters, customCategories = customCategories) }
@@ -154,15 +195,6 @@ internal fun StatisticsScreen(
                 snapshot = snapshot,
                 loading = feed.loading,
                 rangeNotice = feed.rangeNotice,
-            )
-        }
-        item {
-            CurrencyTotalsCard(
-                snapshot = snapshot,
-                mode = filters.mode,
-                onFxOpen = onFxOpen,
-                fxResult = statisticsFxResult,
-                onFxClear = onFxClear,
             )
         }
         item {
@@ -186,7 +218,9 @@ internal fun StatisticsScreen(
                 onOpenCategory = onOpenCategory,
                 currencyMode = filters.mode,
                 customCategories = customCategories,
-                fxResult = statisticsFxResult,
+                fxResult = statisticsFxResult ?: chartFxResult,
+                fxLoading = chartFxLoading && statisticsFxResult == null,
+                fxError = chartFxError.takeIf { statisticsFxResult == null },
             )
         }
         item {
@@ -211,7 +245,7 @@ private fun HeatmapControls(
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("热力图时间跨度", style = MaterialTheme.typography.titleSmall)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterMenu(
+                ProtoFilterMenu(
                     label = filters.heatmapRange?.label ?: "跟随统计时间段",
                     options = listOf(null to "跟随统计时间段") + StatisticsRange.entries.map { it.name to it.label },
                     selected = filters.heatmapRange?.name,
@@ -259,9 +293,13 @@ private fun HeatmapControls(
                 }
             }
             if (filters.heatmapMetric != StatisticsHeatmapMetric.COUNT) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val currencies = snapshot.currencies.map { it.currency }.distinct()
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text("币种", style = MaterialTheme.typography.bodySmall)
-                    val currencies = snapshot.currencies.map { it.currency }.distinct()
                     currencies.forEach { currency ->
                         ProtoChip(
                             selected = (filters.heatmapCurrency ?: currencies.firstOrNull()) == currency,
@@ -277,6 +315,14 @@ private fun HeatmapControls(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // 审计 S-06：币种 chips 可能溢出，明确提示可横滑，避免第三项之后被当成不存在。
+                if (currencies.size > 3) {
+                    Text(
+                        "共 ${currencies.size} 个币种，左右滑动查看全部。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -293,7 +339,10 @@ private fun FilterCard(
     onFilters: (StatisticsFilters) -> Unit,
     onReset: () -> Unit,
     customCategories: List<CustomCategory> = emptyList(),
+    viewOptions: LedgerViewOptions = LedgerViewOptions.DEFAULT,
+    onViewOptions: (LedgerViewOptions) -> Unit = {},
 ) {
+    var advancedOpen by rememberSaveable { mutableStateOf(false) }
     Surface(
         Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -324,14 +373,34 @@ private fun FilterCard(
                     )
                 }
             }
+            val advancedFilters = listOfNotNull(
+                filters.providerId?.takeIf { it.isNotBlank() },
+                filters.direction,
+                filters.categoryId,
+                filters.merchant.takeIf { it.isNotBlank() },
+            ).size
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (advancedFilters == 0) "更多筛选：来源 / 方向 / 分类 / 商户 / 显示规则"
+                    else "更多筛选（已用 $advancedFilters 项）",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(
+                    onClick = { advancedOpen = !advancedOpen },
+                    modifier = Modifier.testTag("statistics-advanced-toggle"),
+                ) { Text(if (advancedOpen) "收起 ⌃" else "展开 ⌄") }
+            }
+            if (advancedOpen) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterMenu(
+                ProtoFilterMenu(
                     label = filters.providerId?.let(::providerText) ?: "全部来源",
                     options = listOf(null to "全部来源") + ProviderKey.entries.map { it.name to it.label },
                     selected = filters.providerId,
                     onSelected = { onFilters(filters.copy(providerId = it)) },
                 )
-                FilterMenu(
+                ProtoFilterMenu(
                     label = when (filters.direction) { "IN" -> "仅收入"; "OUT" -> "仅支出"; else -> "全部方向" },
                     options = listOf(null to "全部方向", "IN" to "仅收入", "OUT" to "仅支出"),
                     selected = filters.direction,
@@ -339,19 +408,20 @@ private fun FilterCard(
                 )
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterMenu(
+                ProtoFilterMenu(
                     label = filters.categoryId?.let { categoryLabelOf(it, customCategories) } ?: "全部分类",
                     options = listOf(null to "全部分类") + TransactionCategory.entries.map { it.name to it.label } + customCategories.map { it.id to it.label },
                     selected = filters.categoryId,
                     onSelected = { onFilters(filters.copy(categoryId = it)) },
                 )
-                FilterMenu(
-                    label = if (filters.mode == SummaryMode.PERSONAL) "消费收支 ⌄" else "资金流水 ⌄",
+                ProtoFilterMenu(
+                    label = if (filters.mode == SummaryMode.PERSONAL) "消费收支" else "资金流水",
                     options = listOf(SummaryMode.PERSONAL.name to "消费收支", SummaryMode.CASH_FLOW.name to "资金流水"),
                     selected = filters.mode.name,
                     onSelected = { id -> SummaryMode.entries.firstOrNull { it.name == id }?.let { onFilters(filters.copy(mode = it)) } },
                 )
             }
+            // 审计 S-10：商户筛选统一「键盘搜索 + 单独确认」，未提交的文本要明确提示。
             ProtoTextField(
                 value = merchantInput,
                 onValueChange = onMerchantInput,
@@ -366,25 +436,33 @@ private fun FilterCard(
                     }
                 },
             )
+            if (merchantInput.trim() != filters.merchant) {
+                Text(
+                    "未应用的商户筛选：「${merchantInput.trim()}」，点下面的按钮或键盘搜索键才会生效。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("statistics-merchant-draft"),
+                )
+            }
             PButtonPrimary(
                 onClick = onMerchantCommit,
                 enabled = merchantInput.trim() != filters.merchant,
                 modifier = Modifier.fillMaxWidth().testTag("statistics-merchant-apply"),
             ) { Text(if (merchantInput.isBlank()) "应用商户筛选" else "应用商户：${merchantInput.trim()}") }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("排除本人互转", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "含朝朝宝转入/转出（自动识别，未改写原始记录）；资金流水口径仍按原方向计入。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                ProtoSwitch(
-                    checked = filters.excludeSelfTransfers,
-                    onCheckedChange = { onFilters(filters.copy(excludeSelfTransfers = it)) },
-                    modifier = Modifier.semantics { contentDescription = "统计页排除本人互转" },
-                )
+            // 审计 S-03：与账单页同一套「交易显示规则」，互转/退款各一行三选一，
+            // 不再用「排除本人互转」单个开关表达三种语义（P0-01 / P0-02）。
+            Text("交易显示规则", style = MaterialTheme.typography.titleSmall)
+            VisibilityRulesRow(
+                options = viewOptions,
+                onSelfTransfer = { onViewOptions(viewOptions.withSelfTransfer(it)) },
+                onRefund = { onViewOptions(viewOptions.withRefund(it)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "统计口径与交易显示规则各自独立：显示规则决定哪些记录进入统计，口径决定这些记录怎么加总。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -397,30 +475,7 @@ private fun FilterCard(
                     onClick = onReset,
                     enabled = filters.activeCount() > 0,
                     contentPadding = PaddingValues(horizontal = 8.dp),
-                ) { Text("清除筛选") }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FilterMenu(
-    label: String,
-    options: List<Pair<String?, String>>,
-    selected: String?,
-    onSelected: (String?) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { expanded = true }, shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-            Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 360.dp)) {
-            options.forEach { (id, text) ->
-                DropdownMenuItem(
-                    text = { Text(text, color = if (id == selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) },
-                    onClick = { expanded = false; onSelected(id) },
-                )
+                ) { Text("清除基本筛选") }
             }
         }
     }
@@ -479,6 +534,13 @@ private fun ActiveFilterChips(
     if (filters.merchant.isNotBlank()) {
         chips += ActiveChip("商户", filters.merchant.trim()) { onFilters(filters.copy(merchant = "")) }
     }
+    Text(
+        "统计口径：${if (filters.mode == SummaryMode.PERSONAL) "消费收支" else "资金流水"} · " +
+            if (filters.excludeSelfTransfers) "排除本人互转" else "计入本人互转",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("statistics-scope-summary"),
+    )
     if (chips.isEmpty()) {
         Text(
             "没有生效的筛选：当前统计全部记录。",
@@ -592,7 +654,7 @@ private fun CurrencyTotalsCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
-                        TextButton(onClick = onFxClear) { Text("恢复各币种显示") }
+                        TextButton(onClick = onFxClear) { Text("取消折算，恢复原币金额") }
                     }
                 }
             }
@@ -643,11 +705,11 @@ private fun CurrencyTotalsCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            OutlinedButton(
+            // 审计 U-01 / I-08：折算入口与账单页共用次按钮造型和同一句文案。
+            PButtonSecondary(
                 onClick = onFxOpen,
                 enabled = snapshot.currencies.size > 1,
                 modifier = Modifier.fillMaxWidth().testTag("statistics-fx-button"),
-                shape = RoundedCornerShape(14.dp),
             ) {
                 Text(if (snapshot.currencies.size > 1) "统一币种（历史汇率，点击后请求）" else "只有一种币种，无需折算")
             }
@@ -700,7 +762,17 @@ private fun HeatmapCard(
         color = MaterialTheme.colorScheme.surface,
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("每日热度 · ${heatmap.metric.label}${heatmap.currency?.let { " · $it" } ?: ""}", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "每日热度 · ${heatmap.metric.label}${heatmap.currency?.let { " · $it" } ?: ""}",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            // 审计 S-11：标题里直接给出「当前热力图时间」，不用只写「可不同」。
+            Text(
+                "当前热力图时间：${heatmapRange?.label ?: "全部样本日期"}（上方总额统计时间可不同）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("statistics-heatmap-range"),
+            )
             Text(
                 if (heatmap.maxCount > 0 || heatmap.maxValueDecimal != "0.00") {
                     if (heatmap.metric == StatisticsHeatmapMetric.COUNT) "颜色深浅 = 当日计入笔数（最多 ${heatmap.maxCount} 笔 · 合计 ${heatmap.totalCount} 笔）"
@@ -855,6 +927,8 @@ private fun GroupChartCard(
     currencyMode: SummaryMode,
     customCategories: List<CustomCategory> = emptyList(),
     fxResult: FxConversionResult? = null,
+    fxLoading: Boolean = false,
+    fxError: String? = null,
 ) {
     var metric by remember { mutableStateOf(StatisticsChartMetric.EXPENSE) }
     var sortMode by rememberSaveable(mode, metric) { mutableStateOf(StatisticsChartSortMode.ABSOLUTE) }
@@ -872,17 +946,22 @@ private fun GroupChartCard(
         color = MaterialTheme.colorScheme.surface,
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (currencyMode == SummaryMode.PERSONAL) "分类 / 商户汇总" else "分类 / 商户汇总（流水）",
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall,
-                )
+            Text(
+                if (currencyMode == SummaryMode.PERSONAL) "分类 / 商户汇总" else "分类 / 商户汇总（流水）",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // 审计 S-07：标题与维度两层分开，维度 chips 自带「维度」标签，不与指标/排序混排。
+                Text("维度", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 StatisticsGroupMode.entries.forEach { item ->
                     ProtoChip(
                         selected = mode == item,
                         onClick = { onMode(item) },
-                        label = { Text(item.label, fontSize = 11.sp) },
+                        label = { Text(item.label, style = MaterialTheme.typography.labelMedium) },
                         modifier = Modifier.padding(start = 4.dp).testTag("statistics-group-${item.name}"),
                     )
                 }
@@ -893,7 +972,7 @@ private fun GroupChartCard(
                     ProtoChip(
                         selected = metric == item,
                         onClick = { metric = item },
-                        label = { Text(item.label, fontSize = 11.sp) },
+                        label = { Text(item.label, style = MaterialTheme.typography.labelMedium) },
                         modifier = Modifier.testTag("statistics-chart-${item.name}"),
                     )
                 }
@@ -904,7 +983,7 @@ private fun GroupChartCard(
                     ProtoChip(
                         selected = sortMode == item,
                         onClick = { sortMode = item },
-                        label = { Text(item.label, fontSize = 11.sp) },
+                        label = { Text(item.label, style = MaterialTheme.typography.labelMedium) },
                         modifier = Modifier.testTag("statistics-chart-sort-mode-${item.name}"),
                     )
                 }
@@ -912,16 +991,40 @@ private fun GroupChartCard(
                     ProtoChip(
                         selected = sortOrder == item,
                         onClick = { sortOrder = item },
-                        label = { Text(item.label, fontSize = 11.sp) },
+                        label = { Text(item.label, style = MaterialTheme.typography.labelMedium) },
                         modifier = Modifier.testTag("statistics-chart-sort-order-${item.name}"),
                     )
                 }
             }
             Text(
-                "柱子以 0 为中线：负数向左、正数向右；金额标签始终保留正负号。",
+                if (fxResult != null) {
+                    "柱子以 0 为中线：已按 ${fxResult.targetCurrency} 折算后比较长度；金额标签始终保留正负号。"
+                } else if (fxLoading) {
+                    "正在获取历史汇率，完成后按交易笔数最多的币种比较柱长…"
+                } else if (fxError != null) {
+                    "历史汇率暂不可用，当前只展示各币种金额，不比较跨币种柱长。"
+                } else {
+                    "柱子以 0 为中线：负数向左、正数向右；金额标签始终保留正负号。"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // 审计 S-09：多币种排序要让用户知道比较基准，避免把不同币种的柱长当成可直接比较。
+            if (snapshot.currencies.size > 1) {
+                Text(
+                    "当前有 ${snapshot.currencies.size} 个币种：排序只在各币种内部按金额比较；未折算前不同币种的柱长不可直接对照，需要比较请先「统一币种」。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("statistics-multi-currency-note"),
+                )
+            }
+            if (mode == StatisticsGroupMode.CATEGORY) {
+                Text(
+                    "分类拆分时，同一笔交易可涉及多个分类；各分类笔数不能直接相加。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (groups.isEmpty()) {
                 Text(
                     "没有可汇总的分组：换个时间段或清空筛选试试。",
@@ -930,10 +1033,22 @@ private fun GroupChartCard(
                 )
             }
             // 分组顺序跟随当前指标和排序口径：绝对值模式按柱长排序，相对值模式按带符号数值排序。
+            val hasMultipleCurrencies = groups.flatMap { it.amounts }.map { it.currency }.distinct().size > 1
+            val canCompareRawCurrencies = !hasMultipleCurrencies
             val orderedGroups = groups.sortedWith(
                 Comparator { left, right ->
-                    val leftAmount = chartMetricAmount(left, metric, fxAmountFor(left, mode, fxResult))
-                    val rightAmount = chartMetricAmount(right, metric, fxAmountFor(right, mode, fxResult))
+                    val leftFx = fxAmountFor(left, mode, fxResult)
+                    val rightFx = fxAmountFor(right, mode, fxResult)
+                    val leftAmount = when {
+                        leftFx != null -> chartMetricAmount(left, metric, leftFx)
+                        canCompareRawCurrencies -> chartMetricAmount(left, metric)
+                        else -> BigDecimal.ZERO
+                    }
+                    val rightAmount = when {
+                        rightFx != null -> chartMetricAmount(right, metric, rightFx)
+                        canCompareRawCurrencies -> chartMetricAmount(right, metric)
+                        else -> BigDecimal.ZERO
+                    }
                     val primary = when (sortMode) {
                         StatisticsChartSortMode.ABSOLUTE -> leftAmount.abs().compareTo(rightAmount.abs())
                         StatisticsChartSortMode.SIGNED -> leftAmount.compareTo(rightAmount)
@@ -943,18 +1058,24 @@ private fun GroupChartCard(
                     else right.includedCount.compareTo(left.includedCount).takeIf { it != 0 } ?: left.key.compareTo(right.key)
                 },
             )
-            val maxValue = orderedGroups.maxOfOrNull { chartMetricAmount(it, metric, fxAmountFor(it, mode, fxResult)).abs() } ?: BigDecimal.ZERO
-            val maxByCurrency = groups.flatMap { it.amounts }.groupBy { it.currency }.mapValues { (_, amounts) ->
-                amounts.maxOfOrNull { chartMetricAmount(it, metric).abs() } ?: BigDecimal.ZERO
-            }
+            // 不同币种的原始金额没有可比单位。没有折算结果时，混合币种柱子只展示
+            // 金额标签和空轨道，避免把每个币种分别归一化后制造错误的相对长度。
+            val maxValue = orderedGroups.maxOfOrNull {
+                val converted = fxAmountFor(it, mode, fxResult)
+                when {
+                    converted != null -> chartMetricAmount(it, metric, converted).abs()
+                    canCompareRawCurrencies -> chartMetricAmount(it, metric).abs()
+                    else -> BigDecimal.ZERO
+                }
+            } ?: BigDecimal.ZERO
             val visibleGroups = if (showAllGroups) orderedGroups else orderedGroups.take(12)
             visibleGroups.forEach { group ->
                 GroupBar(
                     group = group,
                     metric = metric,
                     maxValue = maxValue,
-                    maxByCurrency = maxByCurrency,
                     fxAmount = fxAmountFor(group, mode, fxResult),
+                    allowRawBar = canCompareRawCurrencies && fxResult == null && !fxLoading && fxError == null,
                     label = if (mode == StatisticsGroupMode.CATEGORY) categoryLabelOf(group.key, customCategories) else group.label,
                     onClick = when (mode) {
                         StatisticsGroupMode.MERCHANT -> ({ onOpenMerchant(group.key) })
@@ -1004,8 +1125,8 @@ private fun GroupBar(
     group: StatisticsGroup,
     metric: StatisticsChartMetric,
     maxValue: BigDecimal,
-    maxByCurrency: Map<String, BigDecimal>,
     fxAmount: FxGroupAmount?,
+    allowRawBar: Boolean,
     onClick: (() -> Unit)?,
     label: String = group.label,
 ) {
@@ -1019,7 +1140,7 @@ private fun GroupBar(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                "${group.includedCount} 笔" + (fxAmount?.let { " · ${it.currency} ${metric.label} ${signedCurrencyAmount(chartMetricAmount(it, metric).toPlainString(), it.currency)}" } ?: ""),
+                "涉及 ${group.includedCount} 笔" + (fxAmount?.let { " · ${it.currency} ${metric.label} ${signedCurrencyAmount(chartMetricAmount(it, metric).toPlainString(), it.currency)}" } ?: ""),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1028,10 +1149,15 @@ private fun GroupBar(
         }
         if (fxAmount != null) {
             CurrencyGroupBar(fxAmount.currency, chartMetricAmount(fxAmount, metric), maxValue)
-        } else {
-            // 未统一币种时每个币种单独一根柱子；绝不把 USD/EUR 等金额加进第一币种。
+        } else if (allowRawBar) {
+            // 只有单一币种时才可以直接用原币金额比较长度。
             group.amounts.forEach { amount ->
-                CurrencyGroupBar(amount.currency, chartMetricAmount(amount, metric), maxByCurrency[amount.currency] ?: BigDecimal.ZERO)
+                CurrencyGroupBar(amount.currency, chartMetricAmount(amount, metric), maxValue)
+            }
+        } else {
+            // 混合币种正在等待/缺少历史汇率：保留金额文字，但不绘制误导性的比例。
+            group.amounts.forEach { amount ->
+                CurrencyGroupBar(amount.currency, chartMetricAmount(amount, metric), BigDecimal.ZERO)
             }
         }
         if (fxAmount == null && group.amounts.isEmpty()) {
@@ -1039,7 +1165,7 @@ private fun GroupBar(
         }
         if (onClick != null) {
             TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                Text("查看明细", fontSize = 11.sp)
+                Text("查看明细", style = MaterialTheme.typography.labelMedium)
             }
         }
     }

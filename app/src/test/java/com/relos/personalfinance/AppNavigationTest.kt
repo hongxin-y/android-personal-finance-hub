@@ -14,6 +14,8 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -21,6 +23,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.relos.personalfinance.data.FinanceDatabase
 import com.relos.personalfinance.data.LinkKind
+import com.relos.personalfinance.data.SelfTransferVisibility
 import com.relos.personalfinance.data.SummaryMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
@@ -77,6 +80,7 @@ class AppNavigationTest {
             compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
             !vm.transactions.value.loading && vm.transactions.value.demoMode && vm.state.value.demoMode && vm.transactions.value.events.isNotEmpty()
         }
+        compose.waitForIdle()
         return vm
     }
 
@@ -108,18 +112,35 @@ class AppNavigationTest {
     @Test
     fun selfTransferMarkPersistsAndCheckboxExcludesOnlyTheMarkedFlow() {
         val vm = enterDemo()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("演示商户F（虚构）", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        val visibleBefore = vm.transactions.value.matchingCount
         compose.onNodeWithContentDescription("修改本人互转标记：演示商户F（虚构）").performScrollTo().performClick()
         compose.onNodeWithText("确认为本人账户互转").performClick()
-        compose.waitUntil(10_000) {
-            compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
-            // v0.8：排除桶里除「你刚标记的这笔」之外，还可能包含朝朝宝转入/转出的自动语义
-            // （演示素材含 2 笔），资金流水口径下自动语义不排除，因此这里只要求「至少 1 笔」，
+        // 审计 P0-01/P0-10：显示规则「排除本人互转」的判定在 SQL 里，被排除的行**不会**出现在
+        // events 里，所以这里断言的是「显示笔数少 1 + 汇总排除桶至少 1 笔」，
+        // 而不是「events 里能看到 SELF 行」（那需要先切到「全部」才看得到）。
+        awaitState("标记后从列表排除该笔") {
+            // 排除桶里除「你刚标记的这笔」之外，还可能包含朝朝宝转入/转出的自动语义
+            // （演示素材含 2 笔），因此这里只要求「至少 1 笔」，
             // 具体的金额增减仍由下面的断言逐笔校验。
-            vm.transactions.value.events.any { it.selfTransferDecision == "SELF" } &&
-                !vm.summary.value.loading && (vm.summary.value.value?.excludedSelfTransferCount ?: 0) >= 1
+            !vm.summary.value.loading &&
+                (vm.summary.value.value?.excludedSelfTransferCount ?: 0) >= 1 &&
+                !vm.transactions.value.loading &&
+                vm.transactions.value.matchingCount == visibleBefore - 1
+        }
+        // 切到「显示全部交易」才能读到刚标记的那笔，读到后立刻切回「排除」，继续验证开关行为。
+        compose.runOnIdle { vm.setSelfTransferVisibility(SelfTransferVisibility.ALL) }
+        awaitState("切到全部后能看到 SELF 行") {
+            !vm.transactions.value.loading &&
+                vm.transactions.value.events.any { it.selfTransferDecision == "SELF" }
+        }
+        val marked = vm.transactions.value.events.single { it.selfTransferDecision == "SELF" }
+        compose.runOnIdle { vm.setSelfTransferVisibility(SelfTransferVisibility.HIDE) }
+        awaitState("切回排除后再次隐藏该笔") {
+            !vm.transactions.value.loading && vm.transactions.value.matchingCount == visibleBefore - 1 &&
+                !vm.summary.value.loading
         }
         val excluded = checkNotNull(vm.summary.value.value)
-        val marked = vm.transactions.value.events.single { it.selfTransferDecision == "SELF" }
         compose.onNodeWithContentDescription("统计排除本人互转").assertIsOn().performClick().assertIsOff()
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()

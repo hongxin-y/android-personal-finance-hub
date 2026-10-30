@@ -19,6 +19,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,7 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.ImportAttemptEntity
 import com.relos.personalfinance.data.ImportStatus
@@ -45,15 +46,31 @@ internal fun formatTime(epochMs: Long): String = runCatching {
     Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
 }.getOrDefault("—")
 
+/**
+ * 导入历史（审计 I-01/I-02/I-03/I-04、U-13）。
+ *
+ * - 术语统一：页面叫「导入历史」，每条记录是一个「导入任务」。
+ * - 展开是明确的按钮（不是只有一个小箭头），读操作与危险操作分区展示。
+ * - 删除入口说清三种后果：仅删记录 / 删账单及交易 / 共享文档不受影响。
+ */
 @Composable
-internal fun HistoryTab(attempts: List<ImportAttemptEntity>, counts: DatabaseCounts) {
+internal fun HistoryTab(
+    attempts: List<ImportAttemptEntity>,
+    counts: DatabaseCounts,
+    onDeleteAttempt: (String) -> Unit = {},
+) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("导入记录", style = MaterialTheme.typography.headlineSmall)
-            Text("${counts.attempts} 次导入 · 每一份账单都有记录", Modifier.padding(top = 5.dp, bottom = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("导入历史", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "共 ${counts.attempts} 个导入任务 · 每份账单一条记录",
+                Modifier.padding(top = 5.dp, bottom = 8.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         if (attempts.isEmpty()) item {
-            Text("还没有导入记录。选择一份账单后，结果会保存在这里。", Modifier.padding(vertical = 24.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("还没有导入任务。选择一份账单后，结果会保存在这里。", Modifier.padding(vertical = 24.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         items(attempts, key = { it.attemptId }) { attempt ->
             var expanded by rememberSaveable(attempt.attemptId) { mutableStateOf(false) }
@@ -67,15 +84,22 @@ internal fun HistoryTab(attempts: List<ImportAttemptEntity>, counts: DatabaseCou
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(providerText(attempt.providerId), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        Text(attemptStatusText(attempt.status), style = MaterialTheme.typography.bodySmall, color = if (attempt.status == ImportStatus.FAILED.name) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-                        Text(if (expanded) "⌃" else "⌄", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            attemptStatusText(attempt.status),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when (attempt.status) {
+                                ImportStatus.FAILED.name -> MaterialTheme.colorScheme.error
+                                ImportStatus.CANCELLED.name -> MaterialTheme.colorScheme.onSurfaceVariant
+                                else -> MaterialTheme.colorScheme.primary
+                            },
+                        )
                     }
                     Text(
                         attempt.fileName,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (expanded) Int.MAX_VALUE else 2,
-                        overflow = if (expanded) androidx.compose.ui.text.style.TextOverflow.Clip else androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
                     val resultText = if (attempt.status == ImportStatus.COMPLETED.name &&
                         attempt.committedEventCount == 0 && attempt.duplicateExistingCount > 0
@@ -87,16 +111,47 @@ internal fun HistoryTab(attempts: List<ImportAttemptEntity>, counts: DatabaseCou
                     Text(resultText, style = MaterialTheme.typography.bodyMedium)
                     Text(formatTime(attempt.createdAtEpochMs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     attempt.errorMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    // 审计 U-13：整卡可点 + 明确的展开按钮，避免只有小箭头可点。
+                    TextButton(
+                        onClick = { expanded = !expanded },
+                        modifier = Modifier.testTag("history-expand-${attempt.attemptId}"),
+                    ) { Text(if (expanded) "收起详情" else "展开详情") }
                     if (expanded) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Text("识别 ${attempt.parsedCount} 笔 · 待复核 ${attempt.crossFileCandidateCount} 笔", style = MaterialTheme.typography.bodySmall)
                         Text("未识别 ${attempt.invalidCount} 条 · 文件内重复 ${attempt.duplicateInFileCount} 条", style = MaterialTheme.typography.bodySmall)
                         attempt.warningsText?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text("删除范围", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "· 仅删除导入记录：交易、原始文件都保留，可以继续查看。\n" +
+                                "· 删除账单及交易：交易与关联（退款/同账）一起解除，不能撤销。\n" +
+                                "· 与其他导入任务共享的原始文件不会被删除。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            // 审计 I-04：删除前必须说明可逆性与备份方式。
+                            "本应用不保留第二份副本；如需日后恢复，请先用系统文件管理器备份 source_documents 目录，再执行删除。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        PButtonDanger(
+                            onClick = { onDeleteAttempt(attempt.attemptId) },
+                            enabled = attempt.status != ImportStatus.PREPARED.name || attempt.documentId == null,
+                            modifier = Modifier.fillMaxWidth().testTag("history-delete-${attempt.attemptId}"),
+                        ) { Text("删除这个导入任务…") }
                     }
                 }
             }
         }
-        if (counts.attempts > attempts.size) item { Text("这里展示最近 ${ImportRepository.HISTORY_LIMIT} 次导入记录。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (counts.attempts > attempts.size) item {
+            Text(
+                "这里展示最近 ${ImportRepository.HISTORY_LIMIT} 个导入任务。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         item { Spacer(Modifier.height(8.dp)) }
     }
 }

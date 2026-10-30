@@ -5,6 +5,19 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+private fun gitOutput(vararg args: String): String = runCatching {
+    ProcessBuilder(listOf("git") + args.toList())
+        .directory(rootProject.projectDir)
+        .redirectErrorStream(true)
+        .start()
+        .inputStream
+        .bufferedReader()
+        .use { it.readText().trim() }
+}.getOrDefault("unknown")
+
+private val sourceGitSha = gitOutput("rev-parse", "--short=12", "HEAD")
+private val sourceGitDirty = gitOutput("status", "--porcelain").isNotBlank()
+
 android {
     namespace = "com.relos.personalfinance"
     compileSdk = 35
@@ -13,8 +26,9 @@ android {
         applicationId = "com.relos.personalfinance"
         minSdk = 26
         targetSdk = 35
-        versionCode = 33
-        versionName = "0.11.0"
+        versionCode = 35
+        versionName = "0.13.0"
+        buildConfigField("String", "GIT_SHA", "\"$sourceGitSha${if (sourceGitDirty) "-dirty" else ""}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

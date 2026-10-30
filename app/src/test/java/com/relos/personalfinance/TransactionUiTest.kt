@@ -26,6 +26,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import com.relos.personalfinance.data.DataQuality
 import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.LedgerViewOptions
+import com.relos.personalfinance.data.RefundVisibility
+import com.relos.personalfinance.data.SelfTransferVisibility
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.CurrencySummary
 import com.relos.personalfinance.data.TransactionSummary
@@ -164,6 +167,7 @@ class TransactionUiTest {
         }
         compose.waitForIdle()
         compose.onNodeWithTag("bulk-merchant-category").performClick()
+        compose.onNodeWithText("同商户全部交易", substring = true).performClick()
         compose.onNodeWithText("购物").performClick()
         compose.onNodeWithText("应用").performClick()
         compose.runOnIdle { assertEquals(TransactionCategory.SHOPPING, bulk) }
@@ -222,6 +226,28 @@ class TransactionUiTest {
     }
 
     @Test
+    fun clearingAllFiltersAlsoResetsTheVisibilityRules() {
+        var filters by mutableStateOf(TransactionFilters(month = "2026-10"))
+        var options by mutableStateOf(
+            LedgerViewOptions.DEFAULT
+                .withSelfTransfer(SelfTransferVisibility.HIDE)
+                .withRefund(RefundVisibility.NET_FOLD),
+        )
+        compose.setContent {
+            FinanceTheme {
+                TransactionsScreen(sampleFeed(), filters, false, null, { filters = it }, {}, {}, {}, {},
+                    viewOptions = options, onViewOptions = { options = it })
+            }
+        }
+        // 审计 P0-03：「清除全部筛选」必须同时清掉显示规则，否则会留下看不见的隐藏条件。
+        compose.onNodeWithTag("clear-all-filters").assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(TransactionFilters(), filters)
+            assertEquals(LedgerViewOptions.DEFAULT, options)
+        }
+    }
+
+    @Test
     fun ownTransferDialogCanConfirmRejectAndClearWithoutChangingPurposeCategory() {
         val event = sampleFeed().events.first().copy(selfTransferDecision = null)
         var edit by mutableStateOf<EventWithProvenance?>(event)
@@ -266,7 +292,7 @@ class TransactionUiTest {
     fun summariesKeepCurrenciesSeparateAndDisplayEveryCurrencyByDefault() {
         val summary = sampleSummary().copy(matchingCount = 6, includedCount = 5,
             currencies = sampleSummary().currencies + CurrencySummary("USD", "0.00", "20.00", 1))
-        compose.setContent { FinanceTheme { FlowSummaryCard(summary, false, true, {}) } }
+        compose.setContent { FinanceTheme { FlowSummaryCard(summary, false) } }
         compose.onNodeWithText("¥88.50").assertIsDisplayed()
         compose.onNodeWithTag("summary-currency-CNY").assertIsDisplayed()
         compose.onNodeWithTag("summary-currency-USD").assertIsDisplayed()

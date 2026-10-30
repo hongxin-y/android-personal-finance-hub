@@ -36,19 +36,50 @@ private val DarkLedgerColors = darkColorScheme(
     outline = Color(0xFF34473B), outlineVariant = Color(0xFF34473B),
 )
 
+/**
+ * 审计 U-03：主题在 App 内可选，而不是只能跟随系统。
+ * 只影响显示，不写入任何账本数据。
+ */
+internal enum class ThemeMode(val label: String) {
+    SYSTEM("跟随系统"),
+    LIGHT("浅色"),
+    DARK("深色"),
+}
+
+internal object ThemeModeStore {
+    private const val FILE = "summary_preferences"
+    private const val KEY = "theme_mode_main"
+
+    fun load(context: android.content.Context): ThemeMode = runCatching {
+        val raw = context.getSharedPreferences(FILE, android.content.Context.MODE_PRIVATE).getString(KEY, null)
+        ThemeMode.entries.firstOrNull { it.name == raw }
+    }.getOrNull() ?: ThemeMode.SYSTEM
+
+    fun save(context: android.content.Context, mode: ThemeMode) {
+        context.getSharedPreferences(FILE, android.content.Context.MODE_PRIVATE).edit().putString(KEY, mode.name).apply()
+    }
+
+    fun isDark(mode: ThemeMode, systemDark: Boolean): Boolean = when (mode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+}
+
 @Composable
-internal fun FinanceTheme(content: @Composable () -> Unit) {
+internal fun FinanceTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) DarkLedgerColors else LightLedgerColors,
+        colorScheme = if (darkTheme) DarkLedgerColors else LightLedgerColors,
         typography = Typography(
             headlineSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 23.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp),
             titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
             titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
             bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 15.sp, lineHeight = 23.sp),
             bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, lineHeight = 21.sp),
-            bodySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 18.sp),
+            bodySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 13.sp, lineHeight = 19.sp),
             labelLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, fontWeight = FontWeight.Medium),
-            labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 11.sp, fontWeight = FontWeight.Medium),
+            labelMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 13.sp, fontWeight = FontWeight.Medium),
+            labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
         ),
         shapes = Shapes(small = RoundedCornerShape(11.dp), medium = RoundedCornerShape(17.dp), large = RoundedCornerShape(23.dp)),
         content = {

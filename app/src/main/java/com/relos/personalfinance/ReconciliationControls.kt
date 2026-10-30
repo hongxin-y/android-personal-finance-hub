@@ -4,18 +4,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.EventWithProvenance
@@ -53,7 +47,6 @@ enum class ReconciliationCandidateSort(val label: String) {
     TIME_ASC("时间↑"),
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReconciliationSheet(
     state: ReconciliationUiState,
@@ -65,13 +58,47 @@ internal fun ReconciliationSheet(
     onSort: (ReconciliationCandidateSort) -> Unit = {},
 ) {
     var selected by remember(state.anchor.eventId, state.kind, state.search, state.links) { mutableStateOf<LinkCandidate?>(null) }
-    ModalBottomSheet(onDismissRequest = { if (!state.busy) onDismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
+    ProtoSheet(
+        scope = ProtoSheetScope(onDismiss = { if (!state.busy) onDismiss() }),
+        title = { Text("交易整理", style = MaterialTheme.typography.titleLarge) },
+        // 审计 R-08：手动对账的决定放在固定底部操作区，不随长列表滚动，窄屏也始终可点。
+        foot = {
+            val candidate = selected
+            if (candidate != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PButtonSecondary(
+                        onClick = { selected = null },
+                        enabled = !state.busy,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("不是这笔") }
+                    PButtonPrimary(
+                        onClick = { onConfirm(candidate.event) },
+                        enabled = !state.busy && !state.loading,
+                        modifier = Modifier.weight(1f).testTag("reconciliation-confirm"),
+                    ) { Text(if (state.kind == LinkKind.REFUND) "确认退款抵扣" else "确认同一笔") }
+                }
+            } else {
+                Text(
+                    "先在下方选择一条候选，再在这里确认；候选未经确认不会改变统计。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+    ) {
         Column(
-            Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 30.dp),
+            Modifier.fillMaxWidth().padding(bottom = 30.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("交易整理", style = MaterialTheme.typography.titleLarge)
             Text("确认后调整统计，原始明细始终保留。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // 审计 U-12：匹配必须走「选择 → 核对 → 确认」三步，这里把三步写清楚，
+            // 底部固定区只承担第三步，避免长列表里误点即生效。
+            Text(
+                "① 选择一条候选　② 逐项核对　③ 到底部固定区确认",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("reconciliation-steps"),
+            )
             if (selected == null) {
             OriginalTransactionCard(state.anchor, "当前记录")
             if (state.links.isNotEmpty()) {
@@ -115,10 +142,7 @@ internal fun ReconciliationSheet(
                         HorizontalDivider()
                         OriginalTransactionContent(candidate.event)
                         Text(if (state.kind == LinkKind.REFUND) "请确认这笔入账是该消费的实际退款。" else "请确认两份记录描述的是同一笔钱。金额和时间接近不能证明是同一笔。", style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = { onConfirm(candidate.event) }, enabled = !state.busy && !state.loading, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (state.kind == LinkKind.REFUND) "确认退款抵扣" else "确认同一笔交易")
-                        }
-                        TextButton(onClick = { selected = null }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("不是这笔，重新选择") }
+                        Text("确认操作在面板底部固定区域。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

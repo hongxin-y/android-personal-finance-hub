@@ -27,6 +27,38 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 
+/** 导入记录删除范围。RECORD_ONLY 永远保留原始文件、源文档和交易。 */
+enum class ImportDeleteMode {
+    RECORD_ONLY,
+    BILL_AND_TRANSACTIONS,
+}
+
+/** 删除前的只读预览，UI 必须展示后才能让用户二次确认。 */
+data class ImportDeletePreview(
+    val attemptId: String,
+    val providerId: String,
+    val fileName: String,
+    val localPath: String,
+    val sha256: String,
+    val status: String,
+    val documentId: String?,
+    val originalRange: String?,
+    val transactionCount: Int,
+    val rawRecordCount: Int,
+    val linkedCount: Int,
+    val splitCount: Int,
+    val referencingAttemptCount: Int,
+    val sharedDocument: Boolean,
+)
+
+data class ImportDeleteResult(
+    val deleted: Boolean,
+    val mode: ImportDeleteMode,
+    val deletedEvents: Int = 0,
+    val deletedLinks: Int = 0,
+    val preservedSharedDocument: Boolean = false,
+)
+
 /**
  * 两阶段离线账单导入：
  *
@@ -66,46 +98,91 @@ class ImportRepository(
     suspend fun cancel(attemptId: String): CancelOutcome =
         withContext(Dispatchers.IO) { mutex.withLock { cancelLocked(attemptId) } }
 
-    /**
-     * 删除一条已导入的账单记录（及其产生的全部交易），或一条未成功的导入审计记录。
-     *
-     * - 若该导入已完成并关联了源文档 [SourceDocumentEntity]，会级联删除该文档下全部
-     *   规范化事件及其手动分类 / 本人互转 / 金额拆分 / 退款互转关联，连同原始行与源文档；
-     * - 若仅是一条未成功（PREPARED / FAILED / CANCELLED）的审计记录，只删除这条记录；
-     * - 原始 PDF/文件按 sha256 引用，仅当没有其他源文档仍引用它时才删除文件（尽力而为）。
-     *
-     * @return true 表示确有内容被删除；false 表示记录不存在（可能已删除过）。
-     */
-    suspend fun deleteImportAttempt(attemptId: String): Boolean =
-        withContext(Dispatchers.IO) { mutex.withLock { deleteImportAttemptLocked(attemptId) } }
+    /** 查询删除影响范围；不修改任何数据，供确认对话框展示。 */
+    suspend fun previewImportDelete(attemptId: String): ImportDeletePreview? =
+        withContext(Dispatchers.IO) { mutex.withLock { previewImportDeleteLocked(attemptId) } }
 
-    private suspend fun deleteImportAttemptLocked(attemptId: String): Boolean {
+    private suspend fun previewImportDeleteLocked(attemptId: String): ImportDeletePreview? {
         val dao = database.dao()
-        val attempt = dao.attempt(attemptId) ?: return false
+        val attempt = dao.attempt(attemptId) ?: return null
         val documentId = attempt.documentId
+        val document = documentId?.let { dao.documentById(it) }
+        val events = documentId?.let { dao.eventsOfDocument(it) }.orEmpty()
+        val references = documentId?.let { dao.attemptCountByDocument(it) } ?: 0
+        return ImportDeletePreview(
+            attemptId = attempt.attemptId,
+            providerId = attempt.providerId,
+            fileName = attempt.fileName,
+            localPath = attempt.localPath,
+            sha256 = attempt.sha256,
+            status = attempt.status,
+            documentId = documentId,
+            originalRange = document?.originalRange,
+            transactionCount = events.size,
+            rawRecordCount = documentId?.let { dao.rawRecordCountByDocument(it) } ?: 0,
+            linkedCount = documentId?.let { dao.eventLinkCountByDocument(it) } ?: 0,
+            splitCount = documentId?.let { dao.splitCountByDocument(it) } ?: 0,
+            referencingAttemptCount = references,
+            sharedDocument = references > 1,
+        )
+    }
+
+    /**
+     * 删除导入记录。共享 documentId 时，即使选择删除账单，也只删除当前审计记录，
+     * 保留共享源文档和交易，避免重复导入记录误删原始账单。
+     */
+    /** 保留 d256f2e5 的布尔返回 API，默认按账单及交易删除并执行共享文档保护。 */
+    suspend fun deleteImportAttempt(attemptId: String): Boolean =
+        deleteImportAttempt(attemptId, ImportDeleteMode.BILL_AND_TRANSACTIONS).deleted
+
+    suspend fun deleteImportAttempt(
+        attemptId: String,
+        mode: ImportDeleteMode,
+    ): ImportDeleteResult = withContext(Dispatchers.IO) {
+        mutex.withLock { deleteImportAttemptLocked(attemptId, mode) }
+    }
+
+    private suspend fun deleteImportAttemptLocked(attemptId: String, mode: ImportDeleteMode): ImportDeleteResult {
+        val dao = database.dao()
+        val attempt = dao.attempt(attemptId) ?: return ImportDeleteResult(false, mode)
+        if (mode == ImportDeleteMode.RECORD_ONLY || attempt.documentId == null) {
+            val deleted = dao.deleteAttempt(attemptId) > 0
+            return ImportDeleteResult(deleted, mode)
+        }
+        val documentId = attempt.documentId
+        val document = dao.documentById(documentId)
+        if (document == null) {
+            val deleted = dao.deleteAttempt(attemptId) > 0
+            return ImportDeleteResult(deleted, mode)
+        }
+        // 同一文件重复导入会共享 documentId。当前记录没有独占交易，绝不能级联清理。
+        val referencingAttempts = dao.attemptCountByDocument(documentId)
+        if (referencingAttempts > 1) {
+            val deleted = dao.deleteAttempt(attemptId) > 0
+            return ImportDeleteResult(
+                deleted = deleted,
+                mode = mode,
+                preservedSharedDocument = true,
+            )
+        }
+        val events = dao.eventsOfDocument(documentId)
+        val eventIds = events.map { it.eventId }
         val sha256 = attempt.sha256.takeIf { it.isNotBlank() }
+        var deletedLinks = 0
         database.withTransaction {
-            if (documentId != null && dao.documentById(documentId) != null) {
-                val events = dao.eventsOfDocument(documentId)
-                if (events.isNotEmpty()) {
-                    val ids = events.map { it.eventId }
-                    if (ids.isNotEmpty()) {
-                        dao.deleteEventCategoriesByEventIds(ids)
-                        dao.deleteEventTransfersByEventIds(ids)
-                        dao.deleteSplitsByEventIds(ids)
-                        dao.deleteEventLinksByEventIds(ids)
-                    }
-                }
-                dao.deleteEventsOfDocument(documentId)
-                dao.deleteRawRecords(documentId)
-                dao.deleteAttemptsByDocument(documentId)
-                dao.deleteSourceDocument(documentId)
-            } else {
-                dao.deleteAttempt(attemptId)
+            if (eventIds.isNotEmpty()) {
+                dao.deleteEventCategoriesByEventIds(eventIds)
+                dao.deleteEventTransfersByEventIds(eventIds)
+                dao.deleteSplitsByEventIds(eventIds)
+                deletedLinks = dao.deleteEventLinksByEventIds(eventIds)
             }
+            dao.deleteEventsOfDocument(documentId)
+            dao.deleteRawRecords(documentId)
+            dao.deleteAttemptsByDocument(documentId)
+            dao.deleteSourceDocument(documentId)
         }
         // 原始文件：仅当没有其他源文档仍引用该 sha256 时才删除（尽力而为，忽略失败）。
-        if (sha256 != null && documentId != null) {
+        if (sha256 != null) {
             runCatching {
                 if (dao.documentCountBySha(sha256) == 0) {
                     val localPath = attempt.localPath.takeIf { it.isNotBlank() }
@@ -119,7 +196,12 @@ class ImportRepository(
                 }
             }
         }
-        return true
+        return ImportDeleteResult(
+            deleted = true,
+            mode = mode,
+            deletedEvents = events.size,
+            deletedLinks = deletedLinks,
+        )
     }
 
     /**

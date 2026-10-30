@@ -3,13 +3,17 @@ package com.relos.personalfinance
 import android.app.Application
 import androidx.room.Room
 import com.relos.personalfinance.data.DataQuality
+import com.relos.personalfinance.data.EventAmountSplitEntity
+import com.relos.personalfinance.data.EventLinkEntity
 import com.relos.personalfinance.data.FinanceDatabase
 import com.relos.personalfinance.data.ImportStatus
+import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.RawRowStatus
 import com.relos.personalfinance.importer.CancelOutcome
 import com.relos.personalfinance.importer.ConfirmOutcome
 import com.relos.personalfinance.importer.ImportRepository
+import com.relos.personalfinance.importer.ImportDeleteMode
 import com.relos.personalfinance.importer.PrepareOutcome
 import com.relos.personalfinance.importer.StatementInput
 import com.relos.personalfinance.importer.StatementParser
@@ -18,6 +22,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -117,6 +122,91 @@ class ImportRepositoryTest {
         assertEquals(2, recommitted.skippedExisting)
         assertEquals(2, db.dao().eventCount())
         assertEquals(1, db.dao().documentCount())
+    }
+
+    @Test
+    fun deletingDuplicateImportRecordNeverDeletesSharedBill() = runBlocking {
+        val first = (repository.prepare(ProviderKey.ALIPAY, alipayInput()) as PrepareOutcome.Ready).preview
+        repository.confirm(first.attemptId)
+        val duplicate = (repository.prepare(ProviderKey.ALIPAY, alipayInput()) as PrepareOutcome.Ready).preview
+        repository.confirm(duplicate.attemptId)
+
+        val preview = repository.previewImportDelete(duplicate.attemptId)!!
+        assertTrue(preview.sharedDocument)
+        assertEquals(2, preview.referencingAttemptCount)
+        assertEquals(2, preview.transactionCount)
+
+        val result = repository.deleteImportAttempt(duplicate.attemptId, ImportDeleteMode.BILL_AND_TRANSACTIONS)
+
+        assertTrue(result.deleted)
+        assertTrue(result.preservedSharedDocument)
+        assertEquals(1, db.dao().attemptCount())
+        assertEquals(2, db.dao().eventCount())
+        assertEquals(1, db.dao().documentCount())
+        assertNotNull(db.dao().attempt(first.attemptId))
+    }
+
+    @Test
+    fun deletingOnlyImportRecordPreservesUniqueBillAndOriginalFile() = runBlocking {
+        val prepared = (repository.prepare(ProviderKey.ALIPAY, alipayInput()) as PrepareOutcome.Ready).preview
+        val committed = repository.confirm(prepared.attemptId) as ConfirmOutcome.Committed
+        val original = File(prepared.localPath)
+        assertTrue(original.isFile)
+
+        val result = repository.deleteImportAttempt(prepared.attemptId, ImportDeleteMode.RECORD_ONLY)
+
+        assertTrue(result.deleted)
+        assertEquals(0, db.dao().attemptCount())
+        assertEquals(2, db.dao().eventCount())
+        assertEquals(1, db.dao().documentCount())
+        assertTrue(original.isFile)
+        assertNotNull(db.dao().documentById(committed.documentId))
+    }
+
+    @Test
+    fun deletingUniqueBillRemovesOnlyItsEventsAndRelations() = runBlocking {
+        val first = (repository.prepare(ProviderKey.ALIPAY, alipayInput()) as PrepareOutcome.Ready).preview
+        repository.confirm(first.attemptId)
+        val second = (repository.prepare(ProviderKey.ALIPAY, StatementInput("alipay_extra.csv", overlapCsv().replace("T-1001", "T-2001").toByteArray())) as PrepareOutcome.Ready).preview
+        repository.confirm(second.attemptId)
+        assertEquals(3, db.dao().eventCount())
+
+        val result = repository.deleteImportAttempt(second.attemptId, ImportDeleteMode.BILL_AND_TRANSACTIONS)
+
+        assertTrue(result.deleted)
+        assertEquals(1, db.dao().attemptCount())
+        assertEquals(2, db.dao().eventCount())
+        assertEquals(1, db.dao().documentCount())
+        assertFalse(db.dao().attempt(second.attemptId) != null)
+    }
+
+    @Test
+    fun deletingBillClearsItsSplitAndCrossSourceRefundLinkOnly() = runBlocking {
+        val first = (repository.prepare(ProviderKey.ALIPAY, alipayInput()) as PrepareOutcome.Ready).preview
+        val firstCommitted = repository.confirm(first.attemptId) as ConfirmOutcome.Committed
+        val second = (repository.prepare(ProviderKey.ALIPAY, StatementInput("alipay_extra.csv", overlapCsv().toByteArray())) as PrepareOutcome.Ready).preview
+        val secondCommitted = repository.confirm(second.attemptId) as ConfirmOutcome.Committed
+        val firstEvents = db.dao().eventsOfDocument(firstCommitted.documentId)
+        val secondEvents = db.dao().eventsOfDocument(secondCommitted.documentId)
+        val firstEvent = firstEvents.first()
+        val secondEvent = secondEvents.single()
+        db.dao().upsertSplits(
+            listOf(EventAmountSplitEntity("split-delete", secondEvent.eventId, "FOOD", secondEvent.amountDecimal, position = 0, updatedAtEpochMs = now)),
+        )
+        db.dao().insertEventLink(
+            EventLinkEntity("refund-delete", LinkKind.REFUND.name, firstEvent.eventId, secondEvent.eventId, now),
+        )
+        assertEquals(1, db.dao().eventLinkCount())
+        assertEquals(1, db.dao().splitsForEvent(secondEvent.eventId).size)
+
+        val result = repository.deleteImportAttempt(second.attemptId, ImportDeleteMode.BILL_AND_TRANSACTIONS)
+
+        assertEquals(1, result.deletedEvents)
+        assertEquals(1, result.deletedLinks)
+        assertEquals(2, db.dao().eventCount())
+        assertEquals(0, db.dao().eventLinkCount())
+        assertEquals(0, db.dao().splitsForEvent(secondEvent.eventId).size)
+        assertNotNull(db.dao().eventsOnce(10).firstOrNull { it.eventId == firstEvent.eventId })
     }
 
     @Test

@@ -59,10 +59,20 @@ internal const val LEDGER_EVENT_FILTER: String = """
                    WHERE pl.kind = 'SAME_TRANSACTION' AND pl.primaryEventId = e.eventId
                      AND pn.providerId = :providerId))
           AND (:categoryId IS NULL OR :categoryId = ''
-               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId
                OR EXISTS (
                    SELECT 1 FROM event_amount_splits s
-                   WHERE s.eventId = e.eventId AND s.categoryId = :categoryId))
+                   WHERE s.eventId = e.eventId AND s.categoryId = :categoryId)
+               -- v0.13.3：金额守恒的拆分是分类维度的事实来源，所以「原始分类」只在
+               -- **没有**完整拆分时才参与筛选。否则把「待分类」拆成「宠物 / 餐饮」之后，
+               -- 在「待分类」里仍然能筛到它（统计也把它算进待分类），与统计口径自相矛盾。
+               OR (COALESCE(m.categoryId, e.suggestedCategory) = :categoryId
+                   AND NOT EXISTS (
+                       SELECT 1 FROM event_amount_splits sv
+                       WHERE sv.eventId = e.eventId
+                       GROUP BY sv.eventId
+                       HAVING COUNT(*) >= 2
+                          AND SUM(CAST(ROUND(CAST(sv.amountDecimal AS REAL) * 100) AS INTEGER))
+                              = CAST(ROUND(CAST(e.amountDecimal AS REAL) * 100) AS INTEGER))))
           AND (:month IS NULL OR :month = '' OR
                CASE
                    WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'

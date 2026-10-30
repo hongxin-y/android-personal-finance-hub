@@ -1,10 +1,13 @@
 package com.relos.personalfinance
 
+import com.relos.personalfinance.data.AmountSplitRules
+import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.RefundRecognition
 import com.relos.personalfinance.data.CapitalTransferRules
 import com.relos.personalfinance.data.SummaryMode
+import com.relos.personalfinance.data.TransactionCategory
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -124,4 +127,28 @@ internal object TransactionPresentation {
     }.getOrDefault(dayKey(text))
 
     fun meaningful(text: String): String = text.trim().takeUnless { it in setOf("", "/", "-", "--", "无", "未知", "N/A") }.orEmpty()
+
+    /**
+     * v0.13.3：详情页是否显示「来源分类」这一行。
+     *
+     * 金额守恒的拆分是分类维度的事实来源：完整拆分之后，原始分类既不参与筛选也不参与统计，
+     * 所以当原始分类本身就是「待分类」时，这一行没有任何信息量，只会让人误以为
+     * 这笔交易还挂在「待分类」下，直接不显示。
+     */
+    fun showsSourceCategoryRow(event: EventWithProvenance, splits: List<EventAmountSplitEntity>): Boolean {
+        if (!isFullySplit(event, splits)) return true
+        val source = meaningful(event.effectiveCategory)
+        return source.isNotEmpty() && TransactionCategory.fromId(source) != TransactionCategory.UNCATEGORIZED
+    }
+
+    /** 详情页「来源分类」行的标题；完整拆分时注明统计以拆分为准。 */
+    fun sourceCategoryRowTitle(event: EventWithProvenance, splits: List<EventAmountSplitEntity>): String = when {
+        isFullySplit(event, splits) -> "来源默认分类（统计按拆分）"
+        splits.isNotEmpty() -> "来源默认分类"
+        else -> "分类"
+    }
+
+    /** 拆分金额守恒且至少两项，才认为这笔交易已经被完整拆到其它分类。 */
+    fun isFullySplit(event: EventWithProvenance, splits: List<EventAmountSplitEntity>): Boolean =
+        (AmountSplitRules.validParts(event.amountDecimal, splits)?.size ?: 0) >= 2
 }

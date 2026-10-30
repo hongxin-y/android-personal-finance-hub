@@ -1181,10 +1181,13 @@ internal fun TransactionDetailsSheet(
         }
         CapitalTransferRules.reason(event)?.let { reason -> Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        DetailLine(
-            if (existingSplits.isNotEmpty()) "来源默认分类" else "分类",
-            categoryLabelOf(event.effectiveCategory, customCategories),
-        )
+        // v0.13.3：完整拆分后来源分类不参与筛选与统计；原始值就是「待分类」时不显示这一行。
+        if (TransactionPresentation.showsSourceCategoryRow(event, existingSplits)) {
+            DetailLine(
+                TransactionPresentation.sourceCategoryRowTitle(event, existingSplits),
+                categoryLabelOf(event.effectiveCategory, customCategories),
+            )
+        }
         if (existingSplits.isNotEmpty() || onEditSplit != null) {
             val splitSummary = existingSplits.takeIf { it.isNotEmpty() }?.joinToString("、") { part ->
                 "${categoryLabelOf(part.categoryId, customCategories)} ${AmountSplitRules.format(AmountSplitRules.parse(part.amountDecimal) ?: BigDecimal.ZERO)}"

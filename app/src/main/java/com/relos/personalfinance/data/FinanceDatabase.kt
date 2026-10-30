@@ -1271,6 +1271,57 @@ interface FinanceDao {
     /** 清空某笔交易的全部拆分项（= 恢复单分类行为）。 */
     @Query("DELETE FROM event_amount_splits WHERE eventId = :eventId")
     suspend fun clearSplits(eventId: String): Int
+
+    // ------------------------------------------------ 删除已导入账单（级联清理）
+
+    /** 按事件 ID 批量清理分类覆盖（用于删除账单时清掉这些事件的手动分类）。 */
+    @Query("DELETE FROM event_categories WHERE eventId IN (:eventIds)")
+    suspend fun deleteEventCategoriesByEventIds(eventIds: List<String>): Int
+
+    /** 按事件 ID 批量清理本人互转标记。 */
+    @Query("DELETE FROM event_transfers WHERE eventId IN (:eventIds)")
+    suspend fun deleteEventTransfersByEventIds(eventIds: List<String>): Int
+
+    /** 按事件 ID 批量清理金额拆分项。 */
+    @Query("DELETE FROM event_amount_splits WHERE eventId IN (:eventIds)")
+    suspend fun deleteSplitsByEventIds(eventIds: List<String>): Int
+
+    /** 按事件 ID 批量清理退款/互转关联（该事件作为任一端）。 */
+    @Query("DELETE FROM event_links WHERE primaryEventId IN (:eventIds) OR secondaryEventId IN (:eventIds)")
+    suspend fun deleteEventLinksByEventIds(eventIds: List<String>): Int
+
+    /**
+     * 删除某份源文档下（或其原始行所属文档下）的全部规范化事件。
+     * 文档 ID 关联新老两套：新事件 e.documentId 直接指向文档，老事件经 raw_records.documentId 归属。
+     */
+    @Query(
+        """
+        DELETE FROM normalized_events
+        WHERE documentId = :documentId
+           OR rawId IN (SELECT rawId FROM raw_records WHERE documentId = :documentId)
+        """,
+    )
+    suspend fun deleteEventsOfDocument(documentId: String): Int
+
+    /** 删除某份源文档的全部原始行。 */
+    @Query("DELETE FROM raw_records WHERE documentId = :documentId")
+    suspend fun deleteRawRecords(documentId: String): Int
+
+    /** 删除源文档记录本身。 */
+    @Query("DELETE FROM source_documents WHERE documentId = :documentId")
+    suspend fun deleteSourceDocument(documentId: String): Int
+
+    /** 删除指向该文档的全部导入审计记录。 */
+    @Query("DELETE FROM import_attempts WHERE documentId = :documentId")
+    suspend fun deleteAttemptsByDocument(documentId: String): Int
+
+    /** 按 ID 删除一条导入审计记录（用于删除未成功/无文档的导入记录）。 */
+    @Query("DELETE FROM import_attempts WHERE attemptId = :attemptId")
+    suspend fun deleteAttempt(attemptId: String): Int
+
+    /** 与该 sha256 关联的剩余源文档数（用于判断原始文件是否仍被其他账单引用，决定是否删除文件）。 */
+    @Query("SELECT COUNT(*) FROM source_documents WHERE sha256 = :sha256")
+    suspend fun documentCountBySha(sha256: String): Int
 }
 
 @Database(

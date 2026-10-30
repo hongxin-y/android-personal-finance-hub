@@ -67,6 +67,62 @@ class ImportRepository(
         withContext(Dispatchers.IO) { mutex.withLock { cancelLocked(attemptId) } }
 
     /**
+     * 删除一条已导入的账单记录（及其产生的全部交易），或一条未成功的导入审计记录。
+     *
+     * - 若该导入已完成并关联了源文档 [SourceDocumentEntity]，会级联删除该文档下全部
+     *   规范化事件及其手动分类 / 本人互转 / 金额拆分 / 退款互转关联，连同原始行与源文档；
+     * - 若仅是一条未成功（PREPARED / FAILED / CANCELLED）的审计记录，只删除这条记录；
+     * - 原始 PDF/文件按 sha256 引用，仅当没有其他源文档仍引用它时才删除文件（尽力而为）。
+     *
+     * @return true 表示确有内容被删除；false 表示记录不存在（可能已删除过）。
+     */
+    suspend fun deleteImportAttempt(attemptId: String): Boolean =
+        withContext(Dispatchers.IO) { mutex.withLock { deleteImportAttemptLocked(attemptId) } }
+
+    private suspend fun deleteImportAttemptLocked(attemptId: String): Boolean {
+        val dao = database.dao()
+        val attempt = dao.attempt(attemptId) ?: return false
+        val documentId = attempt.documentId
+        val sha256 = attempt.sha256.takeIf { it.isNotBlank() }
+        database.withTransaction {
+            if (documentId != null && dao.documentById(documentId) != null) {
+                val events = dao.eventsOfDocument(documentId)
+                if (events.isNotEmpty()) {
+                    val ids = events.map { it.eventId }
+                    if (ids.isNotEmpty()) {
+                        dao.deleteEventCategoriesByEventIds(ids)
+                        dao.deleteEventTransfersByEventIds(ids)
+                        dao.deleteSplitsByEventIds(ids)
+                        dao.deleteEventLinksByEventIds(ids)
+                    }
+                }
+                dao.deleteEventsOfDocument(documentId)
+                dao.deleteRawRecords(documentId)
+                dao.deleteAttemptsByDocument(documentId)
+                dao.deleteSourceDocument(documentId)
+            } else {
+                dao.deleteAttempt(attemptId)
+            }
+        }
+        // 原始文件：仅当没有其他源文档仍引用该 sha256 时才删除（尽力而为，忽略失败）。
+        if (sha256 != null && documentId != null) {
+            runCatching {
+                if (dao.documentCountBySha(sha256) == 0) {
+                    val localPath = attempt.localPath.takeIf { it.isNotBlank() }
+                    if (localPath != null) {
+                        val file = File(localPath)
+                        val canonicalSource = runCatching { sourceDirectory.canonicalFile }.getOrDefault(sourceDirectory)
+                        if (file.isFile && runCatching { file.canonicalFile.parentFile == canonicalSource }.getOrDefault(false)) {
+                            file.delete()
+                        }
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /**
      * 记录一次「还没进入 prepare 就失败」的审计（例如 SAF 读取失败、文件超过大小上限）。
      * 没有任何字节可用时 sha256/localPath 为空，但仍然保留文件名与中文原因。
      */

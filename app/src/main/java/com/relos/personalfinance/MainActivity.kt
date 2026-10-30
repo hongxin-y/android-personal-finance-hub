@@ -229,10 +229,8 @@ private fun FinanceHubApp(
                         listState = transactionsListState,
                         stats = visibleSummary.value,
                         statsLoading = visibleSummary.loading,
-                        excludeSelfTransfers = excludeSelfTransfers,
-                        onExcludeSelfTransfers = vm::setExcludeSelfTransfers,
-                        excludeReconciledRefunds = excludeReconciledRefunds,
-                        onExcludeReconciledRefunds = vm::setExcludeReconciledRefunds,
+                        // 审计 P0-01：显示规则单一来源，账单页不再传两个旧布尔回调
+                        // （它们表达不了「仅看 / 仅退款」，会把三态冲掉）。
                         onSelfTransfer = { transferEdit = it },
                         summaryMode = summaryMode,
                         onSummaryMode = vm::setSummaryMode,

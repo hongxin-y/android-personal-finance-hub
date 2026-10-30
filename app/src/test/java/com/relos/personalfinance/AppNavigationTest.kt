@@ -5,6 +5,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -23,6 +24,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.relos.personalfinance.data.FinanceDatabase
 import com.relos.personalfinance.data.LinkKind
+import com.relos.personalfinance.data.RefundVisibility
+import com.relos.personalfinance.data.SelfTransferProjection
 import com.relos.personalfinance.data.SelfTransferVisibility
 import com.relos.personalfinance.data.SummaryMode
 import kotlinx.coroutines.Job
@@ -141,7 +144,11 @@ class AppNavigationTest {
                 !vm.summary.value.loading
         }
         val excluded = checkNotNull(vm.summary.value.value)
-        compose.onNodeWithContentDescription("统计排除本人互转").assertIsOn().performClick().assertIsOff()
+        // 三态是单选：要放开「排除」必须点「全部」，再点「排除」不会把它关掉
+        // （旧实现自翻转，导致「点了排除反而看到互转明细」）。
+        compose.onNodeWithContentDescription("统计排除本人互转").assertIsOn()
+        compose.onNodeWithTag("view-self-transfer-all").performClick()
+        compose.onNodeWithContentDescription("统计排除本人互转").assertIsOff()
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
             !vm.summary.value.loading && !vm.summary.value.excludeSelfTransfers
@@ -319,6 +326,46 @@ class AppNavigationTest {
         compose.onNodeWithText("已折算为人民币 CNY · 按交易日参考价").assertExists()
         compose.runOnIdle { vm.changeFilters(TransactionFilters()) }
         assertEquals(null, vm.fxPanel.value)
+        exitDemo(vm)
+    }
+
+    /**
+     * 回归（用户反馈的两个 bug）：
+     * 1. 点「仅退款」后不能被旧布尔回调回退成「原始行」；
+     * 2. 点「排除本人互转」后列表里不能再出现本人互转明细（再点一次也不能把它关掉）。
+     */
+    @Test
+    fun displayRuleChipsKeepTheirThirdStateAndReallyHideSelfTransfers() {
+        val vm = enterDemo()
+        awaitState("演示账本就绪") { !vm.transactions.value.loading && vm.transactions.value.events.isNotEmpty() }
+
+        compose.onNodeWithTag("view-refund-only").performClick()
+        awaitState("切到「仅退款」") { vm.viewOptions.value.refund == RefundVisibility.REFUND_ONLY }
+        compose.onNodeWithTag("view-refund-only").assertIsSelected()
+        // 判定在 SQL 里：留在列表里的每一行都必须是已匹配的退款行。
+        awaitState("仅退款只保留退款行") {
+            !vm.transactions.value.loading &&
+                vm.transactions.value.visibleEvents.all { it.refundParentEventId != null }
+        }
+
+        compose.onNodeWithTag("view-refund-raw").performClick()
+        awaitState("切回「原始行」") { vm.viewOptions.value.refund == RefundVisibility.RAW_ALL }
+
+        compose.onNodeWithTag("view-self-transfer-hide").performClick()
+        awaitState("切到「排除本人互转」") { vm.viewOptions.value.selfTransfer == SelfTransferVisibility.HIDE }
+        compose.onNodeWithTag("view-self-transfer-hide").assertIsSelected()
+        // 再点一次仍然是「排除」：旧实现会自翻转成「全部」，于是又冒出互转明细。
+        compose.onNodeWithTag("view-self-transfer-hide").performClick()
+        compose.waitForIdle()
+        assertEquals(SelfTransferVisibility.HIDE, vm.viewOptions.value.selfTransfer)
+        awaitState("排除后列表里没有互转明细") {
+            !vm.transactions.value.loading &&
+                vm.transactions.value.visibleEvents.none { SelfTransferProjection.of(it).isSelf }
+        }
+        assertEquals(
+            vm.transactions.value.events.size,
+            vm.transactions.value.visibleEvents.size,
+        )
         exitDemo(vm)
     }
 }

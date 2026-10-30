@@ -210,17 +210,25 @@ class TransactionUiTest {
 
     @Test
     fun exclusionCheckboxChangesSummaryAndRetainsTheSelfTransferInTheList() {
-        var exclude by mutableStateOf(true)
+        var options by mutableStateOf(LedgerViewOptions.DEFAULT.withSelfTransfer(SelfTransferVisibility.HIDE))
         compose.setContent {
             FinanceTheme {
                 TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {},
-                    stats = sampleSummary(exclude), excludeSelfTransfers = exclude, onExcludeSelfTransfers = { exclude = it })
+                    stats = sampleSummary(options.selfTransfer == SelfTransferVisibility.HIDE),
+                    viewOptions = options, onViewOptions = { options = it })
             }
         }
         compose.onNodeWithContentDescription("统计排除本人互转").assertIsOn()
         compose.onNodeWithText("¥88.50").assertIsDisplayed()
         compose.onNodeWithText("本人账户").assertIsDisplayed()
-        compose.onNodeWithContentDescription("统计排除本人互转").performClick().assertIsOff()
+        // 三态是单选：再点一次「排除」仍然保持排除（旧实现自翻转成「全部」，
+        // 于是用户点了「排除」反而又看到本人互转明细）。
+        compose.onNodeWithContentDescription("统计排除本人互转").performClick()
+        compose.onNodeWithContentDescription("统计排除本人互转").assertIsOn()
+        compose.onNodeWithText("¥88.50").assertIsDisplayed()
+        // 要放开排除只能显式点「全部」。
+        compose.onNodeWithTag("view-self-transfer-all").performClick()
+        compose.onNodeWithContentDescription("统计排除本人互转").assertIsOff()
         compose.onNodeWithText("¥588.50").assertIsDisplayed()
         compose.onNodeWithText("本人账户").assertIsDisplayed()
     }

@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
@@ -204,7 +205,15 @@ internal fun TransactionsScreen(
     onMerchantFilter: (String) -> Unit = {},
     stats: TransactionSummary? = null,
     statsLoading: Boolean = false,
-    excludeSelfTransfers: Boolean = true,
+    /**
+     * 旧布尔入口（只读兼容，默认关闭）。
+     *
+     * v0.13 起显示规则只由 [viewOptions] 决定，这两个布尔仅在没有传入 viewOptions 的老调用点
+     * 上折算成 HIDE / NET_FOLD 用于显示；界面切换**不会**再回调它们（否则「仅看 / 仅退款」
+     * 会被 false 覆盖成「全部 / 原始行」，见用户反馈的两个 bug）。默认值必须是 false：
+     * 若默认 true，任何只传默认参数的调用方都会平白无故进入「排除本人互转」。
+     */
+    excludeSelfTransfers: Boolean = false,
     onExcludeSelfTransfers: (Boolean) -> Unit = {},
     excludeReconciledRefunds: Boolean = false,
     onExcludeReconciledRefunds: (Boolean) -> Unit = {},
@@ -253,16 +262,20 @@ internal fun TransactionsScreen(
         .let { if (filters.selfTransferOnly) it.withSelfTransfer(SelfTransferVisibility.ONLY) else it }
         .let { if (excludeSelfTransfers && it.selfTransfer == SelfTransferVisibility.ALL) it.withSelfTransfer(SelfTransferVisibility.HIDE) else it }
         .let { if (excludeReconciledRefunds && it.refund == RefundVisibility.RAW_ALL) it.withRefund(RefundVisibility.NET_FOLD) else it }
-    val hiddenByDisplayRule = (feed.allMatchingCount - feed.matchingCount).coerceAtLeast(0)
+    // 显示规则隐藏的条数：SQL 判定 + 自定义规则补充扣除（审计 P0-10 / P0-01）。
+    val hiddenByDisplayRule = (feed.allMatchingCount - feed.matchingCount).coerceAtLeast(0) + feed.customRuleHiddenCount
+    // 审计 P0-01：切换显示规则只改「一个」来源（viewOptions）。
+    // 这里**绝对不能**再用 `onExcludeSelfTransfers(..)` / `onExcludeReconciledRefunds(..)`
+    // 这类布尔回调去「顺手同步」，因为它们无法表达第三个状态：
+    // 选「仅看 / 仅退款」后回调会把 false 解释成「显示全部 / 原始行」，刚选的三态立刻被冲掉
+    // （用户反馈的两个 bug 都源于此）。旧布尔参数因此只作为「只读兼容入口」保留。
     fun applySelfTransfer(next: SelfTransferVisibility) {
         onViewOptions(displayedOptions.withSelfTransfer(next))
         val only = next == SelfTransferVisibility.ONLY
         if (filters.selfTransferOnly != only) onFilters(filters.copy(selfTransferOnly = only))
-        onExcludeSelfTransfers(next == SelfTransferVisibility.HIDE)
     }
     fun applyRefundVisibility(next: RefundVisibility) {
         onViewOptions(displayedOptions.withRefund(next))
-        onExcludeReconciledRefunds(next == RefundVisibility.NET_FOLD)
     }
 
 
@@ -580,7 +593,7 @@ fun ActiveFilterChip(label: String, testTag: String, onClick: () -> Unit) {
                 buildString {
                     // 审计 L-03：筛选栏可横滑，这里常显一个计数，告诉用户当前有多少条件在生效。
                     if (activeFilterCount > 0) append("筛选 ($activeFilterCount) · ")
-                    append("匹配 ${feed.allMatchingCount} 笔 · 显示 ${feed.matchingCount} 笔")
+                    append("匹配 ${feed.allMatchingCount} 笔 · 显示 ${feed.matchingCount - feed.customRuleHiddenCount} 笔")
                     if (hiddenByDisplayRule > 0) append(" · 隐藏 $hiddenByDisplayRule 笔")
                     if (feed.events.isNotEmpty()) append(" · 已加载 ${feed.events.size} 笔")
                 },
@@ -870,9 +883,10 @@ internal fun VisibilityRulesRow(
                 testTag = "view-self-transfer-hide",
                 contentDescription = "统计排除本人互转",
                 toggle = true,
-                onClick = {
-                    onSelfTransfer(if (options.selfTransfer == SelfTransferVisibility.HIDE) SelfTransferVisibility.ALL else SelfTransferVisibility.HIDE)
-                },
+                // 三态是单选：再点一次「排除」仍然保持「排除」，要放开请点「全部」。
+                // 旧实现是自翻转（HIDE → ALL），用户按字面意思点「排除」反而把排除关掉了，
+                // 于是「选了排除本人互转，列表里还是能看到本人互转」（用户反馈 bug 2）。
+                onClick = { onSelfTransfer(SelfTransferVisibility.HIDE) },
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -889,9 +903,8 @@ internal fun VisibilityRulesRow(
                 testTag = "view-refund-net",
                 contentDescription = "统计按净额折叠退款",
                 toggle = true,
-                onClick = {
-                    onRefund(if (options.refund == RefundVisibility.NET_FOLD) RefundVisibility.RAW_ALL else RefundVisibility.NET_FOLD)
-                },
+                // 同「排除」：单选语义，再点保持选中，要放开请点「原始行」。
+                onClick = { onRefund(RefundVisibility.NET_FOLD) },
             )
             RuleChip(
                 label = "仅退款",
@@ -914,7 +927,7 @@ internal fun RuleLabel(text: String) {
     )
 }
 
-/** 显示规则的单选/开关胶囊：选中态用 primaryContainer，语义上暴露 toggleableState 供无障碍与测试断言。 */
+/** 显示规则的单选胶囊：选中态用 primaryContainer，语义上同时暴露 selected 与 toggleableState（无障碍与测试断言）。 */
 @Composable
 internal fun RuleChip(
     label: String,
@@ -933,6 +946,7 @@ internal fun RuleChip(
             .testTag(testTag)
             .semantics {
                 if (contentDescription != null) this.contentDescription = contentDescription
+                this.selected = selected
                 if (toggle) toggleableState = if (selected) ToggleableState.On else ToggleableState.Off
             },
     ) {

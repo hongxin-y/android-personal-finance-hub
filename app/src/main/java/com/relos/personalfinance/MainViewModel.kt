@@ -167,6 +167,13 @@ data class TransactionFeed(
     val matchingCount: Int = 0,
     /** 同一套基本筛选、但**不**套显示规则的笔数；用于「共 N 笔，当前显示 0 笔」。 */
     val allMatchingCount: Int = matchingCount,
+    /**
+     * 被「自定义本人互转规则」隐藏的条数（审计 P0-01 补充）。
+     *
+     * 这类规则只存在于进程内存，SQL 谓词无法覆盖；命中率极低，但必须计入「隐藏」
+     * 的可见性说明，否则「匹配 / 显示 / 隐藏」三个数字对不上。
+     */
+    val customRuleHiddenCount: Int = 0,
     val months: List<String> = emptyList(),
     val limit: Int = 200,
     val loading: Boolean = true,
@@ -587,13 +594,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ),
             dao.availableMonthsFlow(),
         ) { events, count, totalCount, months ->
+            // 审计 P0-01 补充：用户在「自动规则」里自建的「本人互转」规则只存在于内存
+            // （AutoRuleRegistry），SQL 的自转谓词看不到它们。这类记录命中率极低，
+            // 但一旦命中，勾了「排除」却还留在列表里就是明显错误，因此这里对
+            // 「仅自动语义且未写库」的行做一次减法；手动标记与内置语义仍完全由 SQL 判定。
+            val customRuleSelfIds = if (options.excludeSelfTransfers) {
+                events.filter { it.selfTransferDecision.isNullOrEmpty() && SelfTransferProjection.of(it).isSelf }
+                    .map { it.eventId }
+                    .toSet()
+            } else {
+                emptySet()
+            }
+            val visible = if (customRuleSelfIds.isEmpty()) {
+                events
+            } else {
+                events.filterNot { it.eventId in customRuleSelfIds }
+            }
             TransactionFeed(
                 demoMode = mode,
                 filters = filter,
                 events = events,
-                visibleEvents = events,
+                visibleEvents = visible,
                 matchingCount = count,
                 allMatchingCount = totalCount,
+                customRuleHiddenCount = customRuleSelfIds.size,
                 months = months,
                 limit = limit,
                 loading = false,
@@ -787,16 +811,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun changeStatisticsFilters(filters: StatisticsFilters) {
         clearStatisticsFx()
         clearStatisticsChartFx()
-        _statisticsFilters.value = filters
-        // 统计页的「排除本人互转」开关同样写回单一来源，账单页立刻跟着变。
-        val options = _viewOptions.value.withSelfTransfer(
-            if (filters.excludeSelfTransfers) SelfTransferVisibility.HIDE else SelfTransferVisibility.ALL,
-        )
-        if (options != _viewOptions.value) {
-            _viewOptions.value = options
-            saveViewOptions(demoMode.value, options)
-            _excludeSelfTransfers.value = options.excludeSelfTransfers
-            _excludeReconciledRefunds.value = options.excludeReconciledRefunds
+        // 审计 P0-01：显示规则（交易可见性）只有 _viewOptions 一个来源。
+        // 统计页改筛选时**不能**用 filters.excludeSelfTransfers 反推显示规则 ——
+        // 那样会把账单页刚选的「仅看本人互转 / 仅看已匹配退款」重置成全部。
+        // 这里反向同步：把当前显示规则写进统计筛选，让两页看到同一批记录。
+        val options = _viewOptions.value
+        _statisticsFilters.value = if (filters.excludeSelfTransfers == options.excludeSelfTransfers) {
+            filters
+        } else {
+            filters.copy(excludeSelfTransfers = options.excludeSelfTransfers)
         }
         if (_summaryMode.value != filters.mode) _summaryMode.value = filters.mode
     }
@@ -1594,22 +1617,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 兼容入口（旧界面/测试）：勾选 = 隐藏本人互转，取消 = 显示全部。 */
+    /**
+     * 兼容入口（旧界面/测试）：勾选 = 隐藏本人互转，取消 = 显示全部。
+     *
+     * 审计 P0-01：布尔无法表达三态，因此这里**不留破坏性写入** ——
+     * 取消勾选只在当前确实处于「隐藏本人互转」时才回到「显示全部」，
+     * 若用户选的是「只显示本人互转」，保持原值（否则第三个状态会被抹掉）。
+     */
     fun setExcludeSelfTransfers(enabled: Boolean) {
-        applyViewOptions(
-            _viewOptions.value.withSelfTransfer(
-                if (enabled) SelfTransferVisibility.HIDE else SelfTransferVisibility.ALL,
-            ),
-        )
+        val current = _viewOptions.value
+        val next = when {
+            enabled -> current.withSelfTransfer(SelfTransferVisibility.HIDE)
+            current.selfTransfer == SelfTransferVisibility.HIDE -> current.withSelfTransfer(SelfTransferVisibility.ALL)
+            else -> current
+        }
+        if (next != current) applyViewOptions(next)
     }
 
     /** 兼容入口（旧界面/测试）：勾选 = 按净额折叠退款，取消 = 显示原始退款行。 */
     fun setExcludeReconciledRefunds(enabled: Boolean) {
-        applyViewOptions(
-            _viewOptions.value.withRefund(
-                if (enabled) RefundVisibility.NET_FOLD else RefundVisibility.RAW_ALL,
-            ),
-        )
+        val current = _viewOptions.value
+        val next = when {
+            enabled -> current.withRefund(RefundVisibility.NET_FOLD)
+            current.refund == RefundVisibility.NET_FOLD -> current.withRefund(RefundVisibility.RAW_ALL)
+            else -> current
+        }
+        if (next != current) applyViewOptions(next)
     }
 
     fun setSelfTransfer(eventId: String, decision: SelfTransferDecision?) {

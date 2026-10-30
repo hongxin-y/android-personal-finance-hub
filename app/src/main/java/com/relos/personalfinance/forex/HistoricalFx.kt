@@ -37,6 +37,13 @@ data class FxMissing(
     val reason: String,
 )
 
+/** 统计分组在统一币种后的金额（收入/支出仍分开，绝不把它们混成净额）。 */
+data class FxGroupAmount(
+    val currency: String,
+    val incomeDecimal: String = "0.00",
+    val expenseDecimal: String = "0.00",
+)
+
 data class FxConversionResult(
     val targetCurrency: String,
     val incomeDecimal: String,
@@ -48,6 +55,14 @@ data class FxConversionResult(
     val warnings: List<String> = emptyList(),
     /** 每条交易折算后的绝对金额，供明细排序与原币金额旁的等值提示使用。 */
     val convertedAmountByEvent: Map<String, String> = emptyMap(),
+    /** 每条交易折算后的收入金额，供统计分组重新聚合。 */
+    val convertedIncomeByEvent: Map<String, String> = emptyMap(),
+    /** 每条交易折算后的支出金额，供统计分组重新聚合。 */
+    val convertedExpenseByEvent: Map<String, String> = emptyMap(),
+    /** 统计页按分类/商户/渠道折算后的金额，key 由统计页使用原分组 key。 */
+    val convertedCategoryAmounts: Map<String, FxGroupAmount> = emptyMap(),
+    val convertedMerchantAmounts: Map<String, FxGroupAmount> = emptyMap(),
+    val convertedChannelAmounts: Map<String, FxGroupAmount> = emptyMap(),
 )
 
 fun interface FxTransport {
@@ -330,6 +345,8 @@ class HistoricalFxRepository(
         val rateUses = LinkedHashMap<RateKey, FxRateUse>()
         val missing = LinkedHashMap<MissingKey, Int>()
         val convertedByEvent = LinkedHashMap<String, String>()
+        val convertedIncomeByEvent = LinkedHashMap<String, String>()
+        val convertedExpenseByEvent = LinkedHashMap<String, String>()
         for ((index, item) in items.withIndex()) {
             if (index % 256 == 0) currentCoroutineContext().ensureActive()
             val problem = item.problem
@@ -343,6 +360,8 @@ class HistoricalFxRepository(
                 expenseTotal = expenseTotal.add(item.expense)
                 val amount = item.income.add(item.expense)
                 if (amount.signum() != 0) convertedByEvent[item.eventId] = money(amount)
+                if (item.income.signum() != 0) convertedIncomeByEvent[item.eventId] = money(item.income)
+                if (item.expense.signum() != 0) convertedExpenseByEvent[item.eventId] = money(item.expense)
                 convertedCount++
                 continue
             }
@@ -374,6 +393,10 @@ class HistoricalFxRepository(
             expenseTotal = expenseTotal.add(item.expense.multiply(rateToTarget, FX_MATH))
             val amount = item.income.add(item.expense).multiply(rateToTarget, FX_MATH)
             if (amount.signum() != 0) convertedByEvent[item.eventId] = money(amount)
+            val convertedIncome = item.income.multiply(rateToTarget, FX_MATH)
+            val convertedExpense = item.expense.multiply(rateToTarget, FX_MATH)
+            if (convertedIncome.signum() != 0) convertedIncomeByEvent[item.eventId] = money(convertedIncome)
+            if (convertedExpense.signum() != 0) convertedExpenseByEvent[item.eventId] = money(convertedExpense)
             convertedCount++
             val key = RateKey(item.currency, item.date.toString(), row.date.toString(), series.source)
             val existing = rateUses[key]
@@ -407,6 +430,8 @@ class HistoricalFxRepository(
             missing = missingList,
             warnings = resultWarnings.toList(),
             convertedAmountByEvent = convertedByEvent,
+            convertedIncomeByEvent = convertedIncomeByEvent,
+            convertedExpenseByEvent = convertedExpenseByEvent,
         )
     }
 

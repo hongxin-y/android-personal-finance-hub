@@ -23,7 +23,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -36,7 +38,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
@@ -44,14 +45,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -77,6 +79,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.relos.personalfinance.data.DataQuality
 import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.EventAmountSplitEntity
+import com.relos.personalfinance.data.AmountSplitRules
 import com.relos.personalfinance.data.CustomCategory
 import com.relos.personalfinance.data.categoryLabelOf
 import com.relos.personalfinance.data.ProviderKey
@@ -88,6 +92,8 @@ import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.data.CapitalTransferRules
 import com.relos.personalfinance.data.RefundRecognition
 import com.relos.personalfinance.forex.FxConversionResult
+
+import java.math.BigDecimal
 
 /** 手势滚动（用户拖动 + 惯性）才触发统计卡收起/展开；程序化滚动不触发。 */
 private fun NestedScrollSource.isUserScroll(): Boolean =
@@ -203,6 +209,8 @@ internal fun TransactionsScreen(
     onFxOpen: () -> Unit = {},
     onFxClear: () -> Unit = {},
     customCategories: List<CustomCategory> = emptyList(),
+    /** v0.9：为账单列表注入的滚动状态，由 MainActivity 提升持有，保证标签页切换与“显示更多”后滚动位置不回到顶部。 */
+    listState: LazyListState = rememberLazyListState(),
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var compact by rememberSaveable { mutableStateOf(false) }
@@ -301,7 +309,7 @@ internal fun TransactionsScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     // v0.8：本人互转语义（手动 SELF 或朝朝宝转入/转出）的一键过滤入口。
-                    FilterChip(
+                    ProtoChip(
                         selected = filters.selfTransferOnly,
                         onClick = { onFilters(filters.copy(selfTransferOnly = !filters.selfTransferOnly)) },
                         label = { Text("本人互转", fontSize = 12.sp) },
@@ -318,17 +326,15 @@ internal fun TransactionsScreen(
             }
         }
         AnimatedVisibility(searchOpen || filters.search.isNotEmpty()) {
-            OutlinedTextField(
+            ProtoTextField(
                 value = filters.search,
                 onValueChange = { onFilters(filters.copy(search = it)) },
                 placeholder = { Text("搜索商户、商品或备注") },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                 singleLine = true,
-                shape = RoundedCornerShape(16.dp),
                 trailingIcon = {
                     if (filters.search.isNotEmpty()) TextButton(onClick = { onFilters(filters.copy(search = "")) }) { Text("清除") }
                 },
-                colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant),
             )
         }
         Row(
@@ -374,7 +380,7 @@ internal fun TransactionsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 filters.providerId?.let { providerId ->
-                    FilterChip(
+                    ProtoChip(
                         selected = true,
                         onClick = { onFilters(filters.copy(providerId = null)) },
                         label = { Text("平台：${providerText(providerId)} ✕") },
@@ -382,7 +388,7 @@ internal fun TransactionsScreen(
                     )
                 }
                 filters.categoryId?.let { categoryId ->
-                    FilterChip(
+                    ProtoChip(
                         selected = true,
                         onClick = { onFilters(filters.copy(categoryId = null)) },
                         label = { Text("分类：${categoryLabelOf(categoryId, customCategories)} ✕") },
@@ -390,7 +396,7 @@ internal fun TransactionsScreen(
                     )
                 }
                 filters.month?.let { month ->
-                    FilterChip(
+                    ProtoChip(
                         selected = true,
                         onClick = { onFilters(filters.copy(month = null)) },
                         label = { Text("月份：${month.replace("-", "年")}月 ✕") },
@@ -403,7 +409,7 @@ internal fun TransactionsScreen(
                     } else {
                         "${filters.dateFrom.orEmpty()} 至 ${filters.dateTo.orEmpty()}"
                     }
-                    FilterChip(
+                    ProtoChip(
                         selected = true,
                         onClick = { onFilters(filters.copy(dateFrom = null, dateTo = null)) },
                         label = { Text("日期：$dateLabel ✕") },
@@ -411,7 +417,7 @@ internal fun TransactionsScreen(
                     )
                 }
                 filters.merchant?.let { merchant ->
-                    FilterChip(
+                    ProtoChip(
                         selected = true,
                         onClick = { onFilters(filters.copy(merchant = null)) },
                         label = { Text("商户：$merchant ✕") },
@@ -419,7 +425,7 @@ internal fun TransactionsScreen(
                     )
                 }
                 if (filters.selfTransferOnly) {
-                    FilterChip(
+                    ProtoChip(
                         selected = true,
                         onClick = { onFilters(filters.copy(selfTransferOnly = false)) },
                         label = { Text("只看本人互转 ✕") },
@@ -427,7 +433,7 @@ internal fun TransactionsScreen(
                     )
                 }
                 if (excludeReconciledRefunds) {
-                    FilterChip(
+                    ProtoChip(
                         selected = true,
                         onClick = { onExcludeReconciledRefunds(false) },
                         label = { Text("排除已匹配退款 ✕") },
@@ -435,7 +441,7 @@ internal fun TransactionsScreen(
                     )
                 }
                 filters.direction?.let { direction ->
-                    FilterChip(
+                    ProtoChip(
                         selected = true,
                         onClick = { onFilters(filters.copy(direction = null)) },
                         label = { Text(if (direction == "IN") "仅收入 ✕" else "仅支出 ✕") },
@@ -502,6 +508,7 @@ internal fun TransactionsScreen(
             }
             else -> LazyColumn(
                 Modifier.fillMaxSize().testTag("transaction-list"),
+                state = listState,
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
                 // 金额排序必须是整个筛选结果的全局顺序。日期分组只适用于时间排序；
@@ -543,10 +550,17 @@ internal fun TransactionsScreen(
                         )
                     }
                 }
-                if (displayEvents.size < feed.matchingCount) {
+                // 分页数量必须使用 SQL 实际加载的原始结果；displayEvents 还会经过本人互转/
+                // 已匹配退款的展示层隐藏，拿它和全库 matchingCount 比较会造成数量错位，
+                // 继续加载后看起来像没有生效。
+                val loadedCount = feed.events.size
+                if (loadedCount < feed.matchingCount) {
                     item {
-                        TextButton(onClick = onLoadMore, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (feed.limit < 2_000) "继续加载 · 已显示 ${displayEvents.size} / ${feed.matchingCount} 笔" else "已显示前 2000 笔，请按月份或分类缩小范围")
+                        TextButton(
+                            onClick = onLoadMore,
+                            modifier = Modifier.fillMaxWidth().testTag("transactions-load-more"),
+                        ) {
+                            Text(if (feed.limit < 2_000) "继续加载 · 已加载 $loadedCount / ${feed.matchingCount} 笔" else "已加载前 2000 笔，请按月份或分类缩小范围")
                         }
                     }
                 }
@@ -761,6 +775,10 @@ internal fun TransactionDetailsSheet(
     /** v0.8：只看该商户（商户为空时不显示按钮）。 */
     onMerchantFilter: (() -> Unit)? = null,
     customCategories: List<CustomCategory> = emptyList(),
+    /** v0.6 多分类金额拆分：已保存的拆分项（空 = 未拆分）。 */
+    existingSplits: List<EventAmountSplitEntity> = emptyList(),
+    /** v0.6 打开分类拆分编辑（为空时只在存在拆分项时提示、不提供入口）。 */
+    onEditSplit: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -768,15 +786,15 @@ internal fun TransactionDetailsSheet(
             Text(TransactionPresentation.title(event), Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.titleLarge)
             Text(TransactionPresentation.amount(event), Modifier.align(Alignment.CenterHorizontally), fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
             Text(event.status, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button(onClick = onEditSelfTransfer, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text(if (event.selfTransferDecision == "SELF") "修改自己转账标记" else "标记自己转账（本人互转）") }
+            PButtonPrimary(onClick = onEditSelfTransfer, modifier = Modifier.fillMaxWidth()) { Text(if (event.selfTransferDecision == "SELF") "修改自己转账标记" else "标记自己转账（本人互转）") }
             TransactionPresentation.refundLabel(event)?.let { Text(it, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
             event.netExpenseDecimal?.let { DetailLine("净支出", TransactionPresentation.currencyAmount(it, event.currency)) }
             if (event.refundParentEventId != null) {
-                Button(onClick = onReconcile, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                PButtonPrimary(onClick = onReconcile, modifier = Modifier.fillMaxWidth()) {
                     Text("查看对应原付款与退款")
                 }
             } else if (event.refundTotalDecimal != "0.00") {
-                Button(onClick = onReconcile, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                PButtonPrimary(onClick = onReconcile, modifier = Modifier.fillMaxWidth()) {
                     Text("查看对应退款明细")
                 }
             }
@@ -788,6 +806,16 @@ internal fun TransactionDetailsSheet(
             CapitalTransferRules.reason(event)?.let { reason -> Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
             OutlinedButton(onClick = onReconcile, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("交易整理 · 跨来源与退款") }
             DetailLine("分类", categoryLabelOf(event.effectiveCategory, customCategories), onClick = onEditCategory)
+            if (existingSplits.isNotEmpty() || onEditSplit != null) {
+                val splitSummary = existingSplits.takeIf { it.isNotEmpty() }?.joinToString("、") { part ->
+                    "${categoryLabelOf(part.categoryId, customCategories)} ${AmountSplitRules.format(AmountSplitRules.parse(part.amountDecimal) ?: BigDecimal.ZERO)}"
+                }
+                DetailLine(
+                    "分类拆分",
+                    if (splitSummary != null) splitSummary else "点击拆分到多个分类",
+                    onClick = onEditSplit,
+                )
+            }
             DetailLine("分类来源", when (event.effectiveCategoryOrigin) { "MANUAL" -> "手动设置"; "BILL" -> "账单提供"; "RULE" -> "本地规则建议，可修改"; else -> "尚未分类" })
             DetailLine("本人互转标记", when (event.selfTransferDecision) {
                 "SELF" -> "已确认为本人账户互转"
@@ -805,16 +833,15 @@ internal fun TransactionDetailsSheet(
             if (event.transactionType.isNotBlank()) DetailLine("交易类型", event.transactionType)
             if (event.sourceCategory.isNotBlank()) DetailLine("账单分类", event.sourceCategory)
             if (onMerchantFilter != null && event.merchant.isNotBlank()) {
-                Button(
+                PButtonPrimary(
                     onClick = onMerchantFilter,
                     modifier = Modifier.fillMaxWidth().testTag("detail-merchant-filter"),
-                    shape = RoundedCornerShape(14.dp),
                 ) { Text("只看该商户（${event.merchant}）") }
             }
             if (event.quality == DataQuality.NEEDS_REVIEW.name) {
                 Text("原始复核标记保留。若为退款，可先确认退款与付款关系；修改用途分类不会改变原始收支或自动删除记录。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
             }
-            Button(onClick = onEditCategory, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("修改分类标签") }
+            PButtonPrimary(onClick = onEditCategory, modifier = Modifier.fillMaxWidth()) { Text("修改分类标签") }
         }
     }
 }
@@ -845,11 +872,9 @@ internal fun CategoryPickerSheet(
     onCreateCustomCategory: ((String) -> CustomCategory?)? = null,
     onSelect: (TransactionCategory?) -> Unit,
 ) {
-    var applyToMerchant by rememberSaveable(event.eventId) { mutableStateOf(false) }
-    var applyToCategory by rememberSaveable(event.eventId) { mutableStateOf(false) }
+    var applyScope by rememberSaveable(event.eventId) { mutableStateOf("CURRENT") }
     var pendingSelection by rememberSaveable(event.eventId) { mutableStateOf<String?>(null) }
     var bulkDialogOpen by rememberSaveable(event.eventId) { mutableStateOf(false) }
-    var bulkSelectionArmed by rememberSaveable(event.eventId) { mutableStateOf(false) }
     var customDialogOpen by rememberSaveable(event.eventId) { mutableStateOf(false) }
     var customDraft by rememberSaveable(event.eventId) { mutableStateOf("") }
     fun commitSelection(requestedSelection: String? = null) {
@@ -857,7 +882,7 @@ internal fun CategoryPickerSheet(
         val category = selection.takeIf { it.isNotEmpty() }?.let { TransactionCategory.fromId(it) }
         val custom = selection.takeIf { it.isNotEmpty() }?.let { id -> customCategories.firstOrNull { it.id == id } }
         var applied = false
-        if (applyToCategory && event.effectiveCategory.isNotBlank()) {
+        if (applyScope == "CATEGORY" && event.effectiveCategory.isNotBlank()) {
             val sourceIsCustom = customCategories.any { it.id == event.effectiveCategory }
             if (sourceIsCustom && onSelectForCategoryCustom != null) {
                 onSelectForCategoryCustom(event.effectiveCategory, selection.takeIf { it.isNotEmpty() })
@@ -867,7 +892,7 @@ internal fun CategoryPickerSheet(
                 applied = true
             }
         }
-        if (applyToMerchant && event.merchant.trim().isNotEmpty()) {
+        if (applyScope == "MERCHANT" && event.merchant.trim().isNotEmpty()) {
             if (custom != null && onSelectForMerchantCustom != null) {
                 onSelectForMerchantCustom(custom.id)
                 applied = true
@@ -883,14 +908,11 @@ internal fun CategoryPickerSheet(
         pendingSelection = null
     }
     fun requestSelection(categoryId: String) {
-        if (bulkSelectionArmed) {
-            pendingSelection = categoryId
-            applyToMerchant = false
-            applyToCategory = false
-            bulkSelectionArmed = false
-            bulkDialogOpen = true
-        } else {
+        if (applyScope == "CURRENT") {
             commitSelection(categoryId)
+        } else {
+            pendingSelection = categoryId
+            bulkDialogOpen = true
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
@@ -900,24 +922,14 @@ internal fun CategoryPickerSheet(
                 OutlinedButton(onClick = onMark, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) { Text("自己转账：设置统计标记") }
             }
             Text(TransactionPresentation.title(event), Modifier.padding(top = 4.dp, bottom = 20.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (onSelectForMerchant != null && event.merchant.trim().isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().testTag("bulk-merchant-category").clickable { applyToMerchant = !applyToMerchant }, verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = applyToMerchant, onCheckedChange = { applyToMerchant = it })
-                    Text("同时应用到商户「${event.merchant.trim()}」的全部记录（按名称精确匹配）", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            if (onSelectForCategory != null && event.effectiveCategory.isNotBlank()) {
-                Row(Modifier.fillMaxWidth().testTag("bulk-category-category").clickable { applyToCategory = !applyToCategory }, verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = applyToCategory, onCheckedChange = { applyToCategory = it })
-                    Text("同时应用到分类「${categoryLabelOf(event.effectiveCategory, customCategories)}」的全部记录", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            if (onSelectForMerchant != null || onSelectForCategory != null) {
-                OutlinedButton(
-                    onClick = { bulkSelectionArmed = true },
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                ) { Text(if (bulkSelectionArmed) "请选择标签，随后设置批量范围" else "批量应用范围…") }
-            }
+            EditScopeSelector(
+                scope = applyScope,
+                onScope = { applyScope = it; pendingSelection = null; bulkDialogOpen = false },
+                merchant = event.merchant.trim().takeIf { it.isNotEmpty() },
+                category = event.effectiveCategory.takeIf { it.isNotBlank() }?.let { categoryLabelOf(it, customCategories) },
+                enabledMerchant = onSelectForMerchant != null,
+                enabledCategory = onSelectForCategory != null,
+            )
             LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(TransactionCategory.entries) { category ->
                     val selected = category.name == event.effectiveCategory
@@ -944,7 +956,7 @@ internal fun CategoryPickerSheet(
             onDismissRequest = { customDialogOpen = false },
             title = { Text("新增自定义标签") },
             text = {
-                OutlinedTextField(
+                ProtoTextField(
                     value = customDraft,
                     onValueChange = { customDraft = it.take(30) },
                     label = { Text("标签名称") },
@@ -970,23 +982,314 @@ internal fun CategoryPickerSheet(
             title = { Text("应用范围") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("已选择「$selectedLabel」。不勾选时只修改当前账单。")
-                    if (onSelectForMerchant != null && event.merchant.trim().isNotEmpty()) {
-                        Row(Modifier.fillMaxWidth().testTag("bulk-merchant-category").clickable { applyToMerchant = !applyToMerchant }, verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = applyToMerchant, onCheckedChange = { applyToMerchant = it })
-                            Text("应用到商户「${event.merchant.trim()}」的全部记录", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    if (onSelectForCategory != null && event.effectiveCategory.isNotBlank()) {
-                        Row(Modifier.fillMaxWidth().testTag("bulk-category-category").clickable { applyToCategory = !applyToCategory }, verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = applyToCategory, onCheckedChange = { applyToCategory = it })
-                            Text("应用到分类「${categoryLabelOf(event.effectiveCategory, customCategories)}」的全部记录", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
+                    Text("已选择「$selectedLabel」。将按“${if (applyScope == "MERCHANT") "同商户全部交易" else "当前分类全部交易"}”执行，保存前会再次确认。")
                 }
             },
             confirmButton = { TextButton(onClick = ::commitSelection) { Text("应用") } },
             dismissButton = { TextButton(onClick = { bulkDialogOpen = false; pendingSelection = null }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+internal fun EditScopeSelector(
+    scope: String,
+    onScope: (String) -> Unit,
+    merchant: String?,
+    category: String?,
+    enabledMerchant: Boolean,
+    enabledCategory: Boolean,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val options = buildList {
+        add("CURRENT" to "仅当前交易")
+        if (enabledMerchant && merchant != null) add("MERCHANT" to "同商户全部交易 · $merchant")
+        if (enabledCategory && category != null) add("CATEGORY" to "当前分类全部交易 · $category")
+    }
+    val label = options.firstOrNull { it.first == scope }?.second ?: options.first().second
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("应用范围 · Apply for", style = MaterialTheme.typography.labelMedium)
+        Box {
+            OutlinedButton(
+                onClick = {
+                    // 仅存在一个批量目标时，保留旧版“一次点击进入批量范围”的快捷路径；
+                    // 同时存在多个目标时使用明确的下拉选择。
+                    if (enabledMerchant && !enabledCategory && scope == "CURRENT") onScope("MERCHANT") else expanded = true
+                },
+                modifier = Modifier.fillMaxWidth()
+                    .testTag(if (enabledMerchant) "bulk-merchant-category" else "bulk-category-category"),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("⌄")
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { (id, text) ->
+                    DropdownMenuItem(
+                        text = { Text(text, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        onClick = { expanded = false; onScope(id) },
+                    )
+                }
+            }
+        }
+        Text(
+            if (scope == "CURRENT") "默认只修改当前交易；批量范围会在选择分类后再次确认。"
+            else "批量操作仅作用于上述范围，原始金额与账单记录保持不变。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** v0.6 一笔交易在草稿中的一行拆分项。 */
+private data class SplitDraft(
+    val key: Int,
+    val categoryId: String,
+    val amountText: String,
+    val note: String = "",
+) {
+    fun withCategory(id: String) = copy(categoryId = id)
+    fun withAmount(text: String) = copy(amountText = text)
+}
+
+/** v0.6 单行拆分项：分类下拉 + 金额输入 + 删除。 */
+@Composable
+private fun SplitRow(
+    index: Int,
+    draft: SplitDraft,
+    customCategories: List<CustomCategory>,
+    onCategory: (String) -> Unit,
+    onAmount: (String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        var menuOpen by remember(draft.key) { mutableStateOf(false) }
+        Box {
+            Surface(
+                onClick = { menuOpen = true },
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        categoryLabelOf(draft.categoryId, customCategories),
+                        Modifier.padding(vertical = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                    )
+                    Text("  ⌄", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                TransactionCategory.entries.forEach { category ->
+                    DropdownMenuItem(
+                        text = { Text(category.label) },
+                        onClick = { menuOpen = false; onCategory(category.name) },
+                    )
+                }
+                customCategories.forEach { custom ->
+                    DropdownMenuItem(
+                        text = { Text(custom.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        onClick = { menuOpen = false; onCategory(custom.id) },
+                    )
+                }
+            }
+        }
+        ProtoTextField(
+            value = draft.amountText,
+            onValueChange = onAmount,
+            modifier = Modifier.weight(1f).testTag("split-amount-$index"),
+            singleLine = true,
+            label = { Text("金额") },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+        )
+        IconButton(onClick = onRemove) { Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+}
+
+/**
+ * v0.6 多分类金额拆分编辑：把一整笔金额分配到多个分类。
+ * 约束：金额守恒（各分类合计必须等于原金额）、分类不重复、≥2 个分类才算拆分
+ * （单分类=恢复整笔，走 onRestoreWhole 显式确认）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TransactionSplitSheet(
+    event: EventWithProvenance,
+    existingSplits: List<EventAmountSplitEntity>,
+    customCategories: List<CustomCategory>,
+    saving: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (List<EventAmountSplitEntity>) -> Unit,
+    onRestoreWhole: () -> Unit,
+) {
+    val total = AmountSplitRules.parse(event.amountDecimal)?.abs()
+    val drafts = remember(event.eventId) { mutableStateListOf<SplitDraft>() }
+    var dirty by remember(event.eventId) { mutableStateOf(false) }
+    var nextKey by remember(event.eventId) { mutableIntStateOf(0) }
+    LaunchedEffect(event.eventId, existingSplits) {
+        // 仅在用户尚未改动草稿时按最新已存拆分重置一排；已编辑则保留用户的输入。
+        if (dirty) return@LaunchedEffect
+        drafts.clear()
+        if (existingSplits.isNotEmpty()) {
+            existingSplits.sortedBy { it.position }.forEach { split ->
+                drafts.add(SplitDraft(nextKey++, split.categoryId, split.amountDecimal, split.note))
+            }
+        } else {
+            // 单分类：预选当前分类为第一行，金额留空，剩余=全款。
+            drafts.add(SplitDraft(nextKey++, event.effectiveCategory.takeIf { it.isNotBlank() } ?: TransactionCategory.UNCATEGORIZED.name, ""))
+        }
+    }
+
+    var restoreDialog by remember(event.eventId) { mutableStateOf(false) }
+
+    val allocated = drafts.mapNotNull { AmountSplitRules.parse(it.amountText) }.fold(BigDecimal.ZERO) { acc, v -> acc.add(v) }
+    val remaining = total?.subtract(allocated)
+
+    val canSave = run {
+        // BigDecimal.equals 比较数值和 scale；例如 32.00 - (20.00 + 12.00)
+        // 得到 0.00，与 BigDecimal.ZERO 并不 equals，导致金额已守恒时按钮仍被禁用。
+        if (total == null || remaining == null || remaining.signum() != 0) return@run false
+        val cats = drafts.map { it.categoryId.trim() }
+        val distinct = cats.filter { it.isNotEmpty() }.distinct()
+        if (distinct.size < 2) return@run false
+        if (cats.any { it.isBlank() }) return@run false
+        if (cats.distinct().size != cats.size) return@run false
+        if (drafts.any { draft ->
+                val a = AmountSplitRules.parse(draft.amountText)
+                a == null || a.signum() <= 0
+            }) return@run false
+        true
+    }
+
+    // v0.11 未保存拆分草稿退出确认（任务书 NAV-06 / §4）：只要草稿被改动过，
+    // 无论用滑下、放弃按钮或系统返回关闭，都先弹出「放弃未保存的拆分？」确认，
+    // 只有确认放弃或根本没有改动时才真正关闭。
+    var discardConfirm by remember(event.eventId) { mutableStateOf(false) }
+    fun requestDismiss() {
+        if (dirty) discardConfirm = true else onDismiss()
+    }
+
+    ModalBottomSheet(onDismissRequest = ::requestDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("分类拆分", style = MaterialTheme.typography.titleLarge)
+                    Text(TransactionPresentation.title(event), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(
+                    "总额 ${AmountSplitRules.format(total ?: BigDecimal.ZERO)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (total == null || total.signum() <= 0) {
+                Text("该笔交易金额无法解析，无法拆分。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            }
+
+            drafts.forEachIndexed { index, draft ->
+                SplitRow(
+                    index = index,
+                    draft = draft,
+                    customCategories = customCategories,
+                    onCategory = { id -> dirty = true; drafts[index] = drafts[index].withCategory(id) },
+                    onAmount = { text -> dirty = true; drafts[index] = drafts[index].withAmount(text.filter { c -> c.isDigit() || c == '.' }.take(14)) },
+                    onRemove = { dirty = true; drafts.removeAt(index) },
+                )
+            }
+
+            TextButton(
+                onClick = { dirty = true; drafts.add(SplitDraft(nextKey++, "", "")) },
+                enabled = drafts.size < TransactionCategory.entries.size + customCategories.size,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("＋ 添加分类") }
+
+            val remainingColor = when {
+                remaining == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                remaining.signum() < 0 -> MaterialTheme.colorScheme.error
+                remaining.signum() > 0 -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Text(
+                when {
+                    remaining == null -> "原金额无法解析"
+                    remaining.signum() > 0 -> "剩余待分配 ${AmountSplitRules.format(remaining)}"
+                    remaining.signum() < 0 -> "已超出原金额 ${AmountSplitRules.format(remaining.abs())}"
+                    else -> "已分配完成，金额合计 = 原金额"
+                },
+                modifier = Modifier.fillMaxWidth().testTag("split-remaining"),
+                style = MaterialTheme.typography.bodySmall,
+                color = remainingColor,
+            )
+
+            PButtonPrimary(
+                onClick = {
+                    onSave(
+                        drafts.mapIndexed { index, draft ->
+                            EventAmountSplitEntity(
+                                splitId = "",
+                                eventId = event.eventId,
+                                categoryId = draft.categoryId.trim(),
+                                amountDecimal = AmountSplitRules.format(AmountSplitRules.parse(draft.amountText) ?: BigDecimal.ZERO),
+                                note = draft.note,
+                                position = index,
+                                updatedAtEpochMs = System.currentTimeMillis(),
+                            )
+                        },
+                    )
+                    onDismiss()
+                },
+                enabled = canSave && !saving,
+                modifier = Modifier.fillMaxWidth().testTag("split-save"),
+            ) { Text(if (saving) "正在保存…" else "完成拆分") }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PButtonSecondary(
+                    onClick = { restoreDialog = true },
+                    enabled = !saving,
+                    modifier = Modifier.weight(1f),
+                ) { Text("恢复整笔单分类") }
+                TextButton(onClick = ::requestDismiss, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) { Text("放弃", color = MaterialTheme.colorScheme.primary) }
+            }
+            Text("拆分只用于分类统计展示，原始账单/金额/记录保持不变。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    if (restoreDialog) {
+        AlertDialog(
+            onDismissRequest = { restoreDialog = false },
+            title = { Text("恢复整笔单分类") },
+            text = { Text("将清除这笔交易的全部分类拆分，恢复到单分类统计。此操作不会改变原始账单或金额。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    restoreDialog = false
+                    onRestoreWhole()
+                    onDismiss()
+                }) { Text("恢复") }
+            },
+            dismissButton = { TextButton(onClick = { restoreDialog = false }) { Text("取消") } },
+        )
+    }
+
+    if (discardConfirm) {
+        AlertDialog(
+            onDismissRequest = { discardConfirm = false },
+            title = { Text("放弃未保存的拆分？") },
+            text = { Text("当前金额分配草稿尚未保存，关闭将丢弃这些改动。原始账单与已保存的分类拆分不受影响。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    discardConfirm = false
+                    onDismiss()
+                }) { Text("放弃修改") }
+            },
+            dismissButton = {
+                TextButton(onClick = { discardConfirm = false }) { Text("继续编辑") }
+            },
         )
     }
 }

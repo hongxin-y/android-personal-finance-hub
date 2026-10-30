@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
@@ -17,12 +18,16 @@ import com.relos.personalfinance.data.CategoryOrigin
 import com.relos.personalfinance.data.DataQuality
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.StatisticsCalculator
+import com.relos.personalfinance.data.StatisticsAmount
 import com.relos.personalfinance.data.StatisticsDateRange
 import com.relos.personalfinance.data.StatisticsFilters
+import com.relos.personalfinance.data.StatisticsGroup
 import com.relos.personalfinance.data.StatisticsRange
 import com.relos.personalfinance.data.StatisticsSnapshot
 import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.data.TransactionSummaryRow
+import com.relos.personalfinance.forex.FxConversionResult
+import com.relos.personalfinance.forex.FxGroupAmount
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -93,6 +98,115 @@ class V08StatisticsUiTest {
         // 币种分别展示（CNY 单独一行，不跨币种相加）。
         compose.onNodeWithTag("statistics-screen").performScrollToNode(hasTestTag("statistics-fx-button"))
         compose.onNodeWithTag("statistics-fx-button").assertIsDisplayed()
+    }
+
+    @Test
+    fun statisticsScreenKeepsUnifiedCurrencyResultVisibleAfterSheetCloses() {
+        val snapshot = StatisticsCalculator.calculate(
+            rows = listOf(row("fx-a", "2026-10-01 09:00:00", "10.00", "OUT", "示例商户", "FOOD")),
+        )
+        compose.setContent {
+            FinanceTheme {
+                StatisticsScreen(
+                    feed = StatisticsFeed(snapshot = snapshot, loading = false),
+                    onFilters = {},
+                    onReset = {},
+                    onOpenMerchant = {},
+                    statisticsFxResult = FxConversionResult(
+                        targetCurrency = "CNY",
+                        incomeDecimal = "100.00",
+                        expenseDecimal = "200.00",
+                        convertedCount = 2,
+                        missingCount = 0,
+                        rates = emptyList(),
+                        missing = emptyList(),
+                    ),
+                    onFxClear = {},
+                )
+            }
+        }
+        compose.onNodeWithTag("statistics-fx-result").assertIsDisplayed()
+        compose.onNodeWithText("统一币种收支 · CNY").assertIsDisplayed()
+        compose.onNodeWithText("收入 ¥100.00").assertIsDisplayed()
+        compose.onNodeWithText("支出 ¥200.00").assertIsDisplayed()
+    }
+
+    @Test
+    fun groupChartShowsEachCurrencySeparatelyBeforeConversion() {
+        val snapshot = StatisticsSnapshot(
+            sampleCount = 2,
+            includedCount = 2,
+            categories = listOf(
+                StatisticsGroup(
+                    key = "FOOD",
+                    label = "餐饮",
+                    includedCount = 2,
+                    amounts = listOf(
+                        StatisticsAmount("CNY", expenseDecimal = "10.00", count = 1),
+                        StatisticsAmount("USD", expenseDecimal = "20.00", count = 1),
+                    ),
+                ),
+            ),
+            currencies = listOf(
+                com.relos.personalfinance.data.CurrencySummary("CNY", "0.00", "10.00", 1),
+                com.relos.personalfinance.data.CurrencySummary("USD", "0.00", "20.00", 1),
+            ),
+        )
+        compose.setContent {
+            FinanceTheme {
+                StatisticsScreen(
+                    feed = StatisticsFeed(snapshot = snapshot, loading = false),
+                    onFilters = {}, onReset = {}, onOpenMerchant = {}, onOpenCategory = {},
+                )
+            }
+        }
+        compose.onNodeWithTag("statistics-screen").performScrollToNode(hasTestTag("statistics-groups"))
+        compose.onNodeWithText("CNY ·", substring = true).assertExists()
+        compose.onNodeWithText("USD ·", substring = true).assertExists()
+    }
+
+    @Test
+    fun groupChartUsesConvertedTargetAmountsAfterHistoricalFxConversion() {
+        val snapshot = StatisticsSnapshot(
+            sampleCount = 2,
+            includedCount = 2,
+            categories = listOf(
+                StatisticsGroup(
+                    key = "FOOD",
+                    label = "餐饮",
+                    includedCount = 2,
+                    amounts = listOf(
+                        StatisticsAmount("CNY", expenseDecimal = "10.00", count = 1),
+                        StatisticsAmount("USD", expenseDecimal = "20.00", count = 1),
+                    ),
+                ),
+            ),
+            currencies = listOf(
+                com.relos.personalfinance.data.CurrencySummary("CNY", "0.00", "10.00", 1),
+                com.relos.personalfinance.data.CurrencySummary("USD", "0.00", "20.00", 1),
+            ),
+        )
+        compose.setContent {
+            FinanceTheme {
+                StatisticsScreen(
+                    feed = StatisticsFeed(snapshot = snapshot, loading = false),
+                    onFilters = {}, onReset = {}, onOpenMerchant = {}, onOpenCategory = {},
+                    statisticsFxResult = FxConversionResult(
+                        targetCurrency = "CNY",
+                        incomeDecimal = "0.00",
+                        expenseDecimal = "160.00",
+                        convertedCount = 2,
+                        missingCount = 0,
+                        rates = emptyList(), missing = emptyList(),
+                        convertedCategoryAmounts = mapOf("FOOD" to FxGroupAmount("CNY", expenseDecimal = "160.00")),
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithTag("statistics-screen").performScrollToNode(hasTestTag("statistics-groups"))
+        compose.onNodeWithTag("statistics-group-amount-CNY").assertExists()
+        compose.onNodeWithContentDescription("CNY −¥160.00").assertExists()
+        compose.onNodeWithText("USD ·", substring = true).assertDoesNotExist()
     }
 
     @Test
@@ -190,6 +304,32 @@ class V08StatisticsUiTest {
             .joinToString()
         assertTrue(description.contains("分界线"))
         assertTrue(description.contains("向上拖动收起"))
+    }
+
+    @Test
+    fun homeSummaryShowsEachCurrencyBeforeConversion() {
+        compose.setContent {
+            FinanceTheme {
+                FlowSummaryCard(
+                    summary = com.relos.personalfinance.data.TransactionSummary(
+                        matchingCount = 2,
+                        includedCount = 2,
+                        currencies = listOf(
+                            com.relos.personalfinance.data.CurrencySummary("CNY", incomeDecimal = "0.00", expenseDecimal = "80.00", includedCount = 1),
+                            com.relos.personalfinance.data.CurrencySummary("USD", incomeDecimal = "0.00", expenseDecimal = "12.50", includedCount = 1),
+                        ),
+                    ),
+                    loading = false,
+                    excludeSelfTransfers = true,
+                    onExcludeChange = {},
+                )
+            }
+        }
+        compose.onNodeWithTag("summary-currency-CNY").assertIsDisplayed()
+        compose.onNodeWithTag("summary-currency-USD").assertIsDisplayed()
+        compose.onNodeWithText("¥80.00").assertIsDisplayed()
+        compose.onNodeWithText("US$12.50").assertIsDisplayed()
+        compose.onNodeWithText("共 2 种币种，分别展示；统一折算后可查看人民币合计。").assertIsDisplayed()
     }
 
     @Test

@@ -248,6 +248,8 @@ object StatisticsCalculator {
         mode: SummaryMode = SummaryMode.PERSONAL,
         merchantAliases: Map<String, String> = emptyMap(),
         checkCancellation: () -> Unit = {},
+        /** v0.6 多分类拆分：eventId -> 已保存拆分项。金额守恒的拆分是**分类维度**的事实来源。 */
+        splitsByEvent: Map<String, List<EventAmountSplitEntity>> = emptyMap(),
     ): StatisticsSnapshot {
         val refundsByParent = refunds.groupBy { it.primaryEventId }
         val refundsBySecondary = refunds.groupBy { it.secondaryEventId }
@@ -283,9 +285,27 @@ object StatisticsCalculator {
             val date = EventTimeParser.parse(row.occurredAtText)?.date?.toString().orEmpty()
                 .ifBlank { UNKNOWN_DATE_LABEL }
             dayTotals.getOrPut(date) { MutableTotals() }.add(currency, income, expense)
-            val category = row.effectiveCategory.trim()
-            categoryTotals.getOrPut(category.ifBlank { TransactionCategory.UNCATEGORIZED.name }) { MutableTotals() }
-                .add(currency, income, expense)
+            // v0.6 多分类拆分：金额守恒的有效拆分是**分类维度**的唯一事实来源。
+            // 每一条拆分项按原金额方向计入对应分类（各分类 count++），合计仍 == 原金额；
+            // 日统计与顶部汇总卡保持整笔（不被拆分影响）。
+            val validParts = splitsByEvent[row.eventId]
+                ?.let { AmountSplitRules.validParts(row.amountDecimal, it) }
+            if (validParts != null && validParts.isNotEmpty()) {
+                val outbound = expense.signum() != 0
+                for (part in validParts) {
+                    val partIncome = if (outbound) BigDecimal.ZERO else part.amount
+                    val partExpense = if (outbound) part.amount else BigDecimal.ZERO
+                    categoryTotals
+                        .getOrPut(part.categoryId.trim().ifBlank { TransactionCategory.UNCATEGORIZED.name }) {
+                            MutableTotals()
+                        }
+                        .add(currency, partIncome, partExpense)
+                }
+            } else {
+                val category = row.effectiveCategory.trim()
+                categoryTotals.getOrPut(category.ifBlank { TransactionCategory.UNCATEGORIZED.name }) { MutableTotals() }
+                    .add(currency, income, expense)
+            }
             val rawMerchant = row.merchant.trim()
             val merchant = merchantAliases[rawMerchant.lowercase()] ?: rawMerchant
             merchantTotals.getOrPut(merchant.ifBlank { UNKNOWN_MERCHANT_LABEL }) { MutableTotals() }

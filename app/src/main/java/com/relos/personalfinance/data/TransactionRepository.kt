@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.math.BigDecimal
+import java.util.UUID
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -200,6 +201,50 @@ class TransactionRepository(
     }
 
     /**
+     * v0.6 多分类金额拆分：**原子替换**某笔交易的拆分项。
+     *
+     * - [rows] 的金额合计必须精确等于该事件原金额（金额守恒），否则视为非法拆分直接忽略整批；
+     * - 以拆分项为准写覆盖，不落 `normalized_events` / `event_categories`，原始金额不变；
+     * - 空列表 = 恢复单分类行为（清空拆分）。
+     */
+    suspend fun saveSplits(eventId: String, rows: List<EventAmountSplitEntity>): Boolean =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val dao = database.dao()
+                val event = dao.eventById(eventId) ?: return@withTransaction false
+                if (AmountSplitRules.validate(event.amountDecimal, rows) != null) return@withTransaction false
+                dao.clearSplits(eventId)
+                if (rows.isNotEmpty()) {
+                    val now = clock()
+                    dao.upsertSplits(
+                        rows.mapIndexed { index, r ->
+                            r.copy(
+                                eventId = eventId,
+                                splitId = if (r.splitId.isBlank() || r.splitId == eventId) {
+                                    UUID.randomUUID().toString()
+                                } else {
+                                    r.splitId
+                                },
+                                position = index,
+                                updatedAtEpochMs = now,
+                            )
+                        },
+                    )
+                }
+                true
+            }
+        }
+
+    /** v0.6：清空某笔交易的拆分项（恢复整笔单分类）。 */
+    suspend fun clearSplits(eventId: String): Int = withContext(Dispatchers.IO) {
+        database.dao().clearSplits(eventId)
+    }
+
+    /** v0.6：读取某笔交易当前已保存的拆分项。 */
+    fun observeSplits(eventId: String): Flow<List<EventAmountSplitEntity>> =
+        database.dao().observeSplitsFlow(eventId)
+
+    /**
      * 修复旧版本已经落库、但支付宝把明确语义写成 UNKNOWN + NEEDS_REVIEW 的记录。
      * 只使用当前事件已有的结构化字段，不改金额、时间、订单号或用户标签。
      */
@@ -224,6 +269,50 @@ class TransactionRepository(
                         quality = DataQuality.AUTHORITATIVE_UNRECONCILED.name,
                     )
                     if (rows == 1) repaired++
+                }
+            }
+            repaired
+        }
+    }
+
+    /**
+     * 修复早期招行信用卡 PDF 导入把 MM/DD 强行补成固定年份的问题。
+     *
+     * 信用卡 PDF 没有原生流水号，事件指纹使用「源文件哈希 + 原始行号」，因此可以在校验
+     * 原文件哈希、平台、金额、方向、币种、类型和状态都一致后，只更新规范化日期。原始行、
+     * 原始文件、事件 ID、指纹和用户分类/关联均不改写。无法读取原文件或行无法唯一对应时跳过。
+     */
+    suspend fun repairCmbCreditCardYears(): Int = withContext(Dispatchers.IO) {
+        enrichmentMutex.withLock {
+            val dao = database.dao()
+            var repaired = 0
+            for (document in dao.documentsOfProvider(ProviderKey.CMB.name)) {
+                coroutineContext.ensureActive()
+                val bytes = readVerifiedBytes(document) ?: continue
+                val parsed = runCatching {
+                    StatementParser.parse(ProviderKey.CMB, document.fileName, bytes)
+                }.getOrNull() ?: continue
+                if (!parsed.delimiterLabel.contains("信用卡")) continue
+                val byRow = parsed.events.groupBy { it.sourceRowNumber }
+                val stored = dao.eventsOfDocument(document.documentId)
+                database.withTransaction {
+                    stored.forEach { event ->
+                        if (event.nativeId != null) return@forEach
+                        val rowNumber = event.sourceRowNumber ?: return@forEach
+                        val candidate = byRow[rowNumber].orEmpty().singleOrNull() ?: return@forEach
+                        if (event.eventType != candidate.eventType ||
+                            event.direction != candidate.direction ||
+                            event.currency != candidate.currency ||
+                            event.status != candidate.status ||
+                            EventIdentity.canonicalAmount(event.amountDecimal) !=
+                            EventIdentity.canonicalAmount(candidate.amountDecimal)
+                        ) return@forEach
+                        if (event.occurredAtText != candidate.occurredAtText &&
+                            dao.updateEventOccurredAt(event.eventId, candidate.occurredAtText) == 1
+                        ) {
+                            repaired++
+                        }
+                    }
                 }
             }
             repaired
@@ -338,9 +427,11 @@ class TransactionRepository(
                 direction, dateFrom, dateTo, false,
             ),
             dao.refundLinkRowsFlow(),
-        ) { rows, refunds -> rows to refunds }
-            .map { (rows, refunds) ->
+            dao.observeAllSplitsFlow(),
+        ) { rows, refunds, splits -> Triple(rows, refunds, splits) }
+            .map { (rows, refunds, splits) ->
                 val callerContext = currentCoroutineContext()
+                val splitsByEvent = splits.groupBy { it.eventId }
                 StatisticsCalculator.calculate(
                     rows = rows,
                     refunds = refunds,
@@ -348,6 +439,7 @@ class TransactionRepository(
                     mode = mode,
                     merchantAliases = merchantAliases,
                     checkCancellation = { callerContext.ensureActive() },
+                    splitsByEvent = splitsByEvent,
                 )
             }
             .flowOn(Dispatchers.Default)

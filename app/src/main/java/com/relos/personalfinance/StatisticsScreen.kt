@@ -3,6 +3,8 @@ package com.relos.personalfinance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,12 +29,9 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -52,11 +51,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.input.ImeAction
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.StatisticsCalculator
 import com.relos.personalfinance.data.StatisticsDateRange
 import com.relos.personalfinance.data.StatisticsFilters
 import com.relos.personalfinance.data.StatisticsGroup
+import com.relos.personalfinance.data.StatisticsAmount
 import com.relos.personalfinance.data.HeatmapCell
 import com.relos.personalfinance.data.StatisticsHeatmap
 import com.relos.personalfinance.data.StatisticsHeatmapBuilder
@@ -70,6 +71,8 @@ import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.CustomCategory
 import com.relos.personalfinance.data.categoryLabelOf
 import com.relos.personalfinance.data.TransactionSummaryCalculator
+import com.relos.personalfinance.forex.FxConversionResult
+import com.relos.personalfinance.forex.FxGroupAmount
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -107,6 +110,8 @@ internal fun StatisticsScreen(
     onOpenCategory: (String) -> Unit = {},
     onOpenDate: (String) -> Unit = {},
     onFxOpen: () -> Unit = {},
+    statisticsFxResult: FxConversionResult? = null,
+    onFxClear: () -> Unit = {},
     onOpenMerchantConfig: () -> Unit = {},
     customCategories: List<CustomCategory> = emptyList(),
 ) {
@@ -156,6 +161,8 @@ internal fun StatisticsScreen(
                 snapshot = snapshot,
                 mode = filters.mode,
                 onFxOpen = onFxOpen,
+                fxResult = statisticsFxResult,
+                onFxClear = onFxClear,
             )
         }
         item {
@@ -179,6 +186,7 @@ internal fun StatisticsScreen(
                 onOpenCategory = onOpenCategory,
                 currencyMode = filters.mode,
                 customCategories = customCategories,
+                fxResult = statisticsFxResult,
             )
         }
         item {
@@ -242,7 +250,7 @@ private fun HeatmapControls(
             Text("热力图指标", style = MaterialTheme.typography.titleSmall)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatisticsHeatmapMetric.entries.forEach { metric ->
-                    FilterChip(
+                    ProtoChip(
                         selected = filters.heatmapMetric == metric,
                         onClick = { onFilters(filters.copy(heatmapMetric = metric)) },
                         label = { Text(metric.label) },
@@ -255,7 +263,7 @@ private fun HeatmapControls(
                     Text("币种", style = MaterialTheme.typography.bodySmall)
                     val currencies = snapshot.currencies.map { it.currency }.distinct()
                     currencies.forEach { currency ->
-                        FilterChip(
+                        ProtoChip(
                             selected = (filters.heatmapCurrency ?: currencies.firstOrNull()) == currency,
                             onClick = { onFilters(filters.copy(heatmapCurrency = currency)) },
                             label = { Text(currency) },
@@ -294,7 +302,7 @@ private fun FilterCard(
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatisticsRange.entries.forEach { range ->
-                    FilterChip(
+                    ProtoChip(
                         selected = filters.range == range,
                         onClick = { onFilters(filters.copy(range = range)) },
                         label = { Text(range.label) },
@@ -316,7 +324,7 @@ private fun FilterCard(
                     )
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterMenu(
                     label = filters.providerId?.let(::providerText) ?: "全部来源",
                     options = listOf(null to "全部来源") + ProviderKey.entries.map { it.name to it.label },
@@ -330,7 +338,7 @@ private fun FilterCard(
                     onSelected = { onFilters(filters.copy(direction = it)) },
                 )
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterMenu(
                     label = filters.categoryId?.let { categoryLabelOf(it, customCategories) } ?: "全部分类",
                     options = listOf(null to "全部分类") + TransactionCategory.entries.map { it.name to it.label } + customCategories.map { it.id to it.label },
@@ -344,19 +352,25 @@ private fun FilterCard(
                     onSelected = { id -> SummaryMode.entries.firstOrNull { it.name == id }?.let { onFilters(filters.copy(mode = it)) } },
                 )
             }
-            OutlinedTextField(
+            ProtoTextField(
                 value = merchantInput,
                 onValueChange = onMerchantInput,
                 placeholder = { Text("按商户筛选（例如 示例咖啡店）") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onMerchantCommit() }),
                 modifier = Modifier.fillMaxWidth().testTag("statistics-merchant-input"),
-                shape = RoundedCornerShape(14.dp),
                 trailingIcon = {
                     if (merchantInput.isNotBlank()) {
                         TextButton(onClick = { onMerchantInput(""); onFilters(filters.copy(merchant = "")) }) { Text("清除") }
                     }
                 },
             )
+            PButtonPrimary(
+                onClick = onMerchantCommit,
+                enabled = merchantInput.trim() != filters.merchant,
+                modifier = Modifier.fillMaxWidth().testTag("statistics-merchant-apply"),
+            ) { Text(if (merchantInput.isBlank()) "应用商户筛选" else "应用商户：${merchantInput.trim()}") }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("排除本人互转", style = MaterialTheme.typography.bodyMedium)
@@ -366,7 +380,7 @@ private fun FilterCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
+                ProtoSwitch(
                     checked = filters.excludeSelfTransfers,
                     onCheckedChange = { onFilters(filters.copy(excludeSelfTransfers = it)) },
                     modifier = Modifier.semantics { contentDescription = "统计页排除本人互转" },
@@ -379,7 +393,11 @@ private fun FilterCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onReset, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("清除筛选") }
+                TextButton(
+                    onClick = onReset,
+                    enabled = filters.activeCount() > 0,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("清除筛选") }
             }
         }
     }
@@ -471,7 +489,7 @@ private fun ActiveFilterChips(
     }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         chips.forEach { chip ->
-            FilterChip(
+            ProtoChip(
                 selected = true,
                 onClick = chip.remove,
                 label = { Text("${chip.prefix}：${chip.value} ✕") },
@@ -533,13 +551,51 @@ private fun SampleRangeCard(
 }
 
 @Composable
-private fun CurrencyTotalsCard(snapshot: StatisticsSnapshot, mode: SummaryMode, onFxOpen: () -> Unit) {
+private fun CurrencyTotalsCard(
+    snapshot: StatisticsSnapshot,
+    mode: SummaryMode,
+    onFxOpen: () -> Unit,
+    fxResult: FxConversionResult? = null,
+    onFxClear: () -> Unit = {},
+) {
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                if (mode == SummaryMode.PERSONAL) "各币种收支（个人收支口径）" else "各币种收支（资金流水口径）",
+                if (fxResult != null) {
+                    if (mode == SummaryMode.PERSONAL) "统一币种收支（个人收支口径）" else "统一币种收支（资金流水口径）"
+                } else if (mode == SummaryMode.PERSONAL) "各币种收支（个人收支口径）" else "各币种收支（资金流水口径）",
                 style = MaterialTheme.typography.titleSmall,
             )
+            fxResult?.let { result ->
+                Surface(
+                    Modifier.fillMaxWidth().testTag("statistics-fx-result"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            if (result.missingCount > 0) "统一币种（部分折算）· ${result.targetCurrency}"
+                            else "统一币种收支 · ${result.targetCurrency}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            "收入 ${TransactionPresentation.currencyAmount(result.incomeDecimal, result.targetCurrency)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "支出 ${TransactionPresentation.currencyAmount(result.expenseDecimal, result.targetCurrency)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "已折算 ${result.convertedCount} 笔 · 未折算 ${result.missingCount} 笔；原币种明细仍保留。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        TextButton(onClick = onFxClear) { Text("恢复各币种显示") }
+                    }
+                }
+            }
             if (snapshot.currencies.isEmpty()) {
                 Text(
                     "没有可计入的记录（被排除的本人互转、待核对或失败记录不计入）。",
@@ -547,7 +603,7 @@ private fun CurrencyTotalsCard(snapshot: StatisticsSnapshot, mode: SummaryMode, 
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            snapshot.currencies.forEach { currency ->
+            if (fxResult == null) snapshot.currencies.forEach { currency ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(currency.currency, Modifier.width(52.dp), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                     Column(Modifier.weight(1f)) {
@@ -564,6 +620,13 @@ private fun CurrencyTotalsCard(snapshot: StatisticsSnapshot, mode: SummaryMode, 
                     Text("${currency.includedCount} 笔", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            if (fxResult != null) {
+                Text(
+                    "上方为统一币种结果；原币种金额未被修改，清除换算后恢复分别显示。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (snapshot.selfTransferAmounts.isNotEmpty()) {
                 Text(
                     "已排除本人互转：" + snapshot.selfTransferAmounts.joinToString("；") {
@@ -573,7 +636,7 @@ private fun CurrencyTotalsCard(snapshot: StatisticsSnapshot, mode: SummaryMode, 
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (snapshot.currencies.size > 1) {
+            if (fxResult == null && snapshot.currencies.size > 1) {
                 Text(
                     "共 ${snapshot.currencies.size} 种币种，分别统计，不做隐含汇率换算。",
                     style = MaterialTheme.typography.bodySmall,
@@ -669,7 +732,7 @@ private fun HeatmapCard(
                     Text("多", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     Text("负", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    HEATMAP_NEGATIVE_COLORS.drop(1).forEach { color ->
+                    HEATMAP_NEGATIVE_COLORS.drop(1).reversed().forEach { color ->
                         Box(Modifier.size(11.dp).background(color, RoundedCornerShape(2.dp)))
                     }
                     Box(Modifier.size(11.dp).background(HEATMAP_NEUTRAL, RoundedCornerShape(2.dp)))
@@ -791,6 +854,7 @@ private fun GroupChartCard(
     onOpenCategory: (String) -> Unit,
     currencyMode: SummaryMode,
     customCategories: List<CustomCategory> = emptyList(),
+    fxResult: FxConversionResult? = null,
 ) {
     var metric by remember { mutableStateOf(StatisticsChartMetric.EXPENSE) }
     var sortMode by rememberSaveable(mode, metric) { mutableStateOf(StatisticsChartSortMode.ABSOLUTE) }
@@ -815,7 +879,7 @@ private fun GroupChartCard(
                     style = MaterialTheme.typography.titleSmall,
                 )
                 StatisticsGroupMode.entries.forEach { item ->
-                    FilterChip(
+                    ProtoChip(
                         selected = mode == item,
                         onClick = { onMode(item) },
                         label = { Text(item.label, fontSize = 11.sp) },
@@ -826,7 +890,7 @@ private fun GroupChartCard(
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("指标", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 StatisticsChartMetric.entries.forEach { item ->
-                    FilterChip(
+                    ProtoChip(
                         selected = metric == item,
                         onClick = { metric = item },
                         label = { Text(item.label, fontSize = 11.sp) },
@@ -837,7 +901,7 @@ private fun GroupChartCard(
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("排序", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 StatisticsChartSortMode.entries.forEach { item ->
-                    FilterChip(
+                    ProtoChip(
                         selected = sortMode == item,
                         onClick = { sortMode = item },
                         label = { Text(item.label, fontSize = 11.sp) },
@@ -845,7 +909,7 @@ private fun GroupChartCard(
                     )
                 }
                 StatisticsChartSortOrder.entries.forEach { item ->
-                    FilterChip(
+                    ProtoChip(
                         selected = sortOrder == item,
                         onClick = { sortOrder = item },
                         label = { Text(item.label, fontSize = 11.sp) },
@@ -868,8 +932,8 @@ private fun GroupChartCard(
             // 分组顺序跟随当前指标和排序口径：绝对值模式按柱长排序，相对值模式按带符号数值排序。
             val orderedGroups = groups.sortedWith(
                 Comparator { left, right ->
-                    val leftAmount = chartMetricAmount(left, metric)
-                    val rightAmount = chartMetricAmount(right, metric)
+                    val leftAmount = chartMetricAmount(left, metric, fxAmountFor(left, mode, fxResult))
+                    val rightAmount = chartMetricAmount(right, metric, fxAmountFor(right, mode, fxResult))
                     val primary = when (sortMode) {
                         StatisticsChartSortMode.ABSOLUTE -> leftAmount.abs().compareTo(rightAmount.abs())
                         StatisticsChartSortMode.SIGNED -> leftAmount.compareTo(rightAmount)
@@ -879,13 +943,18 @@ private fun GroupChartCard(
                     else right.includedCount.compareTo(left.includedCount).takeIf { it != 0 } ?: left.key.compareTo(right.key)
                 },
             )
-            val maxValue = orderedGroups.maxOfOrNull { chartMetricAmount(it, metric).abs() } ?: BigDecimal.ZERO
+            val maxValue = orderedGroups.maxOfOrNull { chartMetricAmount(it, metric, fxAmountFor(it, mode, fxResult)).abs() } ?: BigDecimal.ZERO
+            val maxByCurrency = groups.flatMap { it.amounts }.groupBy { it.currency }.mapValues { (_, amounts) ->
+                amounts.maxOfOrNull { chartMetricAmount(it, metric).abs() } ?: BigDecimal.ZERO
+            }
             val visibleGroups = if (showAllGroups) orderedGroups else orderedGroups.take(12)
             visibleGroups.forEach { group ->
                 GroupBar(
                     group = group,
                     metric = metric,
                     maxValue = maxValue,
+                    maxByCurrency = maxByCurrency,
+                    fxAmount = fxAmountFor(group, mode, fxResult),
                     label = if (mode == StatisticsGroupMode.CATEGORY) categoryLabelOf(group.key, customCategories) else group.label,
                     onClick = when (mode) {
                         StatisticsGroupMode.MERCHANT -> ({ onOpenMerchant(group.key) })
@@ -915,17 +984,31 @@ private fun GroupChartCard(
     }
 }
 
-private fun chartMetricAmount(group: StatisticsGroup, metric: StatisticsChartMetric): BigDecimal = when (metric) {
-    StatisticsChartMetric.INCOME -> group.primaryIncome
-    StatisticsChartMetric.EXPENSE -> group.primaryExpense.negate()
-    StatisticsChartMetric.NET_INCOME -> group.primaryIncome.subtract(group.primaryExpense)
+private fun chartMetricAmount(group: StatisticsGroup, metric: StatisticsChartMetric, fxAmount: FxGroupAmount? = null): BigDecimal = when (metric) {
+    StatisticsChartMetric.INCOME -> fxAmount?.let { BigDecimal(it.incomeDecimal) } ?: group.primaryIncome
+    StatisticsChartMetric.EXPENSE -> fxAmount?.let { BigDecimal(it.expenseDecimal).negate() } ?: group.primaryExpense.negate()
+    StatisticsChartMetric.NET_INCOME -> fxAmount?.let { BigDecimal(it.incomeDecimal).subtract(BigDecimal(it.expenseDecimal)) }
+        ?: group.primaryIncome.subtract(group.primaryExpense)
+}
+
+private fun fxAmountFor(group: StatisticsGroup, mode: StatisticsGroupMode, result: FxConversionResult?): FxGroupAmount? = result?.let {
+    when (mode) {
+        StatisticsGroupMode.CATEGORY -> it.convertedCategoryAmounts[group.key]
+        StatisticsGroupMode.MERCHANT -> it.convertedMerchantAmounts[group.key]
+        StatisticsGroupMode.CHANNEL -> it.convertedChannelAmounts[group.key]
+    }
 }
 
 @Composable
-private fun GroupBar(group: StatisticsGroup, metric: StatisticsChartMetric, maxValue: BigDecimal, onClick: (() -> Unit)?, label: String = group.label) {
-    val primary = group.amounts.firstOrNull()
-    val amount = chartMetricAmount(group, metric)
-    val fraction = StatisticsCalculator.barFraction(amount.abs(), maxValue)
+private fun GroupBar(
+    group: StatisticsGroup,
+    metric: StatisticsChartMetric,
+    maxValue: BigDecimal,
+    maxByCurrency: Map<String, BigDecimal>,
+    fxAmount: FxGroupAmount?,
+    onClick: (() -> Unit)?,
+    label: String = group.label,
+) {
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -936,13 +1019,59 @@ private fun GroupBar(group: StatisticsGroup, metric: StatisticsChartMetric, maxV
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                "${group.includedCount} 笔" + (primary?.let { " · ${it.currency} ${metric.label} ${signedCurrencyAmount(amount.toPlainString(), it.currency)}" } ?: ""),
+                "${group.includedCount} 笔" + (fxAmount?.let { " · ${it.currency} ${metric.label} ${signedCurrencyAmount(chartMetricAmount(it, metric).toPlainString(), it.currency)}" } ?: ""),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (fxAmount != null) {
+            CurrencyGroupBar(fxAmount.currency, chartMetricAmount(fxAmount, metric), maxValue)
+        } else {
+            // 未统一币种时每个币种单独一根柱子；绝不把 USD/EUR 等金额加进第一币种。
+            group.amounts.forEach { amount ->
+                CurrencyGroupBar(amount.currency, chartMetricAmount(amount, metric), maxByCurrency[amount.currency] ?: BigDecimal.ZERO)
+            }
+        }
+        if (fxAmount == null && group.amounts.isEmpty()) {
+            Text("暂无金额", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (onClick != null) {
+            TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                Text("查看明细", fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+private fun chartMetricAmount(amount: FxGroupAmount, metric: StatisticsChartMetric): BigDecimal = when (metric) {
+    StatisticsChartMetric.INCOME -> BigDecimal(amount.incomeDecimal)
+    StatisticsChartMetric.EXPENSE -> BigDecimal(amount.expenseDecimal).negate()
+    StatisticsChartMetric.NET_INCOME -> BigDecimal(amount.incomeDecimal).subtract(BigDecimal(amount.expenseDecimal))
+}
+
+private fun chartMetricAmount(amount: StatisticsAmount, metric: StatisticsChartMetric): BigDecimal = when (metric) {
+    StatisticsChartMetric.INCOME -> BigDecimal(amount.incomeDecimal)
+    StatisticsChartMetric.EXPENSE -> BigDecimal(amount.expenseDecimal).negate()
+    StatisticsChartMetric.NET_INCOME -> BigDecimal(amount.incomeDecimal).subtract(BigDecimal(amount.expenseDecimal))
+}
+
+@Composable
+private fun CurrencyGroupBar(currency: String, amount: BigDecimal, maxValue: BigDecimal) {
+    val fraction = StatisticsCalculator.barFraction(amount.abs(), maxValue)
+    val amountLabel = "$currency ${signedCurrencyAmount(amount.toPlainString(), currency)}"
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 1.dp)
+            .testTag("statistics-group-amount-$currency")
+            .semantics { contentDescription = amountLabel },
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            "$currency · ${signedCurrencyAmount(amount.toPlainString(), currency)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Box(Modifier.fillMaxWidth().height(10.dp)) {
             Row(
                 Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp)),
@@ -965,25 +1094,6 @@ private fun GroupBar(group: StatisticsGroup, metric: StatisticsChartMetric, maxV
                         )
                     }
                 }
-            }
-        }
-        if (group.amounts.size > 1) {
-            Text(
-                group.amounts.drop(1).joinToString(" · ") { other ->
-                    val otherAmount = when (metric) {
-                        StatisticsChartMetric.INCOME -> BigDecimal(other.incomeDecimal)
-                        StatisticsChartMetric.EXPENSE -> BigDecimal(other.expenseDecimal).negate()
-                        StatisticsChartMetric.NET_INCOME -> BigDecimal(other.incomeDecimal).subtract(BigDecimal(other.expenseDecimal))
-                    }
-                    "${other.currency} ${metric.label} ${signedCurrencyAmount(otherAmount.toPlainString(), other.currency)}"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (onClick != null) {
-            TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                Text("查看明细", fontSize = 11.sp)
             }
         }
     }

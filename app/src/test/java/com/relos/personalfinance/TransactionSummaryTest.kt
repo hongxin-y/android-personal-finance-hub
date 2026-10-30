@@ -242,6 +242,8 @@ class TransactionSummaryTest {
         // v0.6：未匹配但明确退款线索的入账不再当普通收入，进 pendingRefund 桶。
         val pendingRefundRows = listOf(
             row("refund-in", "退款成功", direction = "IN", eventType = "REFUND"),
+            // 已全额退款是已完成退款入账状态：不计普通收入，但应进入待匹配退款桶。
+            row("refund-full-status", "已全额退款", direction = "IN", eventType = "REFUND"),
         )
         val uncertain = listOf(
             // 白名单之外「含成功」的措辞都不是资金已完成的证据。
@@ -271,7 +273,6 @@ class TransactionSummaryTest {
             row("bad-refund-out", "退款成功", direction = "OUT"),
             row("bad-refund-type-out", "成功", direction = "OUT", eventType = "REFUND"),
             row("bad-refund-partial", "部分退款成功", direction = "IN", eventType = "REFUND"),
-            row("bad-refunded", "已全额退款", direction = "IN", eventType = "REFUND"),
         )
 
         val summary = TransactionSummaryCalculator.calculate(
@@ -292,11 +293,11 @@ class TransactionSummaryTest {
                 summary.pendingRefundCount,
         )
         // 收入 3 x 10.00（退款入账不再算收入）；支出 8 x 10.00（含招行「未知」那一笔）；
-        // 未匹配退款 1 x 10.00 只出现在 pendingRefund 解释金额里。
+        // 未匹配退款 2 x 10.00 只出现在 pendingRefund 解释金额里。
         assertEquals(
             listOf(
                 currency("CNY", income = "30.00", expense = "80.00", count = counted.size)
-                    .copy(pendingRefundDecimal = "10.00"),
+                    .copy(pendingRefundDecimal = "20.00"),
             ),
             summary.currencies,
         )

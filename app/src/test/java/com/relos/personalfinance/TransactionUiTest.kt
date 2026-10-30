@@ -10,6 +10,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasSetTextAction
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.onNodeWithTag
 import com.relos.personalfinance.data.DataQuality
+import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.CurrencySummary
@@ -163,6 +165,7 @@ class TransactionUiTest {
         compose.waitForIdle()
         compose.onNodeWithTag("bulk-merchant-category").performClick()
         compose.onNodeWithText("购物").performClick()
+        compose.onNodeWithText("应用").performClick()
         compose.runOnIdle { assertEquals(TransactionCategory.SHOPPING, bulk) }
     }
 
@@ -260,15 +263,72 @@ class TransactionUiTest {
     }
 
     @Test
-    fun summariesKeepCurrenciesSeparateAndAllowSwitchingTheDisplayedCurrency() {
+    fun summariesKeepCurrenciesSeparateAndDisplayEveryCurrencyByDefault() {
         val summary = sampleSummary().copy(matchingCount = 6, includedCount = 5,
             currencies = sampleSummary().currencies + CurrencySummary("USD", "0.00", "20.00", 1))
         compose.setContent { FinanceTheme { FlowSummaryCard(summary, false, true, {}) } }
         compose.onNodeWithText("¥88.50").assertIsDisplayed()
-        compose.onNodeWithText("CNY ⌄").performClick()
-        compose.onNodeWithText("USD").performClick()
+        compose.onNodeWithTag("summary-currency-CNY").assertIsDisplayed()
+        compose.onNodeWithTag("summary-currency-USD").assertIsDisplayed()
         compose.onNodeWithText("US$20.00").assertIsDisplayed()
-        compose.onNodeWithText("¥88.50").assertDoesNotExist()
+        compose.onNodeWithText("CNY ⌄").assertDoesNotExist()
+    }
+
+    @Test
+    fun completedSplitIsEnabledWhenDecimalSumIsExactlyTheOriginalAmount() {
+        val event = sampleEvent().copy(eventId = "split-ui", amountDecimal = "32.00", effectiveCategory = "FOOD")
+        val existing = listOf(
+            EventAmountSplitEntity("split-1", event.eventId, "FOOD", "20.00", position = 0, updatedAtEpochMs = 0),
+            EventAmountSplitEntity("split-2", event.eventId, "SHOPPING", "12.00", position = 1, updatedAtEpochMs = 0),
+        )
+        var saved: List<EventAmountSplitEntity>? = null
+        compose.setContent {
+            FinanceTheme {
+                TransactionSplitSheet(
+                    event = event,
+                    existingSplits = existing,
+                    customCategories = emptyList(),
+                    saving = false,
+                    onDismiss = {},
+                    onSave = { saved = it },
+                    onRestoreWhole = {},
+                )
+            }
+        }
+        compose.onNodeWithTag("split-save").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(2, saved?.size) }
+    }
+
+    @Test
+    fun loadMoreUsesTheRawLoadedCountWhenSomeRowsAreHiddenFromDisplay() {
+        var loadMoreCalls = 0
+        val events = (0 until 200).map { index ->
+            sampleEvent().copy(eventId = "page-$index", amountDecimal = "${index + 1}.00")
+        }
+        compose.setContent {
+            FinanceTheme {
+                TransactionsScreen(
+                    feed = TransactionFeed(
+                        events = events,
+                        visibleEvents = events.take(1),
+                        matchingCount = 250,
+                        limit = 200,
+                        loading = false,
+                    ),
+                    filters = TransactionFilters(),
+                    enriching = false,
+                    enrichmentNotice = null,
+                    onFilters = {},
+                    onImport = {},
+                    onEvent = {},
+                    onCategory = {},
+                    onLoadMore = { loadMoreCalls++ },
+                    stats = null,
+                )
+            }
+        }
+        compose.onNodeWithTag("transactions-load-more").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, loadMoreCalls) }
     }
 
     private fun saveScreenshot(name: String) {

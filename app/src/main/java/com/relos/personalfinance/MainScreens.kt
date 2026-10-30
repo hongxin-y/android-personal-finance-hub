@@ -1,5 +1,6 @@
 package com.relos.personalfinance
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -58,15 +59,32 @@ internal fun HistoryTab(attempts: List<ImportAttemptEntity>, counts: DatabaseCou
             var expanded by rememberSaveable(attempt.attemptId) { mutableStateOf(false) }
             Card(
                 Modifier.fillMaxWidth().clickable { expanded = !expanded },
-                shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(17.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(providerText(attempt.providerId), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         Text(attemptStatusText(attempt.status), style = MaterialTheme.typography.bodySmall, color = if (attempt.status == ImportStatus.FAILED.name) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                        Text(if (expanded) "⌃" else "⌄", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text(attempt.fileName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("新增 ${attempt.committedEventCount} 笔 · 跳过已有 ${attempt.duplicateExistingCount} 笔", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        attempt.fileName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (expanded) Int.MAX_VALUE else 2,
+                        overflow = if (expanded) androidx.compose.ui.text.style.TextOverflow.Clip else androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    val resultText = if (attempt.status == ImportStatus.COMPLETED.name &&
+                        attempt.committedEventCount == 0 && attempt.duplicateExistingCount > 0
+                    ) {
+                        "已处理 · 无新增 · 跳过已有 ${attempt.duplicateExistingCount} 笔"
+                    } else {
+                        "新增 ${attempt.committedEventCount} 笔 · 跳过已有 ${attempt.duplicateExistingCount} 笔"
+                    }
+                    Text(resultText, style = MaterialTheme.typography.bodyMedium)
                     Text(formatTime(attempt.createdAtEpochMs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     attempt.errorMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     if (expanded) {

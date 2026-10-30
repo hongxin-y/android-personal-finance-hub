@@ -11,13 +11,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -90,19 +88,19 @@ internal fun ReconciliationSheet(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilterChip(selected = state.kind == LinkKind.REFUND, onClick = { if (!state.busy) onKind(LinkKind.REFUND) }, label = { Text("匹配退款") }, enabled = !state.busy)
-                FilterChip(selected = state.kind == LinkKind.SAME_TRANSACTION, onClick = { if (!state.busy) onKind(LinkKind.SAME_TRANSACTION) }, label = { Text("跨商户匹配") }, enabled = !state.busy)
+                ProtoChip(selected = state.kind == LinkKind.REFUND, onClick = { if (!state.busy) onKind(LinkKind.REFUND) }, label = { Text("匹配退款") }, enabled = !state.busy)
+                ProtoChip(selected = state.kind == LinkKind.SAME_TRANSACTION, onClick = { if (!state.busy) onKind(LinkKind.SAME_TRANSACTION) }, label = { Text("跨商户匹配") }, enabled = !state.busy)
             }
             Text(
                 if (state.kind == LinkKind.REFUND) "把退款与原消费关联。支持部分或多次退款，净支出归原消费月份，退款不再计为收入。"
                 else "把支付宝或微信钱包记录与招商银行扣款关联为同一笔交易。确认后显示组合来源（如「支付宝*招商银行」），只计算一次；退款入账也可同向归并。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedTextField(value = state.search, onValueChange = onSearch, enabled = !state.busy,
-                label = { Text("搜索候选商户或备注") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp))
+            ProtoTextField(value = state.search, onValueChange = onSearch, enabled = !state.busy,
+                label = { Text("搜索候选商户或备注") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ReconciliationCandidateSort.entries.forEach { option ->
-                    FilterChip(selected = state.sort == option, onClick = { if (!state.busy) onSort(option) }, label = { Text(option.label) }, enabled = !state.busy)
+                    ProtoChip(selected = state.sort == option, onClick = { if (!state.busy) onSort(option) }, label = { Text(option.label) }, enabled = !state.busy)
                 }
             }
             }

@@ -192,6 +192,24 @@ class V06RefundRecognitionTest {
     }
 
     @Test
+    fun fullRefundStatusIsAcceptedAsACompletedRefundInflow() = runBlocking {
+        val payment = outEvent("out-full-status", "80.00", "演示商店（虚构）", "2026-10-01 12:00:00")
+        val refund = inRefundEvent(
+            id = "refund-full-status",
+            amount = "80.00",
+            merchant = "演示商店（虚构）",
+            status = "已全额退款",
+            occurredAt = "2026-10-02 12:00:00",
+        )
+        insert(payment, refund)
+
+        reconciliation.confirm(LinkKind.REFUND, payment.eventId, refund.eventId)
+
+        assertEquals(1, db.dao().eventLinkCount())
+        assertEquals("0.00", summary(SummaryMode.PERSONAL).currencies.single().expenseDecimal)
+    }
+
+    @Test
     fun partialRefundNetsEightyInPersonalAndKeepsBothSidesInCashFlow() = runBlocking {
         val payment = outEvent("out-100", "100.00", "演示商店（虚构）", "2026-10-01 12:00:00")
         val refund = inRefundEvent("refund-20", "20.00", "退款-演示商店（虚构）", occurredAt = "2026-10-02 12:00:00")

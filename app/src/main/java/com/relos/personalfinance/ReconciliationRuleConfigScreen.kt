@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -108,7 +107,7 @@ private fun RuleSection(title: String, description: String, content: @Composable
 @Composable
 private fun RuleOption(label: String, description: String, selected: Boolean, onClick: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FilterChip(selected = selected, onClick = onClick, label = { Text(if (selected) "✓ $label" else label) })
+        ProtoChip(selected = selected, onClick = onClick, label = { Text(if (selected) "✓ $label" else label) })
         Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

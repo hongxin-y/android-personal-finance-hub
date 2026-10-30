@@ -100,7 +100,7 @@ object StatementParser {
         val lower = fileName.lowercase(Locale.ROOT)
         if (lower.endsWith(".pdf")) {
             if (provider != ProviderKey.CMB) throw StatementParseException("原始文件已保存；PDF 当前仅支持招商银行带文字层的交易流水，其他平台 PDF 暂不支持")
-            return CmbPdfStatementReader.read(bytes)
+            return CmbPdfRouter.read(bytes)
         }
         if (lower.endsWith(".xls")) {
             throw StatementParseException(

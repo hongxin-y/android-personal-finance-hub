@@ -15,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -91,11 +90,10 @@ internal fun RefundReviewScreen(
                         Text("自动匹配要求同平台、同币种、同标准店名，并满足时间窗与剩余额度。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("默认先选金额一致且时间最近的唯一付款；金额不同、最近距离并列或超出剩余额度的记录保留待核对。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Button(
+                    PButtonPrimary(
                         onClick = { onAutoMatch(rule) },
                         enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null,
                         modifier = Modifier.fillMaxWidth().testTag("refund-auto-match"),
-                        shape = RoundedCornerShape(14.dp),
                     ) {
                         Text(if (feed.autoMatching) "正在匹配…" else "全部自动匹配退款")
                     }
@@ -135,7 +133,7 @@ internal fun RefundReviewScreen(
             }
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Button(onClick = onConfirmAll, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, modifier = Modifier.testTag("refund-confirm-all")) { Text("一键确认全部唯一候选") }
+                    PButtonPrimary(onClick = onConfirmAll, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, modifier = Modifier.testTag("refund-confirm-all")) { Text("一键确认全部唯一候选") }
                 }
             }
             if (suggestionsExpanded) {
@@ -231,8 +229,12 @@ private fun RefundSuggestionCard(
                 Text("原记录有待复核标记。请核对原账单；本次确认只确认这组退款关系，保留原始标记。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onConfirm, enabled = enabled, modifier = Modifier.weight(1f).testTag("refund-confirm:${suggestion.payment.eventId}/${suggestion.refund.eventId}")) { Text("核对并确认") }
-                TextButton(onClick = onManual, enabled = enabled) { Text("查看其他候选") }
+                PButtonPrimary(
+                    onClick = onConfirm,
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f).testTag("refund-confirm:${suggestion.payment.eventId}/${suggestion.refund.eventId}"),
+                ) { Text("核对并确认") }
+                PButtonSecondary(onClick = onManual, enabled = enabled, modifier = Modifier.weight(1f)) { Text("查看其他候选") }
             }
         }
     }

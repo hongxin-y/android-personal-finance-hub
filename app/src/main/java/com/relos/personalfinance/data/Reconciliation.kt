@@ -69,6 +69,8 @@ data class EventLinkEntity(
     val primaryEventId: String,
     val secondaryEventId: String,
     val createdAtEpochMs: Long,
+    /** 退款关联是否已累计覆盖原付款金额；只用于“排除全额退款”筛选。 */
+    @androidx.room.ColumnInfo(defaultValue = "0") val isFullRefund: Boolean = false,
 )
 
 /**
@@ -1660,6 +1662,7 @@ class ReconciliationRepository(
             primaryEventId = primaryEventId,
             secondaryEventId = secondaryEventId,
             createdAtEpochMs = clock(),
+            isFullRefund = kind == LinkKind.REFUND && refundFullyCovers(dao, primaryEventId, primaryRow, secondaryRow),
         )
         try {
             dao.insertEventLink(link)
@@ -1987,6 +1990,27 @@ class ReconciliationRepository(
             .fold(BigDecimal.ZERO) { acc, row ->
                 acc + (ReconciliationRules.amount(row.amountDecimal) ?: BigDecimal.ZERO)
             }
+    }
+
+    /**
+     * 判断这笔新增的退款关联是否让原消费**累计退款覆盖（达到）原付款金额**，即「全额退款」。
+     *
+     * 只用于「排除已匹配退款对」筛选：全额退款的整对（原消费 + 退款）从列表/统计中隐藏，
+     * 部分退款对保留。用 BigDecimal 精确求和（SQL 里绝不做 REAL 求和），与原消费的可信金额比较；
+     * 任何一侧金额不可读时保守判定为 `false`（不隐藏）。
+     */
+    private suspend fun refundFullyCovers(
+        dao: FinanceDao,
+        primaryEventId: String,
+        primaryRow: TransactionSummaryRow,
+        secondaryRow: TransactionSummaryRow,
+    ): Boolean {
+        val existingTotal = refundedAmount(dao.refundLinksOfEvent(primaryEventId), primaryRow.currency)
+        val newAmount = ReconciliationRules.refundSecondaryAmount(secondaryRow) ?: return false
+        val gross = ReconciliationRules.refundParentAmount(primaryRow, allowNeedsReview = true)
+            ?: ReconciliationRules.refundParentAmountForExactRefundOrder(primaryRow, secondaryRow)
+            ?: return false
+        return existingTotal + newAmount >= gross
     }
 
     private fun directionLabel(direction: String): String = when (direction) {

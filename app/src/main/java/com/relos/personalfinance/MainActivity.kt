@@ -3,10 +3,13 @@ package com.relos.personalfinance
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,20 +21,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -47,12 +49,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.importer.ImportPreview
@@ -91,15 +95,22 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     val reconciliationUndoAvailable by vm.reconciliationUndoAvailable.collectAsStateWithLifecycle()
     val merchantUndoAvailable by vm.merchantUndoAvailable.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
+    val returnTab by vm.returnTab.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
     val feed = if (rawFeed.demoMode == state.demoMode && rawFeed.filters == filters) rawFeed
         else TransactionFeed(demoMode = state.demoMode, filters = filters)
+    // Hoisted scroll state for the transactions list: survives tab switches (the
+    // when(state.tab) block disposes TransactionsScreen, so its internal implicit
+    // list state would otherwise reset scroll to the top on every tab change or
+    // on "显示更多" re-emission). Lives for the whole FinanceHubApp composition.
+    val transactionsListState = rememberLazyListState()
     // Key transient sheets/dialogs by the active ledger.  This resets them
     // synchronously when entering/leaving demo mode and avoids a late effect
     // clearing a sheet immediately after the user opens it.
     var details by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
     var categoryEdit by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
     var transferEdit by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
+    var splitEdit by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
     var fxOpen by remember(state.demoMode) { mutableStateOf(false) }
     var statisticsFxOpen by remember(state.demoMode) { mutableStateOf(false) }
     var merchantConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
@@ -125,6 +136,12 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     }
     LaunchedEffect(state.notice) {
         state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() }
+    }
+
+    // v0.10 修复 P0：从统计页进入「交易明细」后，系统返回应回到统计页而不是退出 App。
+    // 明细页内若还有 ModalBottomSheet，它们会先自行消费返回事件；这里只兜底跨标签返回。
+    BackHandler(enabled = returnTab != null && state.tab == FinanceTab.TRANSACTIONS) {
+        vm.navigateBackFromTransactions()
     }
 
     Scaffold(
@@ -169,6 +186,7 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                         onCategory = { categoryEdit = it },
                         onLoadMore = vm::loadMoreTransactions,
                         onMerchantFilter = vm::filterByMerchant,
+                        listState = transactionsListState,
                         stats = visibleSummary.value,
                         statsLoading = visibleSummary.loading,
                         excludeSelfTransfers = excludeSelfTransfers,
@@ -208,6 +226,8 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
                                 statisticsFxOpen = true
                                 if (statisticsFx == null) vm.convertStatisticsCurrency("CNY")
                             },
+                            statisticsFxResult = statisticsFx?.result,
+                            onFxClear = { statisticsFxOpen = false; vm.clearStatisticsFx() },
                             onOpenMerchantConfig = { merchantConfigOpen = true },
                         )
                     }
@@ -263,15 +283,21 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
     }
     details?.let { original ->
         val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
+        val splits by remember(event.eventId, state.demoMode) {
+            vm.observeEventSplits(event.eventId)
+        }.collectAsStateWithLifecycle(initialValue = emptyList<EventAmountSplitEntity>())
         TransactionDetailsSheet(
             event,
             onDismiss = { details = null },
-            onEditCategory = { details = null; categoryEdit = event },
-            onEditSelfTransfer = { details = null; transferEdit = event },
-            onReconcile = { details = null; vm.openReconciliation(event) },
+            // 子编辑 Sheet 叠在详情之上；取消/保存后详情仍在，系统返回按层级逐层退出。
+            onEditCategory = { categoryEdit = event },
+            onEditSelfTransfer = { transferEdit = event },
+            onReconcile = { vm.openReconciliation(event) },
             explanation = recordExplanation,
             onMerchantFilter = { details = null; vm.filterByMerchant(event.merchant) },
             customCategories = customCategories,
+            existingSplits = splits,
+            onEditSplit = { splitEdit = event },
         )
     }
     categoryEdit?.let { original ->
@@ -318,6 +344,21 @@ private fun FinanceHubApp(vm: MainViewModel = viewModel()) {
             vm.setSelfTransferForMerchant(event.merchant, decision)
         })
     }
+    splitEdit?.let { original ->
+        val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
+        val splits by remember(event.eventId, state.demoMode) {
+            vm.observeEventSplits(event.eventId)
+        }.collectAsStateWithLifecycle(initialValue = emptyList<EventAmountSplitEntity>())
+        TransactionSplitSheet(
+            event = event,
+            existingSplits = splits,
+            customCategories = customCategories,
+            saving = state.categorySavingId == "splits:${event.eventId}",
+            onDismiss = { splitEdit = null },
+            onSave = { rows -> vm.saveTransactionSplits(event.eventId, rows) },
+            onRestoreWhole = { vm.saveTransactionSplits(event.eventId, emptyList()) },
+        )
+    }
     reconciliation?.takeIf { it.demoMode == state.demoMode }?.let { current ->
         ReconciliationSheet(current, vm::closeReconciliation, vm::setReconciliationKind, vm::searchReconciliation, vm::confirmReconciliation, vm::unlinkReconciliation, vm::sortReconciliation)
     }
@@ -342,14 +383,17 @@ private fun ImportTab(state: MainUiState, counts: DatabaseCounts, vm: MainViewMo
         Text("把原账单保存在手机里，整理每一笔交易。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         ContentCard {
             Text("选择账单来源", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(ProviderKey.WECHAT, ProviderKey.ALIPAY, ProviderKey.CMB).forEach { provider ->
-                    FilterChip(selected = state.provider == provider, enabled = !state.busy && state.preview == null,
-                        onClick = { vm.selectProvider(provider) }, label = { Text(provider.label) })
+                    ProtoChip(selected = state.provider == provider, enabled = !state.busy && state.preview == null,
+                        onClick = { vm.selectProvider(provider) },
+                        label = { Text(provider.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.weight(1f).testTag("import-provider-${provider.name}"),
+                    )
                 }
             }
-            Button(
-                onClick = { onPickFile(state.provider) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+            PButtonPrimary(
+                onClick = { onPickFile(state.provider) }, modifier = Modifier.fillMaxWidth(),
                 enabled = !state.busy && state.preview == null && !state.demoMode,
             ) { Text(if (state.demoMode) "退出演示后可导入个人账单" else "选择 ${state.provider.label} 账单文件") }
             Text(state.statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -357,14 +401,14 @@ private fun ImportTab(state: MainUiState, counts: DatabaseCounts, vm: MainViewMo
         state.preview?.let { PreviewCard(it, state.busy, vm) }
         ContentCard {
             Text("已保存在手机", style = MaterialTheme.typography.titleMedium)
-            Text("${counts.documents} 份账单　·　${counts.events} 笔交易记录", style = MaterialTheme.typography.bodyMedium)
+            Text("${counts.documents} 份源文件　·　${counts.events} 笔去重后交易", style = MaterialTheme.typography.bodyMedium)
             Text("当前每个平台使用一个导入账户。分类和原始账单保存在本机。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (BuildConfig.DEBUG) ContentCard {
             Text("先体验演示账本", style = MaterialTheme.typography.titleMedium)
             Text("使用虚构账单体验商户识别、分类和导入流程，个人账本单独保存。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             state.demoNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            OutlinedButton(onClick = vm::enterDemoMode, enabled = !state.busy && state.preview == null && !state.demoMode, modifier = Modifier.fillMaxWidth()) { Text("进入演示模式") }
+            PButtonSecondary(onClick = vm::enterDemoMode, enabled = !state.busy && state.preview == null && !state.demoMode, modifier = Modifier.fillMaxWidth()) { Text("进入演示模式") }
         }
         ContentCard {
             Text("支持与说明", style = MaterialTheme.typography.titleMedium)
@@ -377,7 +421,13 @@ private fun ImportTab(state: MainUiState, counts: DatabaseCounts, vm: MainViewMo
 
 @Composable
 private fun ContentCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(20.dp)) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(17.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
 }
@@ -408,7 +458,7 @@ private fun PreviewCard(preview: ImportPreview, busy: Boolean, vm: MainViewModel
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起导入提示" else "查看 ${preview.warnings.size} 条导入提示") }
             if (expanded) preview.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
-        Button(onClick = vm::confirmImport, enabled = !busy && preview.parsedCount > 0, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("确认导入") }
+        PButtonPrimary(onClick = vm::confirmImport, enabled = !busy && preview.parsedCount > 0, modifier = Modifier.fillMaxWidth()) { Text("确认导入") }
         TextButton(onClick = vm::cancelImport, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("取消，暂不导入") }
     }
 }

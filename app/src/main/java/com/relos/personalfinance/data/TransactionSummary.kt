@@ -535,9 +535,16 @@ object StatementFlowEligibility {
             // 唯一例外：招行文件没有状态列时按已发生的银行流水计入。
             return row.providerId == ProviderKey.CMB.name && status == CMB_ABSENT_STATUS
         }
+        // 退款入账的完成状态与普通支付完成状态不是同一套文案：
+        // 「已全额退款 / 已部分退款 / 退款完成 / 退款已到账」表示退款已入账，
+        // 但不能加入普通 COMPLETED_EXACT（它们也可能出现在原消费的状态列）。
+        val completedRefundInflow = direction == FlowDirection.IN &&
+            RefundRecognition.isRefund(row) &&
+            RefundRecognition.isCompletedRefundStatus(status)
         if (!isExplicitlyCompleted(status) &&
             !isWalletInflowCompleted(row, status, direction) &&
-            !isWalletOutflowCompleted(row, status, direction)
+            !isWalletOutflowCompleted(row, status, direction) &&
+            !completedRefundInflow
         ) return false
         val refundWording = status.contains("退款") || row.eventType == "REFUND"
         if (refundWording && direction != FlowDirection.IN) return false

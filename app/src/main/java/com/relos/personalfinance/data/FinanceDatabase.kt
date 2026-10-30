@@ -75,6 +75,19 @@ interface FinanceDao {
     @Query("SELECT * FROM source_documents WHERE documentId = :documentId")
     suspend fun documentById(documentId: String): SourceDocumentEntity?
 
+    @Query("SELECT * FROM source_documents WHERE providerId = :providerId ORDER BY importedAtEpochMs ASC, documentId ASC")
+    suspend fun documentsOfProvider(providerId: String): List<SourceDocumentEntity>
+
+    @Query(
+        """
+        SELECT e.* FROM normalized_events e
+        LEFT JOIN raw_records r ON r.rawId = e.rawId
+        WHERE e.documentId = :documentId OR r.documentId = :documentId
+        ORDER BY COALESCE(e.sourceRowNumber, r.rowIndex) ASC, e.eventId ASC
+        """,
+    )
+    suspend fun eventsOfDocument(documentId: String): List<NormalizedEventEntity>
+
     @Query("SELECT * FROM raw_records WHERE documentId = :documentId ORDER BY rowIndex ASC")
     suspend fun rawRecordsOf(documentId: String): List<RawRecordEntity>
 
@@ -145,7 +158,10 @@ interface FinanceDao {
         LEFT JOIN event_transfers t ON t.eventId = e.eventId
         WHERE (:providerId IS NULL OR :providerId = '' OR e.providerId = :providerId)
           AND (:categoryId IS NULL OR :categoryId = ''
-               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId)
+               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId
+               OR EXISTS (
+                   SELECT 1 FROM event_amount_splits s
+                   WHERE s.eventId = e.eventId AND s.categoryId = :categoryId))
           AND (:month IS NULL OR :month = '' OR
                CASE
                    WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
@@ -182,7 +198,10 @@ interface FinanceDao {
         LEFT JOIN event_categories m ON m.eventId = e.eventId
         WHERE (:providerId IS NULL OR :providerId = '' OR e.providerId = :providerId)
           AND (:categoryId IS NULL OR :categoryId = ''
-               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId)
+               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId
+               OR EXISTS (
+                   SELECT 1 FROM event_amount_splits s
+                   WHERE s.eventId = e.eventId AND s.categoryId = :categoryId))
           AND (:month IS NULL OR :month = '' OR
                CASE
                    WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
@@ -234,7 +253,10 @@ interface FinanceDao {
         LEFT JOIN event_transfers t ON t.eventId = e.eventId
         WHERE (:providerId IS NULL OR :providerId = '' OR e.providerId = :providerId)
           AND (:categoryId IS NULL OR :categoryId = ''
-               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId)
+               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId
+               OR EXISTS (
+                   SELECT 1 FROM event_amount_splits s
+                   WHERE s.eventId = e.eventId AND s.categoryId = :categoryId))
           AND (:month IS NULL OR :month = '' OR
                CASE
                    WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
@@ -310,7 +332,10 @@ interface FinanceDao {
                    WHERE pl.kind = 'SAME_TRANSACTION' AND pl.primaryEventId = e.eventId
                      AND pn.providerId = :providerId))
           AND (:categoryId IS NULL OR :categoryId = ''
-               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId)
+               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId
+               OR EXISTS (
+                   SELECT 1 FROM event_amount_splits s
+                   WHERE s.eventId = e.eventId AND s.categoryId = :categoryId))
           AND (:month IS NULL OR :month = '' OR
                CASE
                    WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
@@ -348,8 +373,11 @@ interface FinanceDao {
            AND (
                 :excludeReconciledRefunds = 0 OR NOT EXISTS (
                     SELECT 1 FROM event_links rr
-                    WHERE rr.kind = 'REFUND'
-                      AND (rr.primaryEventId = e.eventId OR rr.secondaryEventId = e.eventId)
+                    WHERE rr.kind = 'REFUND' AND rr.isFullRefund = 1
+                      AND (rr.primaryEventId = e.eventId OR e.eventId IN (
+                        SELECT el2.secondaryEventId FROM event_links el2
+                        WHERE el2.kind = 'REFUND' AND el2.primaryEventId = rr.primaryEventId
+                      ))
                 )
            )
            AND (
@@ -438,7 +466,10 @@ interface FinanceDao {
                    WHERE pl.kind = 'SAME_TRANSACTION' AND pl.primaryEventId = e.eventId
                      AND pn.providerId = :providerId))
           AND (:categoryId IS NULL OR :categoryId = ''
-               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId)
+               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId
+               OR EXISTS (
+                   SELECT 1 FROM event_amount_splits s
+                   WHERE s.eventId = e.eventId AND s.categoryId = :categoryId))
           AND (:month IS NULL OR :month = '' OR
                CASE
                    WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
@@ -476,8 +507,11 @@ interface FinanceDao {
            AND (
                 :excludeReconciledRefunds = 0 OR NOT EXISTS (
                     SELECT 1 FROM event_links rr
-                    WHERE rr.kind = 'REFUND'
-                      AND (rr.primaryEventId = e.eventId OR rr.secondaryEventId = e.eventId)
+                    WHERE rr.kind = 'REFUND' AND rr.isFullRefund = 1
+                      AND (rr.primaryEventId = e.eventId OR e.eventId IN (
+                        SELECT el2.secondaryEventId FROM event_links el2
+                        WHERE el2.kind = 'REFUND' AND el2.primaryEventId = rr.primaryEventId
+                      ))
                 )
            )
            AND (
@@ -595,7 +629,10 @@ interface FinanceDao {
                    WHERE pl.kind = 'SAME_TRANSACTION' AND pl.primaryEventId = e.eventId
                      AND pn.providerId = :providerId))
           AND (:categoryId IS NULL OR :categoryId = ''
-               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId)
+               OR COALESCE(m.categoryId, e.suggestedCategory) = :categoryId
+               OR EXISTS (
+                   SELECT 1 FROM event_amount_splits s
+                   WHERE s.eventId = e.eventId AND s.categoryId = :categoryId))
           AND (:month IS NULL OR :month = '' OR
                CASE
                    WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
@@ -633,8 +670,11 @@ interface FinanceDao {
            AND (
                 :excludeReconciledRefunds = 0 OR NOT EXISTS (
                     SELECT 1 FROM event_links rr
-                    WHERE rr.kind = 'REFUND'
-                      AND (rr.primaryEventId = e.eventId OR rr.secondaryEventId = e.eventId)
+                    WHERE rr.kind = 'REFUND' AND rr.isFullRefund = 1
+                      AND (rr.primaryEventId = e.eventId OR e.eventId IN (
+                        SELECT el2.secondaryEventId FROM event_links el2
+                        WHERE el2.kind = 'REFUND' AND el2.primaryEventId = rr.primaryEventId
+                      ))
                 )
            )
            AND (
@@ -880,6 +920,10 @@ interface FinanceDao {
         categoryOrigin: String,
         metadataVersion: Int,
     ): Int
+
+    /** 修复无原生流水号账单的规范化日期；原始行、指纹和事件 ID 保持不变。 */
+    @Query("UPDATE normalized_events SET occurredAtText = :occurredAtText WHERE eventId = :eventId")
+    suspend fun updateEventOccurredAt(eventId: String, occurredAtText: String): Int
 
     @Query("UPDATE normalized_events SET quality = :quality WHERE eventId IN (:eventIds)")
     suspend fun updateEventQuality(eventIds: List<String>, quality: String)
@@ -1206,6 +1250,27 @@ interface FinanceDao {
         """,
     )
     suspend fun compactRows(scanLimit: Int): List<LinkCandidateRow>
+
+    // ---- v0.6 多分类金额拆分 ----
+
+    /** 一笔交易的已保存拆分项，按位置升序（v0.6）。 */
+    @Query("SELECT * FROM event_amount_splits WHERE eventId = :eventId ORDER BY position ASC")
+    fun observeSplitsFlow(eventId: String): Flow<List<EventAmountSplitEntity>>
+
+    /** 全库拆分项（统计聚合用，按 eventId / position 排序）。 */
+    @Query("SELECT * FROM event_amount_splits ORDER BY eventId ASC, position ASC")
+    fun observeAllSplitsFlow(): Flow<List<EventAmountSplitEntity>>
+
+    /** 一键事务读取某笔交易的拆分项（原子保存后回读）。 */
+    @Query("SELECT * FROM event_amount_splits WHERE eventId = :eventId ORDER BY position ASC")
+    suspend fun splitsForEvent(eventId: String): List<EventAmountSplitEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSplits(splits: List<EventAmountSplitEntity>)
+
+    /** 清空某笔交易的全部拆分项（= 恢复单分类行为）。 */
+    @Query("DELETE FROM event_amount_splits WHERE eventId = :eventId")
+    suspend fun clearSplits(eventId: String): Int
 }
 
 @Database(
@@ -1221,9 +1286,10 @@ interface FinanceDao {
         ProviderAuthorizationEntity::class,
         EventCategoryEntity::class,
         EventTransferEntity::class,
+        EventAmountSplitEntity::class,
         EventLinkEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -1241,13 +1307,13 @@ abstract class FinanceDatabase : RoomDatabase() {
 
         fun open(context: Context, databaseName: String): FinanceDatabase =
             Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
 
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .allowMainThreadQueries()
                 .build()
     }
@@ -1389,6 +1455,7 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
             "CREATE TABLE IF NOT EXISTS `event_links` (" +
                 "`linkId` TEXT NOT NULL, `kind` TEXT NOT NULL, `primaryEventId` TEXT NOT NULL, " +
                 "`secondaryEventId` TEXT NOT NULL, `createdAtEpochMs` INTEGER NOT NULL, " +
+                "`isFullRefund` INTEGER NOT NULL DEFAULT 0, " +
                 "PRIMARY KEY(`linkId`))",
         )
         db.execSQL(
@@ -1398,6 +1465,52 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_event_links_primaryEventId` " +
                 "ON `event_links` (`primaryEventId`)",
+        )
+    }
+}
+
+/**
+ * 5 -> 6：纯加法迁移，只新建一张 `event_amount_splits` 表（+ 两个索引）。
+ *
+ * - 不改写任何既有表结构、行内容、ID、金额、方向、状态、质量、指纹、证据关联或手动分类；
+ * - 新表为空 = 全部交易保持单分类行为，因此升级后列表与统计口径与 v0.5 完全一致，**不做任何回填**；
+ * - 索引名与 [EventAmountSplitEntity] 的 `@Index` 声明逐字一致：
+ *   `(eventId)` 普通索引（查询某笔交易的拆分项）、`(eventId, position)` 唯一（拆分顺序稳定）；
+ * - 拆分项合计精确等于原始金额时才有资格参与统计；本迁移不引入任何破坏性回退路径。
+ */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // 兼容原始 v5 库：早期（未提交前的）MIGRATION_4_5 创建的 event_links 没有 isFullRefund 列，
+        // 而 EventLinkEntity 声明了它。v4→v5→v6 全链已由修复后的 MIGRATION_4_5 建出该列；
+        // 但“原始 v5 → v6”只跑本迁移，必须在未含该列时补加，否则 Room 打开时 schema 校验崩溃。
+        val eventLinksHasFullRefund = db.query(
+            "PRAGMA table_info(`event_links`)",
+        ).use { cursor ->
+            var found = false
+            while (cursor.moveToNext()) {
+                if (cursor.isNull(1)) continue
+                if (cursor.getString(1) == "isFullRefund") { found = true; break }
+            }
+            found
+        }
+        if (!eventLinksHasFullRefund) {
+            db.execSQL(
+                "ALTER TABLE `event_links` ADD COLUMN `isFullRefund` INTEGER NOT NULL DEFAULT 0",
+            )
+        }
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `event_amount_splits` (" +
+                "`splitId` TEXT NOT NULL, `eventId` TEXT NOT NULL, `categoryId` TEXT NOT NULL, " +
+                "`amountDecimal` TEXT NOT NULL, `note` TEXT NOT NULL, `position` INTEGER NOT NULL, " +
+                "`updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`splitId`))",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_event_amount_splits_eventId` " +
+                "ON `event_amount_splits` (`eventId`)",
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_event_amount_splits_eventId_position` " +
+                "ON `event_amount_splits` (`eventId`, `position`)",
         )
     }
 }

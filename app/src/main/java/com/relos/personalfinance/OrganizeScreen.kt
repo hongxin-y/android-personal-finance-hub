@@ -13,9 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,8 +98,12 @@ internal fun OrganizeScreen(
     onSameRuleSelected: (SameTransactionAutoMatchRule) -> Unit = {},
     onRefundRuleSelected: (RefundAutoMatchRule) -> Unit = {},
 ) {
-    var mode by remember { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
+    var mode by rememberSaveable { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
     Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp)) {
+            Text("交易整理", style = MaterialTheme.typography.headlineSmall)
+            Text("处理跨来源同笔、退款匹配和需要人工核对的记录。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         // 页面切换与配置入口分两层，避免用户把四个入口误认为同级 Tab。
         Row(
             // 窄屏上保留完整的二级切换项，允许横向滑动而不压缩文字。
@@ -109,7 +112,7 @@ internal fun OrganizeScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OrganizeMode.entries.forEach { candidate ->
-                FilterChip(
+                ProtoChip(
                     selected = mode == candidate,
                     onClick = { mode = candidate },
                     label = { Text(candidate.label) },
@@ -166,10 +169,10 @@ private fun SameTransactionReviewScreen(
 ) {
     var ruleDialog by remember { mutableStateOf(false) }
     var rule by remember(initialRule) { mutableStateOf(initialRule) }
-    var matchedExpanded by remember { mutableStateOf(true) }
-    var pendingExpanded by remember { mutableStateOf(true) }
-    var ambiguousExpanded by remember { mutableStateOf(true) }
-    var unmatchedExpanded by remember { mutableStateOf(true) }
+    var matchedExpanded by rememberSaveable { mutableStateOf(true) }
+    var pendingExpanded by rememberSaveable { mutableStateOf(true) }
+    var ambiguousExpanded by rememberSaveable { mutableStateOf(true) }
+    var unmatchedExpanded by rememberSaveable { mutableStateOf(true) }
     LazyColumn(
         Modifier.fillMaxSize().testTag("same-transaction-review"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
@@ -204,11 +207,10 @@ private fun SameTransactionReviewScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Button(
+                    PButtonPrimary(
                         onClick = { onAutoMatchRule(rule) },
                         enabled = !feed.loading && !feed.busy,
                         modifier = Modifier.fillMaxWidth().testTag("same-auto-match"),
-                        shape = RoundedCornerShape(14.dp),
                     ) {
                         Text(if (feed.busy) "正在匹配…" else "全部自动匹配跨商户")
                     }
@@ -269,7 +271,7 @@ private fun SameTransactionReviewScreen(
             }
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Button(onClick = onConfirmAll, enabled = !feed.busy && !feed.loading, modifier = Modifier.testTag("same-confirm-all")) { Text("一键确认全部") }
+                    PButtonPrimary(onClick = onConfirmAll, enabled = !feed.busy && !feed.loading, modifier = Modifier.testTag("same-confirm-all")) { Text("一键确认全部") }
                 }
             }
             if (pendingExpanded) {

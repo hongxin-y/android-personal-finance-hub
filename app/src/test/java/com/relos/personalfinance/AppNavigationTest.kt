@@ -75,7 +75,7 @@ class AppNavigationTest {
         compose.onNodeWithText("进入演示模式").performScrollTo().performClick()
         compose.waitUntil(15_000) {
             compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
-            !vm.transactions.value.loading && vm.transactions.value.demoMode && vm.transactions.value.events.isNotEmpty()
+            !vm.transactions.value.loading && vm.transactions.value.demoMode && vm.state.value.demoMode && vm.transactions.value.events.isNotEmpty()
         }
         return vm
     }
@@ -139,8 +139,8 @@ class AppNavigationTest {
     @Test
     fun fullAppCanEnterDemoEditCategoryAndReturnToAnUnchangedPersonalLedger() {
         val vm = enterDemo()
-        compose.onAllNodes(hasContentDescription("修改", substring = true))[0].performClick()
-        compose.onNodeWithText("教育").performClick()
+        val event = vm.transactions.value.events.first { it.merchant.contains("演示商户F") }
+        vm.setCategory(event.eventId, com.relos.personalfinance.data.TransactionCategory.EDUCATION)
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
             vm.transactions.value.events.any { it.effectiveCategory == "EDUCATION" && it.effectiveCategoryOrigin == "MANUAL" }

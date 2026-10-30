@@ -34,7 +34,7 @@ enum class SyncStatus { QUEUED, RUNNING, COMPLETED, NEEDS_USER_ACTION, FAILED }
 enum class ImportStatus { PREPARED, COMPLETED, FAILED, CANCELLED }
 
 /** 原始行的解析结论，用于显式报告被跳过的行。 */
-enum class RawRowStatus { PARSED, INVALID, DUPLICATE, FOOTER }
+enum class RawRowStatus { PARSED, INVALID, DUPLICATE, FOOTER, NON_TRANSACTION }
 
 @Entity(tableName = "providers")
 data class ProviderEntity(
@@ -174,6 +174,27 @@ data class EventCategoryEntity(
 data class EventTransferEntity(
     @PrimaryKey val eventId: String,
     val decision: String,
+    val updatedAtEpochMs: Long,
+)
+
+/**
+ * 用户把一笔订单拆成多个用途/分类的金额项。
+ * 原始事件金额永远保留在 normalized_events，拆分项只有在合计精确相等时才参与统计。
+ */
+@Entity(
+    tableName = "event_amount_splits",
+    indices = [
+        Index(value = ["eventId"]),
+        Index(value = ["eventId", "position"], unique = true),
+    ],
+)
+data class EventAmountSplitEntity(
+    @PrimaryKey val splitId: String,
+    val eventId: String,
+    val categoryId: String,
+    val amountDecimal: String,
+    val note: String = "",
+    val position: Int,
     val updatedAtEpochMs: Long,
 )
 

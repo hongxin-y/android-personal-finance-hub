@@ -10,15 +10,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,12 +60,12 @@ internal fun AutoRuleConfigScreen(
             }
             Text("规则只在本机匹配账单字段，不修改原始记录。每条规则都明确作用对象：本人互转、收入或支出；收入/支出规则还可限制生效方向。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
-                Button(onClick = {
+                PButtonPrimary(onClick = {
                     val rule = AutoRule(UUID.randomUUID().toString(), pattern = "", action = AutoRuleAction.SELF_TRANSFER)
                     localRules = localRules + rule
                     editingId = rule.id
                     draft = rule
-                }, shape = RoundedCornerShape(12.dp)) { Text("新增自定义规则") }
+                }) { Text("新增自定义规则") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TextButton(onClick = onUndo, enabled = undoAvailable) { Text("回退一步") }
@@ -87,7 +83,7 @@ internal fun AutoRuleConfigScreen(
                             Text(rule.pattern.ifBlank { "未填写匹配内容" }, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                             if (rule.description.isNotBlank()) Text(rule.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Switch(checked = rule.enabled, onCheckedChange = { checked ->
+                        ProtoSwitch(checked = rule.enabled, onCheckedChange = { checked ->
                             val updated = localRules.map { if (it.id == rule.id) it.copy(enabled = checked) else it }
                             localRules = updated
                             onSave(updated)
@@ -130,8 +126,8 @@ private fun RuleEditor(
     onDelete: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(draft.pattern, { onDraft(draft.copy(pattern = it)) }, label = { Text("匹配内容 / 正则") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(draft.description, { onDraft(draft.copy(description = it)) }, label = { Text("规则说明（可选）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        ProtoTextField(draft.pattern, { onDraft(draft.copy(pattern = it)) }, label = { Text("匹配内容 / 正则") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        ProtoTextField(draft.description, { onDraft(draft.copy(description = it)) }, label = { Text("规则说明（可选）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             RuleDropdown(draft.field.label, AutoRuleField.entries.map { it.label }) { label -> onDraft(draft.copy(field = AutoRuleField.entries.first { it.label == label })) }
             RuleDropdown(draft.matchType.label, AutoRuleMatchType.entries.map { it.label }) { label -> onDraft(draft.copy(matchType = AutoRuleMatchType.entries.first { it.label == label })) }
@@ -141,8 +137,8 @@ private fun RuleEditor(
             RuleDropdown(draft.direction.label, AutoRuleDirection.entries.map { it.label }) { label -> onDraft(draft.copy(direction = AutoRuleDirection.entries.first { it.label == label })) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onSave, enabled = draft.pattern.isNotBlank()) { Text("保存规则") }
-            TextButton(onClick = onDelete) { Text("删除") }
+            PButtonPrimary(onClick = onSave, enabled = draft.pattern.isNotBlank()) { Text("保存规则") }
+            PButtonDanger(onClick = onDelete) { Text("删除") }
         }
     }
 }
@@ -151,7 +147,7 @@ private fun RuleEditor(
 private fun RuleDropdown(label: String, options: List<String>, onSelected: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Column {
-        FilterChip(selected = true, onClick = { expanded = true }, label = { Text(label, maxLines = 1) })
+        ProtoChip(selected = true, onClick = { expanded = true }, label = { Text(label, maxLines = 1) })
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { expanded = false; onSelected(option) }) }
         }

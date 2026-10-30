@@ -40,8 +40,11 @@ import com.relos.personalfinance.data.RefundLinkRow
 import com.relos.personalfinance.data.TransactionSummaryCalculator
 import com.relos.personalfinance.data.EventTimeParser
 import com.relos.personalfinance.data.ReviewExplanation
+import com.relos.personalfinance.data.EventAmountSplitEntity
+import com.relos.personalfinance.data.AmountSplitRules
 import com.relos.personalfinance.forex.FxContribution
 import com.relos.personalfinance.forex.FxConversionResult
+import com.relos.personalfinance.forex.FxGroupAmount
 import com.relos.personalfinance.forex.HistoricalFxRepository
 import com.relos.personalfinance.demo.DemoRepository
 import com.relos.personalfinance.importer.CancelOutcome
@@ -54,6 +57,7 @@ import com.relos.personalfinance.importer.StatementReadException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -73,6 +77,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.concurrent.atomic.AtomicLong
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
@@ -214,6 +220,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _fxPanel = MutableStateFlow<FxPanelState?>(null)
     val fxPanel: StateFlow<FxPanelState?> = _fxPanel.asStateFlow()
     private var fxJob: Job? = null
+    private var fxRestoreJob: Job? = null
     private val fxSequence = AtomicLong()
     private val _recordExplanation = MutableStateFlow<RecordExplanationState?>(null)
     val recordExplanation: StateFlow<RecordExplanationState?> = _recordExplanation.asStateFlow()
@@ -233,6 +240,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _filters = MutableStateFlow(TransactionFilters())
     val filters: StateFlow<TransactionFilters> = _filters.asStateFlow()
     private val displayLimit = MutableStateFlow(200)
+    /**
+     * v0.10 从统计页跳进「交易明细」时的返回目标：非空时系统返回应回到该标签页，
+     * 而不是直接退出 App（修复「统计→分类明细→返回退出」的 P0 缺陷）。
+     */
+    private val _returnTab = MutableStateFlow<FinanceTab?>(null)
+    val returnTab: StateFlow<FinanceTab?> = _returnTab.asStateFlow()
+    /** 账单列表内点击商户/快捷筛选前的条件；系统返回时恢复，避免用户手动删除筛选 chip。 */
+    private val _transactionBackFilters = MutableStateFlow<TransactionFilters?>(null)
+    val transactionBackFilters: StateFlow<TransactionFilters?> = _transactionBackFilters.asStateFlow()
     private val _excludeSelfTransfers = MutableStateFlow(readSummaryExclusion(false))
     val excludeSelfTransfers: StateFlow<Boolean> = _excludeSelfTransfers.asStateFlow()
     private fun refundExclusionPreferenceKey(mode: Boolean) = if (mode) "exclude_reconciled_refunds_demo" else "exclude_reconciled_refunds_main"
@@ -279,6 +295,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val statisticsFxSequence = AtomicLong(0)
 
     private fun exclusionPreferenceKey(mode: Boolean) = if (mode) "exclude_self_demo" else "exclude_self_main"
+    private fun fxTargetPreferenceKey(mode: Boolean) = if (mode) "fx_target_demo" else "fx_target_main"
+    private fun readFxTarget(mode: Boolean): String? = summaryPreferences.getString(fxTargetPreferenceKey(mode), null)
+        ?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+    private fun saveFxTarget(mode: Boolean, target: String) {
+        summaryPreferences.edit().putString(fxTargetPreferenceKey(mode), target.trim().uppercase()).apply()
+    }
+    private fun clearFxTarget(mode: Boolean) {
+        summaryPreferences.edit().remove(fxTargetPreferenceKey(mode)).apply()
+    }
     private fun readSummaryExclusion(mode: Boolean) = summaryPreferences.getBoolean(exclusionPreferenceKey(mode), true)
     private fun summaryModeKey(demo: Boolean) = if (demo) "summary_mode_demo" else "summary_mode_main"
     private fun readSummaryMode(demo: Boolean) = SummaryMode.entries.firstOrNull { it.name == summaryPreferences.getString(summaryModeKey(demo), null) } ?: SummaryMode.PERSONAL
@@ -402,11 +427,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ),
             dao.availableMonthsFlow(),
         ) { events, count, months ->
-            val visible = if (exclude) events.filterNot { SelfTransferProjection.of(it).isSelf } else events
+            // 排除自转只做展示层过滤；排除已匹配退款用动态「净额 == 0」判断（兼容历史库：
+            // 旧链接没有 isFullRefund 标记，SQL 层隐藏不掉，这里按实际累计退款兜底）。
+            val visible = events.filter { ev ->
+                if (exclude && SelfTransferProjection.of(ev).isSelf) return@filter false
+                if (excludeRefunds && isRefundHoldbackHidden(ev)) return@filter false
+                true
+            }
             TransactionFeed(demoMode = mode, filters = filter, events = events, visibleEvents = visible, matchingCount = count, months = months, limit = limit, loading = false)
         }
             .onStart { emit(TransactionFeed(demoMode = mode, filters = filter, limit = limit)) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionFeed())
+
+    /**
+     * 「排除已匹配退款对」勾选时的展示层隐藏规则：
+     * - 退款行（已是某笔原消费的匹配退款）整体隐藏——它的金额已体现在原消费的净支出里；
+     * - 原消费已全额退回（净支出 == 0）整体隐藏——避免列表残留一条 0.00。
+     * 部分退款的原消费保留并显示净额（由 `displayAmount` 用 netExpenseDecimal 呈现）。
+     * 兼容历史库：旧链接没有 isFullRefund 标记，SQL 层隐藏不掉，这里按实际累计退款兜底。
+     */
+    private fun isRefundHoldbackHidden(event: EventWithProvenance): Boolean {
+        if (event.refundParentEventId != null) return true
+        val net = event.netExpenseDecimal
+        if (net != null && runCatching { BigDecimal(net).signum() == 0 }.getOrDefault(false)) return true
+        return false
+    }
 
     val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _excludeSelfTransfers, _excludeReconciledRefunds, _summaryMode) { demo, filter, exclude, excludeRefunds, mode ->
         SummarySnapshot(demo, filter, exclude, excludeRefunds, mode = mode)
@@ -458,6 +503,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         AutoRuleRegistry.replace(_autoRules.value, useFallback = !autoRulePreferences.contains("rules"))
         enrichTransactions(false)
+        // 以前成功折算过的账本，重新打开 App 时默认恢复人民币等目标币种显示。
+        scheduleFxRestore(false)
     }
 
     private fun loadAutoRules(): List<AutoRule> {
@@ -530,11 +577,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoRuleUndoAvailable.value = autoRuleUndo.isNotEmpty()
     }
 
-    fun changeFilters(filters: TransactionFilters) {
-        clearFxConversion()
+    private fun applyTransactionFilters(filters: TransactionFilters, preserveBackState: Boolean = false) {
+        if (!preserveBackState) _transactionBackFilters.value = null
+        invalidateFxConversion()
         displayLimit.value = 200
         _filters.value = filters
+        scheduleFxRestore()
     }
+
+    fun changeFilters(filters: TransactionFilters) = applyTransactionFilters(filters)
 
     /** v0.8 统计页筛选变更（同时清理统计页的历史汇率结果，避免用旧范围展示折算额）。 */
     fun changeStatisticsFilters(filters: StatisticsFilters) {
@@ -600,36 +651,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun filterByMerchant(merchant: String) {
         val trimmed = merchant.trim()
         if (trimmed.isEmpty()) return
-        changeFilters(_filters.value.copy(merchant = trimmed))
-        _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
+        if (_state.value.tab == FinanceTab.TRANSACTIONS && _filters.value.merchant != trimmed) {
+            _transactionBackFilters.value = _filters.value
+        }
+        applyTransactionFilters(_filters.value.copy(merchant = trimmed), preserveBackState = true)
+        jumpToTransactionsFrom(_state.value.tab)
     }
 
     /** v0.8 统计页跳转：带上商户条件打开交易列表（口径保持一致）。 */
     fun openTransactionsForMerchant(merchant: String) {
-        changeFilters(TransactionFilters(merchant = merchant.trim().ifBlank { null }))
-        _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
+        val statistics = _statisticsFilters.value
+        applyStatisticsDrilldownContext(statistics)
+        changeFilters(transactionFiltersFromStatistics(statistics).copy(merchant = merchant.trim().ifBlank { null }))
+        jumpToTransactionsFrom(_state.value.tab)
     }
 
     fun openTransactionsForCategory(category: String) {
         val id = category.trim().ifBlank { return }
-        changeFilters(TransactionFilters(categoryId = id))
-        _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
+        val statistics = _statisticsFilters.value
+        applyStatisticsDrilldownContext(statistics)
+        changeFilters(transactionFiltersFromStatistics(statistics).copy(categoryId = id))
+        jumpToTransactionsFrom(_state.value.tab)
     }
 
     /** 从统计热力图打开某个自然日的完整账单明细，并保留统计页的来源/方向/分类筛选。 */
     fun openTransactionsForDate(date: String, statisticsFilters: StatisticsFilters = _statisticsFilters.value) {
         val normalized = date.trim().ifBlank { return }
-        changeFilters(
-            TransactionFilters(
-                providerId = statisticsFilters.providerId,
-                categoryId = statisticsFilters.categoryId,
-                dateFrom = normalized,
-                dateTo = normalized,
-                direction = statisticsFilters.direction,
-                merchant = statisticsFilters.merchant.trim().ifBlank { null },
-            ),
+        applyStatisticsDrilldownContext(statisticsFilters)
+        changeFilters(transactionFiltersFromStatistics(statisticsFilters).copy(dateFrom = normalized, dateTo = normalized))
+        jumpToTransactionsFrom(_state.value.tab)
+    }
+
+    /** 将统计页筛选完整带入账单明细，避免下钻后悄悄扩大时间、来源或收支范围。 */
+    private fun transactionFiltersFromStatistics(filters: StatisticsFilters): TransactionFilters {
+        val range = filters.resolvedRange(LocalDate.now())
+        return TransactionFilters(
+            providerId = filters.providerId,
+            categoryId = filters.categoryId,
+            dateFrom = range?.from,
+            dateTo = range?.to,
+            direction = filters.direction,
+            merchant = filters.merchant.trim().ifBlank { null },
         )
+    }
+
+    private fun applyStatisticsDrilldownContext(filters: StatisticsFilters) {
+        _excludeSelfTransfers.value = filters.excludeSelfTransfers
+        _summaryMode.value = filters.mode
+    }
+
+    /**
+     * v0.10 进入「交易明细」页。若非交易页跳入，记录返回目标，使系统返回能回到原标签页。
+     * 从交易页自身进入（如点商户）不记录，返回仍按系统默认。
+     */
+    private fun jumpToTransactionsFrom(from: FinanceTab) {
+        if (from != FinanceTab.TRANSACTIONS) _transactionBackFilters.value = null
+        _returnTab.value = if (from != FinanceTab.TRANSACTIONS) from else _returnTab.value
         _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
+    }
+
+    /**
+     * v0.10 交易明细页的系统返回：回到进入前所在的标签页（当前为统计页），并清除返回标记。
+     * 只负责「跨标签页返回」；明细页内的抽屉按期关闭由各 ModalBottomSheet 自行处理。
+     */
+    fun navigateBackFromTransactions() {
+        val target = _returnTab.value
+        if (target != null) {
+            _returnTab.value = null
+            _transactionBackFilters.value = null
+            _state.value = _state.value.copy(tab = target)
+            return
+        }
+        val previousFilters = _transactionBackFilters.value ?: return
+        _transactionBackFilters.value = null
+        applyTransactionFilters(previousFilters, preserveBackState = true)
     }
 
     fun loadMoreTransactions() {
@@ -651,21 +746,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSummaryMode(mode: SummaryMode) {
-        clearFxConversion()
+        invalidateFxConversion()
         _summaryMode.value = mode
         summaryPreferences.edit().putString(summaryModeKey(demoMode.value), mode.name).apply()
+        scheduleFxRestore()
     }
 
-    fun clearFxConversion() {
+    private fun invalidateFxConversion() {
         fxSequence.incrementAndGet()
         fxJob?.cancel()
         _fxPanel.value = null
     }
 
+    /** 筛选或统计口径变化后，沿用上次成功的目标币种重新计算首页总额。 */
+    private fun scheduleFxRestore(mode: Boolean = demoMode.value) {
+        val target = readFxTarget(mode) ?: return
+        fxRestoreJob?.cancel()
+        fxRestoreJob = viewModelScope.launch {
+            delay(350)
+            if (demoMode.value == mode && readFxTarget(mode) == target) convertCurrency(target)
+        }
+    }
+
+    /** 用户明确切回原币种，同时关闭下次启动的默认折算。 */
+    fun clearFxConversion() {
+        fxRestoreJob?.cancel()
+        clearFxTarget(demoMode.value)
+        invalidateFxConversion()
+    }
+
     private data class FxLedgerInput(val rows: List<TransactionSummaryRow>, val refunds: List<RefundLinkRow>)
 
+    private data class StatisticsFxInput(
+        val rows: List<TransactionSummaryRow>,
+        val refunds: List<RefundLinkRow>,
+        val splits: List<EventAmountSplitEntity>,
+    )
+
+    private data class StatisticsFxRow(
+        val row: TransactionSummaryRow,
+        val contribution: FxContribution,
+    )
+
     fun convertCurrency(target: String = "CNY", forceRefresh: Boolean = false) {
-        clearFxConversion()
+        fxRestoreJob?.cancel()
+        invalidateFxConversion()
         val sequence = fxSequence.get()
         val demo = demoMode.value
         val filters = _filters.value
@@ -702,7 +827,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (fxSequence.get() == sequence) _fxPanel.value = _fxPanel.value?.copy(progress = progress)
                         }
                         refreshRequested = false
-                        if (fxSequence.get() == sequence) _fxPanel.value = FxPanelState(demo, target, loading = false, result = result)
+                        if (fxSequence.get() == sequence) {
+                            if (result.convertedCount > 0 || result.missingCount == 0) saveFxTarget(demo, result.targetCurrency)
+                            _fxPanel.value = FxPanelState(demo, target, loading = false, result = result)
+                        }
                     }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
@@ -742,13 +870,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         filters.direction, dateRange?.from, dateRange?.to, false,
                     ),
                     dao.refundLinkRowsFlow(),
-                ) { rows, refunds -> FxLedgerInput(rows, refunds) }
+                    dao.observeAllSplitsFlow(),
+                ) { rows, refunds, splits -> StatisticsFxInput(rows, refunds, splits) }
                     .distinctUntilChanged()
                     .collectLatest { input ->
                         if (statisticsFxSequence.get() == sequence) {
                             _statisticsFx.value = FxPanelState(demo, target)
                         }
-                        val contributions = withContext(Dispatchers.Default) {
+                        val prepared = withContext(Dispatchers.Default) {
                             val byParent = input.refunds.groupBy { it.primaryEventId }
                             val bySecondary = input.refunds.groupBy { it.secondaryEventId }
                             input.rows.mapIndexedNotNull { index, row ->
@@ -758,24 +887,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     listOf(row), filters.excludeSelfTransfers, refunds = relevant, mode = filters.mode,
                                 )
                                 if (one.includedCount == 0) null else one.currencies.firstOrNull()?.let { totals ->
-                                    FxContribution(
-                                        row.eventId,
-                                        EventTimeParser.parse(row.occurredAtText)?.date?.toString().orEmpty(),
-                                        totals.currency,
-                                        totals.incomeDecimal,
-                                        totals.expenseDecimal,
+                                    StatisticsFxRow(
+                                        row = row,
+                                        contribution = FxContribution(
+                                            row.eventId,
+                                            EventTimeParser.parse(row.occurredAtText)?.date?.toString().orEmpty(),
+                                            totals.currency,
+                                            totals.incomeDecimal,
+                                            totals.expenseDecimal,
+                                        ),
                                     )
                                 }
                             }
                         }
-                        val result = forexRepository.convert(contributions, target, refreshRequested) { progress ->
+                        val result = forexRepository.convert(prepared.map { it.contribution }, target, refreshRequested) { progress ->
                             if (statisticsFxSequence.get() == sequence) {
                                 _statisticsFx.value = _statisticsFx.value?.copy(progress = progress)
                             }
                         }
                         refreshRequested = false
                         if (statisticsFxSequence.get() == sequence) {
-                            _statisticsFx.value = FxPanelState(demo, target, loading = false, result = result)
+                            _statisticsFx.value = FxPanelState(
+                                demo,
+                                target,
+                                loading = false,
+                                result = addStatisticsGroupAmounts(
+                                    result,
+                                    prepared,
+                                    input.splits,
+                                    MerchantAliasStore.toMap(_merchantAliases.value),
+                                ),
+                            )
                         }
                     }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -789,6 +931,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    /**
+     * 历史汇率结果除了总计，还要按统计页的三个分组维度重新聚合；否则换算只会显示在
+     * 弹窗/汇总卡，柱状图仍然读取原币种的第一行。每个分组都只累加已成功折算的交易。
+     */
+    private fun addStatisticsGroupAmounts(
+        result: FxConversionResult,
+        rows: List<StatisticsFxRow>,
+        splits: List<EventAmountSplitEntity>,
+        merchantAliases: Map<String, String>,
+    ): FxConversionResult {
+        val splitsByEvent = splits.groupBy { it.eventId }
+        val categories = LinkedHashMap<String, BigDecimalArray>()
+        val merchants = LinkedHashMap<String, BigDecimalArray>()
+        val channels = LinkedHashMap<String, BigDecimalArray>()
+
+        fun add(map: MutableMap<String, BigDecimalArray>, key: String, income: BigDecimal, expense: BigDecimal) {
+            if (income.signum() == 0 && expense.signum() == 0) return
+            val slot = map.getOrPut(key) { BigDecimalArray() }
+            slot.income = slot.income.add(income)
+            slot.expense = slot.expense.add(expense)
+        }
+
+        rows.forEach { prepared ->
+            val eventId = prepared.row.eventId
+            val income = BigDecimal(result.convertedIncomeByEvent[eventId] ?: "0")
+            val expense = BigDecimal(result.convertedExpenseByEvent[eventId] ?: "0")
+            if (income.signum() == 0 && expense.signum() == 0) return@forEach
+            val total = AmountSplitRules.parse(prepared.row.amountDecimal)?.abs()
+            val validParts = total?.let { splitsByEvent[eventId]?.let { parts -> AmountSplitRules.validParts(prepared.row.amountDecimal, parts) } }
+            if (validParts != null && total.signum() > 0) {
+                validParts.forEach { part ->
+                    val ratio = part.amount.divide(total, java.math.MathContext.DECIMAL128)
+                    add(categories, part.categoryId.trim(), income.multiply(ratio), expense.multiply(ratio))
+                }
+            } else {
+                add(categories, prepared.row.effectiveCategory.trim().ifBlank { "UNCATEGORIZED" }, income, expense)
+            }
+            val rawMerchant = prepared.row.merchant.trim()
+            val merchant = merchantAliases[rawMerchant.lowercase()] ?: rawMerchant
+            add(merchants, merchant.ifBlank { "（未提供商户）" }, income, expense)
+            val providerLabel = ProviderKey.entries.firstOrNull { it.name == prepared.row.providerId }?.label ?: prepared.row.providerId
+            val paymentLabel = prepared.row.paymentMethod.trim().ifBlank { "未标注支付方式" }
+            add(channels, "$providerLabel · $paymentLabel", income, expense)
+        }
+
+        fun convert(map: Map<String, BigDecimalArray>): Map<String, FxGroupAmount> = map.mapValues { (_, amount) ->
+            FxGroupAmount(result.targetCurrency, fxMoney(amount.income), fxMoney(amount.expense))
+        }
+        return result.copy(
+            convertedCategoryAmounts = convert(categories),
+            convertedMerchantAmounts = convert(merchants),
+            convertedChannelAmounts = convert(channels),
+        )
+    }
+
+    private class BigDecimalArray(
+        var income: BigDecimal = BigDecimal.ZERO,
+        var expense: BigDecimal = BigDecimal.ZERO,
+    )
+
+    private fun fxMoney(value: BigDecimal): String = value.setScale(2, RoundingMode.HALF_UP).toPlainString()
 
     fun refreshRefundSuggestions(message: String? = null) {
         if (_refundReview.value.busyKey != null || _refundReview.value.autoMatching) return
@@ -1130,15 +1334,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setExcludeSelfTransfers(enabled: Boolean) {
-        clearFxConversion()
+        invalidateFxConversion()
         _excludeSelfTransfers.value = enabled
         summaryPreferences.edit().putBoolean(exclusionPreferenceKey(demoMode.value), enabled).apply()
+        scheduleFxRestore()
     }
 
     fun setExcludeReconciledRefunds(enabled: Boolean) {
-        clearFxConversion()
+        invalidateFxConversion()
         _excludeReconciledRefunds.value = enabled
         summaryPreferences.edit().putBoolean(refundExclusionPreferenceKey(demoMode.value), enabled).apply()
+        scheduleFxRestore()
     }
 
     fun setSelfTransfer(eventId: String, decision: SelfTransferDecision?) {
@@ -1262,17 +1468,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** v0.6 观察某笔交易的已保存拆分项（随演示模式切换切换数据库）。 */
+    fun observeEventSplits(eventId: String): Flow<List<EventAmountSplitEntity>> =
+        demoMode.flatMapLatest { transactionsFor(it).observeSplits(eventId) }
+
+    /**
+     * v0.6 多分类金额拆分：原子保存拆分项。
+     * [splits] 为空 = 恢复整笔单分类；否则按金额守恒校验后替换保存。
+     */
+    fun saveTransactionSplits(eventId: String, splits: List<EventAmountSplitEntity>) {
+        if (_state.value.categorySavingId != null) return
+        val mode = demoMode.value
+        _state.value = _state.value.copy(categorySavingId = "splits:$eventId")
+        viewModelScope.launch {
+            try {
+                val saved = transactionsFor(mode).saveSplits(eventId, splits)
+                if (demoMode.value == mode) _state.value = _state.value.copy(
+                    notice = when {
+                        splits.isEmpty() -> "已恢复整笔单分类"
+                        saved -> "已保存分类拆分"
+                        else -> "拆分未保存：金额合计必须等于原金额"
+                    },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (demoMode.value == mode) _state.value = _state.value.copy(
+                    notice = "拆分未保存：${error.message ?: "请重试"}",
+                )
+            } finally {
+                if (demoMode.value == mode) _state.value = _state.value.copy(categorySavingId = null)
+            }
+        }
+    }
+
     private fun enrichTransactions(mode: Boolean) {
         if (!enrichingModes.add(mode)) return
         if (demoMode.value == mode) _state.value = _state.value.copy(enrichmentBusy = true, enrichmentNotice = null)
         viewModelScope.launch {
             try {
-                val (result, repairedDirections) = withContext(Dispatchers.IO) {
+                val (result, repairedDirections, repairedCreditCardDates) = withContext(Dispatchers.IO) {
+                    val repairedDates = transactionsFor(mode).repairCmbCreditCardYears()
                     val enrichment = transactionsFor(mode).enrichStoredTransactions()
-                    enrichment to transactionsFor(mode).repairKnownDirections()
+                    val directions = transactionsFor(mode).repairKnownDirections()
+                    Triple(enrichment, directions, repairedDates)
                 }
                 if (demoMode.value == mode) _state.value = _state.value.copy(
                     enrichmentNotice = when {
+                        repairedCreditCardDates > 0 -> "已修复 $repairedCreditCardDates 笔招行信用卡交易的年份；原始账单和关联保持不变。"
                         repairedDirections > 0 -> "已按新版语义修复 $repairedDirections 笔旧记录的收支方向。"
                         result.unresolvedEvents > 0 -> "${result.unresolvedEvents} 笔交易暂未补全说明，已有记录仍保留。"
                         result.updatedEvents > 0 -> "已从原账单补全 ${result.updatedEvents} 笔交易说明。"
@@ -1307,6 +1550,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectTab(tab: FinanceTab) {
         val changed = _state.value.tab != tab
         _state.value = _state.value.copy(tab = tab)
+        // 用户主动点底部导航切换：清掉「返回统计页」的挂起目标，后续系统返回按常规处理。
+        _returnTab.value = null
+        _transactionBackFilters.value = null
         if (tab == FinanceTab.ORGANIZE && changed) {
             refreshRefundSuggestions()
             refreshSameTransactions()

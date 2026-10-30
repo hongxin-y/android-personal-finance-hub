@@ -6,15 +6,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,15 +49,20 @@ internal fun MerchantConfigScreen(
     var namesExpanded by remember { mutableStateOf(false) }
     var selectedExpanded by remember { mutableStateOf(false) }
     LazyColumn(
-        Modifier.fillMaxSize().testTag("merchant-config-screen"),
+        Modifier.fillMaxSize().imePadding().testTag("merchant-config-screen"),
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("商户配置", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-        TextButton(onClick = onUndo, enabled = undoAvailable) { Text("回退一步") }
-                TextButton(onClick = onClose) { Text("返回统计") }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("商户配置", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                    TextButton(onClick = onClose) { Text("返回统计") }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("管理统计商户别名", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = onUndo, enabled = undoAvailable) { Text("回退一步") }
+                }
             }
             Text("把同一商户的不同账单名称合并到一个统计名称。原始账单字段不改写，只影响统计分组。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -66,7 +70,7 @@ internal fun MerchantConfigScreen(
             Surface(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("手动合并", style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(canonical, { canonical = it }, label = { Text("合并后的商户名称") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("merchant-canonical-input"))
+                    ProtoTextField(canonical, { canonical = it }, label = { Text("合并后的商户名称") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("merchant-canonical-input"))
                     Row(
                         Modifier.fillMaxWidth().clickable { selectedExpanded = !selectedExpanded },
                         verticalAlignment = Alignment.CenterVertically,
@@ -86,7 +90,7 @@ internal fun MerchantConfigScreen(
                             }
                         }
                     }
-                    Button(
+                    PButtonPrimary(
                         onClick = { onMerge(canonical.ifBlank { selected.firstOrNull().orEmpty() }, selected.toList()); selected = emptySet(); canonical = "" },
                         enabled = selected.size >= 2 && canonical.isNotBlank(),
                         modifier = Modifier.fillMaxWidth().testTag("merchant-merge-selected"),
@@ -107,7 +111,7 @@ internal fun MerchantConfigScreen(
                         val suggestionKey = "${suggestion.left}|${suggestion.right}"
                         if (suggestionKey !in ignoredSuggestions) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = { onMerge(suggestion.left, listOf(suggestion.left, suggestion.right)) }, modifier = Modifier.testTag("merchant-merge-suggestion")) { Text("确认合并") }
+                                PButtonPrimary(onClick = { onMerge(suggestion.left, listOf(suggestion.left, suggestion.right)) }, modifier = Modifier.testTag("merchant-merge-suggestion")) { Text("确认合并") }
                                 TextButton(onClick = { ignoredSuggestions = ignoredSuggestions + suggestionKey }) { Text("不合并") }
                             }
                         }
@@ -125,14 +129,24 @@ internal fun MerchantConfigScreen(
                     Text(if (namesExpanded) "收起 ▲" else "展开 ▼", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
                 if (namesExpanded) {
-                    OutlinedTextField(search, { search = it }, label = { Text("搜索商户名称") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("merchant-search"))
+                    ProtoTextField(
+                        search,
+                        { search = it },
+                        label = { Text("搜索商户名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("merchant-search"),
+                    )
                 }
             }
             if (namesExpanded) {
                 val visibleNames = names.filter { search.isBlank() || it.contains(search.trim(), ignoreCase = true) }
                 items(visibleNames, key = { "merchant-name-$it" }) { name ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = name in selected, onCheckedChange = { checked -> selected = if (checked) selected + name else selected - name })
+                    val checked = name in selected
+                    Row(
+                        Modifier.fillMaxWidth().clickable { selected = if (checked) selected - name else selected + name },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = null)
                         Text(name, Modifier.weight(1f))
                     }
                 }

@@ -290,7 +290,7 @@ data class ProtoSheetScope(
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun ProtoSheet(
-    onDismissRequest: () -> Unit,
+    scope: ProtoSheetScope = ProtoSheetScope(onDismiss = {}),
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     title: @Composable () -> Unit,
@@ -298,7 +298,7 @@ fun ProtoSheet(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
+        onDismissRequest = scope.onDismiss,
         modifier = modifier,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = containerColor,

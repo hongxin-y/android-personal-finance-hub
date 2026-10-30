@@ -276,46 +276,118 @@ class TransactionRepository(
     }
 
     /**
+     * 一次招行信用卡年份修复的结果，字段名是 UI/协调者依赖的契约，不要改名。
+     *
+     * 目的：把此前「静默跳过」的全部分支变成可查询的计数，避免失败/跳过/无法匹配
+     * 的历史记录完全不可见（错误发生却没人知道）。
+     */
+    data class CreditCardYearRepairReport(
+        /** 实际把 happenedAt 更新成正确年份的事件数（旧版返回值）。 */
+        val repairedEvents: Int = 0,
+        /** 原文件缺失/过大/哈希不符而无法读取的文档数。 */
+        val documentsUnreadable: Int = 0,
+        /** 原文件可读但解析失败（含抛出异常）的文档数。 */
+        val documentsParseFailed: Int = 0,
+        /** 已解析但不是「信用卡」型对账单而整体跳过的文档数。 */
+        val documentsNotCreditCard: Int = 0,
+        /** 存在原生流水号、或没有原始行号而无法定位原始行的只读跳过事件数。 */
+        val eventsNoSourceRow: Int = 0,
+        /** 对应行号在源账单里不是唯一候选（缺失或歧义）而无法匹配的事件数。 */
+        val eventsUnmatched: Int = 0,
+        /** 候选唯一但财务语义（类型/方向/币种/状态/金额）不一致而拒绝改写的跳过事件数。 */
+        val eventsFieldMismatch: Int = 0,
+    ) {
+        /** 供 UI 快速判断「是否有需要关注的失败/跳过」。 */
+        val hasDiagnostics: Boolean get() =
+            documentsUnreadable > 0 || documentsParseFailed > 0 || eventsNoSourceRow > 0 ||
+                eventsUnmatched > 0 || eventsFieldMismatch > 0
+    }
+
+    /**
      * 修复早期招行信用卡 PDF 导入把 MM/DD 强行补成固定年份的问题。
      *
      * 信用卡 PDF 没有原生流水号，事件指纹使用「源文件哈希 + 原始行号」，因此可以在校验
      * 原文件哈希、平台、金额、方向、币种、类型和状态都一致后，只更新规范化日期。原始行、
      * 原始文件、事件 ID、指纹和用户分类/关联均不改写。无法读取原文件或行无法唯一对应时跳过。
+     *
+     * 返回 [CreditCardYearRepairReport]，把不能再静默忽略的失败/跳过/无法匹配分支全部计数，
+     * 供上层生成可查询的诊断信息（memory 中带文档名与行号提示）。历史修复不因诊断而改变行为——
+     * 依旧只在语义完全一致时才改写日期，绝不猜。
      */
-    suspend fun repairCmbCreditCardYears(): Int = withContext(Dispatchers.IO) {
+    suspend fun repairCmbCreditCardYears(): CreditCardYearRepairReport = withContext(Dispatchers.IO) {
         enrichmentMutex.withLock {
             val dao = database.dao()
-            var repaired = 0
+            var repairedEvents = 0
+            var documentsUnreadable = 0
+            var documentsParseFailed = 0
+            var documentsNotCreditCard = 0
+            var eventsNoSourceRow = 0
+            var eventsUnmatched = 0
+            var eventsFieldMismatch = 0
             for (document in dao.documentsOfProvider(ProviderKey.CMB.name)) {
                 coroutineContext.ensureActive()
-                val bytes = readVerifiedBytes(document) ?: continue
+                val bytes = readVerifiedBytes(document)
+                if (bytes == null) {
+                    // 文件缺失/超大/哈希不符：这是最常见的数据缺失原因，必须记录而非静默。
+                    documentsUnreadable++
+                    continue
+                }
                 val parsed = runCatching {
                     StatementParser.parse(ProviderKey.CMB, document.fileName, bytes)
-                }.getOrNull() ?: continue
-                if (!parsed.delimiterLabel.contains("信用卡")) continue
+                }.getOrNull()
+                if (parsed == null) {
+                    // 文件可读但解析失败（损坏/不支持的版本）。
+                    documentsParseFailed++
+                    continue
+                }
+                if (!parsed.delimiterLabel.contains("信用卡")) {
+                    // 不是信用卡型账单，不在本修复范围内，整体跳过。
+                    documentsNotCreditCard++
+                    continue
+                }
                 val byRow = parsed.events.groupBy { it.sourceRowNumber }
                 val stored = dao.eventsOfDocument(document.documentId)
                 database.withTransaction {
                     stored.forEach { event ->
-                        if (event.nativeId != null) return@forEach
-                        val rowNumber = event.sourceRowNumber ?: return@forEach
-                        val candidate = byRow[rowNumber].orEmpty().singleOrNull() ?: return@forEach
+                        if (event.nativeId != null || event.sourceRowNumber == null) {
+                            eventsNoSourceRow++
+                            return@forEach
+                        }
+                        val rowNumber = event.sourceRowNumber
+                        val candidate = byRow[rowNumber].orEmpty().singleOrNull()
+                        if (candidate == null) {
+                            // 该行号在源账单里缺失或歧义（不唯一），无法可靠对应，保持原样。
+                            eventsUnmatched++
+                            return@forEach
+                        }
                         if (event.eventType != candidate.eventType ||
                             event.direction != candidate.direction ||
                             event.currency != candidate.currency ||
                             event.status != candidate.status ||
                             EventIdentity.canonicalAmount(event.amountDecimal) !=
                             EventIdentity.canonicalAmount(candidate.amountDecimal)
-                        ) return@forEach
+                        ) {
+                            // 财务语义不一致：绝不把日期贴到语义不同的交易上。
+                            eventsFieldMismatch++
+                            return@forEach
+                        }
                         if (event.occurredAtText != candidate.occurredAtText &&
                             dao.updateEventOccurredAt(event.eventId, candidate.occurredAtText) == 1
                         ) {
-                            repaired++
+                            repairedEvents++
                         }
                     }
                 }
             }
-            repaired
+            CreditCardYearRepairReport(
+                repairedEvents = repairedEvents,
+                documentsUnreadable = documentsUnreadable,
+                documentsParseFailed = documentsParseFailed,
+                documentsNotCreditCard = documentsNotCreditCard,
+                eventsNoSourceRow = eventsNoSourceRow,
+                eventsUnmatched = eventsUnmatched,
+                eventsFieldMismatch = eventsFieldMismatch,
+            )
         }
     }
 

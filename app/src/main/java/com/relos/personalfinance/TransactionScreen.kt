@@ -780,68 +780,71 @@ internal fun TransactionDetailsSheet(
     /** v0.6 打开分类拆分编辑（为空时只在存在拆分项时提示、不提供入口）。 */
     onEditSplit: (() -> Unit)? = null,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            CategoryAvatar(TransactionCategory.fromId(event.effectiveCategory), Modifier.align(Alignment.CenterHorizontally))
-            Text(TransactionPresentation.title(event), Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.titleLarge)
-            Text(TransactionPresentation.amount(event), Modifier.align(Alignment.CenterHorizontally), fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
-            Text(event.status, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            PButtonPrimary(onClick = onEditSelfTransfer, modifier = Modifier.fillMaxWidth()) { Text(if (event.selfTransferDecision == "SELF") "修改自己转账标记" else "标记自己转账（本人互转）") }
-            TransactionPresentation.refundLabel(event)?.let { Text(it, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
-            event.netExpenseDecimal?.let { DetailLine("净支出", TransactionPresentation.currencyAmount(it, event.currency)) }
-            if (event.refundParentEventId != null) {
-                PButtonPrimary(onClick = onReconcile, modifier = Modifier.fillMaxWidth()) {
-                    Text("查看对应原付款与退款")
-                }
-            } else if (event.refundTotalDecimal != "0.00") {
-                PButtonPrimary(onClick = onReconcile, modifier = Modifier.fillMaxWidth()) {
-                    Text("查看对应退款明细")
-                }
+    ProtoSheet(
+        scope = ProtoSheetScope(onDismiss = onDismiss),
+        title = { Text(TransactionPresentation.title(event), style = MaterialTheme.typography.titleLarge) },
+        foot = {
+            PButtonSecondary(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("返回交易列表") }
+        },
+    ) {
+        CategoryAvatar(TransactionCategory.fromId(event.effectiveCategory), Modifier.align(Alignment.CenterHorizontally))
+        Text(TransactionPresentation.amount(event), Modifier.align(Alignment.CenterHorizontally), fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+        Text(event.status, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TransactionPresentation.refundLabel(event)?.let { Text(it, Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+        event.netExpenseDecimal?.let { DetailLine("净支出", TransactionPresentation.currencyAmount(it, event.currency)) }
+        if (event.refundParentEventId != null) {
+            PButtonSecondary(onClick = onReconcile, modifier = Modifier.fillMaxWidth()) { Text("查看对应原付款与退款") }
+        } else if (event.refundTotalDecimal != "0.00") {
+            PButtonSecondary(onClick = onReconcile, modifier = Modifier.fillMaxWidth()) { Text("查看对应退款明细") }
+        }
+        if (explanation?.eventId == event.eventId) {
+            Text(if (explanation.loading) "正在核对记录说明…" else explanation.value?.title ?: "记录说明", style = MaterialTheme.typography.titleSmall)
+            explanation.value?.reasons?.forEach { reason -> Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        CapitalTransferRules.reason(event)?.let { reason -> Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        DetailLine("分类", categoryLabelOf(event.effectiveCategory, customCategories))
+        if (existingSplits.isNotEmpty() || onEditSplit != null) {
+            val splitSummary = existingSplits.takeIf { it.isNotEmpty() }?.joinToString("、") { part ->
+                "${categoryLabelOf(part.categoryId, customCategories)} ${AmountSplitRules.format(AmountSplitRules.parse(part.amountDecimal) ?: BigDecimal.ZERO)}"
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            if (explanation?.eventId == event.eventId) {
-                Text(if (explanation.loading) "正在核对记录说明…" else explanation.value?.title ?: "记录说明", style = MaterialTheme.typography.titleSmall)
-                explanation.value?.reasons?.forEach { reason -> Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-            CapitalTransferRules.reason(event)?.let { reason -> Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
-            OutlinedButton(onClick = onReconcile, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("交易整理 · 跨来源与退款") }
-            DetailLine("分类", categoryLabelOf(event.effectiveCategory, customCategories), onClick = onEditCategory)
-            if (existingSplits.isNotEmpty() || onEditSplit != null) {
-                val splitSummary = existingSplits.takeIf { it.isNotEmpty() }?.joinToString("、") { part ->
-                    "${categoryLabelOf(part.categoryId, customCategories)} ${AmountSplitRules.format(AmountSplitRules.parse(part.amountDecimal) ?: BigDecimal.ZERO)}"
-                }
-                DetailLine(
-                    "分类拆分",
-                    if (splitSummary != null) splitSummary else "点击拆分到多个分类",
-                    onClick = onEditSplit,
-                )
-            }
-            DetailLine("分类来源", when (event.effectiveCategoryOrigin) { "MANUAL" -> "手动设置"; "BILL" -> "账单提供"; "RULE" -> "本地规则建议，可修改"; else -> "尚未分类" })
-            DetailLine("本人互转标记", when (event.selfTransferDecision) {
-                "SELF" -> "已确认为本人账户互转"
-                "NOT_SELF" -> "已确认为非本人互转"
-                else -> SelfTransferProjection.of(event).let { status ->
-                    if (status.isSelf) "本人互转" else status.label
-                } ?: if (SelfTransferRules.suggestion(event) != null) "疑似本人互转，待你确认" else "未标记，点击设置"
-            }, onClick = onEditSelfTransfer)
-            DetailLine("交易时间", event.occurredAtText)
-            DetailLine("平台", TransactionPresentation.sourceLabel(event))
-            if (event.merchant.isNotBlank()) DetailLine("交易对方", event.merchant)
-            if (event.product.isNotBlank()) DetailLine("商品或用途", event.product)
-            if (event.note.isNotBlank()) DetailLine("备注", event.note)
-            if (event.paymentMethod.isNotBlank()) DetailLine("支付方式", event.paymentMethod)
-            if (event.transactionType.isNotBlank()) DetailLine("交易类型", event.transactionType)
-            if (event.sourceCategory.isNotBlank()) DetailLine("账单分类", event.sourceCategory)
-            if (onMerchantFilter != null && event.merchant.isNotBlank()) {
-                PButtonPrimary(
-                    onClick = onMerchantFilter,
-                    modifier = Modifier.fillMaxWidth().testTag("detail-merchant-filter"),
-                ) { Text("只看该商户（${event.merchant}）") }
-            }
-            if (event.quality == DataQuality.NEEDS_REVIEW.name) {
-                Text("原始复核标记保留。若为退款，可先确认退款与付款关系；修改用途分类不会改变原始收支或自动删除记录。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-            }
-            PButtonPrimary(onClick = onEditCategory, modifier = Modifier.fillMaxWidth()) { Text("修改分类标签") }
+            DetailLine(
+                "分类拆分",
+                if (splitSummary != null) splitSummary else "未拆分",
+            )
+        }
+        DetailLine("分类来源", when (event.effectiveCategoryOrigin) { "MANUAL" -> "手动设置"; "BILL" -> "账单提供"; "RULE" -> "本地规则建议，可修改"; else -> "尚未分类" })
+        DetailLine("本人互转标记", when (event.selfTransferDecision) {
+            "SELF" -> "已确认为本人账户互转"
+            "NOT_SELF" -> "已确认为非本人互转"
+            else -> SelfTransferProjection.of(event).let { status ->
+                if (status.isSelf) "本人互转" else status.label
+            } ?: if (SelfTransferRules.suggestion(event) != null) "疑似本人互转，待你确认" else "未标记"
+        })
+        DetailLine("交易时间", event.occurredAtText)
+        DetailLine("平台", TransactionPresentation.sourceLabel(event))
+        if (event.merchant.isNotBlank()) DetailLine("交易对方", event.merchant)
+        if (event.product.isNotBlank()) DetailLine("商品或用途", event.product)
+        if (event.note.isNotBlank()) DetailLine("备注", event.note)
+        if (event.paymentMethod.isNotBlank()) DetailLine("支付方式", event.paymentMethod)
+        if (event.transactionType.isNotBlank()) DetailLine("交易类型", event.transactionType)
+        if (event.sourceCategory.isNotBlank()) DetailLine("账单分类", event.sourceCategory)
+        if (event.quality == DataQuality.NEEDS_REVIEW.name) {
+            Text("原始复核标记保留。若为退款，可先确认退款与付款关系；修改用途分类不会改变原始收支或自动删除记录。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("编辑这笔交易", style = MaterialTheme.typography.titleSmall)
+        PButtonSecondary(onClick = onEditCategory, modifier = Modifier.fillMaxWidth()) { Text("修改分类与 Apply for") }
+        if (existingSplits.isNotEmpty() || onEditSplit != null) {
+            PButtonSecondary(onClick = onEditSplit ?: { }, modifier = Modifier.fillMaxWidth()) { Text("分类金额拆分") }
+        }
+        PButtonSecondary(onClick = onEditSelfTransfer, modifier = Modifier.fillMaxWidth()) { Text("标记本人互转") }
+        PButtonSecondary(onClick = onReconcile, modifier = Modifier.fillMaxWidth()) { Text("交易整理 · 跨来源与退款") }
+        if (onMerchantFilter != null && event.merchant.isNotBlank()) {
+            PButtonSecondary(
+                onClick = onMerchantFilter,
+                modifier = Modifier.fillMaxWidth().testTag("detail-merchant-filter"),
+            ) { Text("只看该商户（${event.merchant}）") }
         }
     }
 }
@@ -915,41 +918,41 @@ internal fun CategoryPickerSheet(
             bulkDialogOpen = true
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
-            Text("修改分类", style = MaterialTheme.typography.titleLarge)
-            onSelfTransfer?.let { onMark ->
-                OutlinedButton(onClick = onMark, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) { Text("自己转账：设置统计标记") }
-            }
-            Text(TransactionPresentation.title(event), Modifier.padding(top = 4.dp, bottom = 20.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            EditScopeSelector(
-                scope = applyScope,
-                onScope = { applyScope = it; pendingSelection = null; bulkDialogOpen = false },
-                merchant = event.merchant.trim().takeIf { it.isNotEmpty() },
-                category = event.effectiveCategory.takeIf { it.isNotBlank() }?.let { categoryLabelOf(it, customCategories) },
-                enabledMerchant = onSelectForMerchant != null,
-                enabledCategory = onSelectForCategory != null,
-            )
-            LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(TransactionCategory.entries) { category ->
-                    val selected = category.name == event.effectiveCategory
-                    Surface(onClick = { requestSelection(category.name) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
-                        Text(category.label + if (selected) " ✓" else "", Modifier.padding(vertical = 16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-                items(customCategories) { category ->
-                    val selected = category.id == event.effectiveCategory
-                    Surface(onClick = { requestSelection(category.id) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
-                        Text(category.label + if (selected) " ✓" else "", Modifier.padding(vertical = 16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-            if (onCreateCustomCategory != null) {
-                OutlinedButton(onClick = { customDraft = ""; customDialogOpen = true }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), shape = RoundedCornerShape(14.dp)) { Text("＋ 新增自定义标签") }
-            }
-            TextButton(onClick = { requestSelection("") }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("恢复账单 / 自动分类") }
-            Text("手动分类只修改用途标签，原始账单和金额保持不变。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    ProtoSheet(
+        scope = ProtoSheetScope(onDismiss = onDismiss),
+        title = { Text("修改分类", style = MaterialTheme.typography.titleLarge) },
+    ) {
+        onSelfTransfer?.let { onMark ->
+            PButtonSecondary(onClick = onMark, modifier = Modifier.fillMaxWidth()) { Text("自己转账：设置统计标记") }
         }
+        Text(TransactionPresentation.title(event), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        EditScopeSelector(
+            scope = applyScope,
+            onScope = { applyScope = it; pendingSelection = null; bulkDialogOpen = false },
+            merchant = event.merchant.trim().takeIf { it.isNotEmpty() },
+            category = event.effectiveCategory.takeIf { it.isNotBlank() }?.let { categoryLabelOf(it, customCategories) },
+            enabledMerchant = onSelectForMerchant != null,
+            enabledCategory = onSelectForCategory != null,
+        )
+        LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(TransactionCategory.entries) { category ->
+                val selected = category.name == event.effectiveCategory
+                Surface(onClick = { requestSelection(category.name) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                    Text(category.label + if (selected) " ✓" else "", Modifier.padding(vertical = 16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+                }
+            }
+            items(customCategories) { category ->
+                val selected = category.id == event.effectiveCategory
+                Surface(onClick = { requestSelection(category.id) }, shape = RoundedCornerShape(14.dp), color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                    Text(category.label + if (selected) " ✓" else "", Modifier.padding(vertical = 16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (onCreateCustomCategory != null) {
+            PButtonSecondary(onClick = { customDraft = ""; customDialogOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("＋ 新增自定义标签") }
+        }
+        PButtonQuiet(onClick = { requestSelection("") }, modifier = Modifier.fillMaxWidth()) { Text("恢复账单 / 自动分类") }
+        Text("手动分类只修改用途标签，原始账单和金额保持不变。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (customDialogOpen && onCreateCustomCategory != null) {
         AlertDialog(
@@ -1174,8 +1177,9 @@ internal fun TransactionSplitSheet(
         if (dirty) discardConfirm = true else onDismiss()
     }
 
-    ModalBottomSheet(onDismissRequest = ::requestDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    ProtoSheet(
+        scope = ProtoSheetScope(onDismiss = ::requestDismiss),
+        title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("分类拆分", style = MaterialTheme.typography.titleLarge)
@@ -1187,46 +1191,8 @@ internal fun TransactionSplitSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-
-            if (total == null || total.signum() <= 0) {
-                Text("该笔交易金额无法解析，无法拆分。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-            }
-
-            drafts.forEachIndexed { index, draft ->
-                SplitRow(
-                    index = index,
-                    draft = draft,
-                    customCategories = customCategories,
-                    onCategory = { id -> dirty = true; drafts[index] = drafts[index].withCategory(id) },
-                    onAmount = { text -> dirty = true; drafts[index] = drafts[index].withAmount(text.filter { c -> c.isDigit() || c == '.' }.take(14)) },
-                    onRemove = { dirty = true; drafts.removeAt(index) },
-                )
-            }
-
-            TextButton(
-                onClick = { dirty = true; drafts.add(SplitDraft(nextKey++, "", "")) },
-                enabled = drafts.size < TransactionCategory.entries.size + customCategories.size,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("＋ 添加分类") }
-
-            val remainingColor = when {
-                remaining == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                remaining.signum() < 0 -> MaterialTheme.colorScheme.error
-                remaining.signum() > 0 -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            Text(
-                when {
-                    remaining == null -> "原金额无法解析"
-                    remaining.signum() > 0 -> "剩余待分配 ${AmountSplitRules.format(remaining)}"
-                    remaining.signum() < 0 -> "已超出原金额 ${AmountSplitRules.format(remaining.abs())}"
-                    else -> "已分配完成，金额合计 = 原金额"
-                },
-                modifier = Modifier.fillMaxWidth().testTag("split-remaining"),
-                style = MaterialTheme.typography.bodySmall,
-                color = remainingColor,
-            )
-
+        },
+        foot = {
             PButtonPrimary(
                 onClick = {
                     onSave(
@@ -1256,8 +1222,47 @@ internal fun TransactionSplitSheet(
                 ) { Text("恢复整笔单分类") }
                 TextButton(onClick = ::requestDismiss, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) { Text("放弃", color = MaterialTheme.colorScheme.primary) }
             }
-            Text("拆分只用于分类统计展示，原始账单/金额/记录保持不变。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        },
+    ) {
+        if (total == null || total.signum() <= 0) {
+            Text("该笔交易金额无法解析，无法拆分。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         }
+
+        drafts.forEachIndexed { index, draft ->
+            SplitRow(
+                index = index,
+                draft = draft,
+                customCategories = customCategories,
+                onCategory = { id -> dirty = true; drafts[index] = drafts[index].withCategory(id) },
+                onAmount = { text -> dirty = true; drafts[index] = drafts[index].withAmount(text.filter { c -> c.isDigit() || c == '.' }.take(14)) },
+                onRemove = { dirty = true; drafts.removeAt(index) },
+            )
+        }
+
+        TextButton(
+            onClick = { dirty = true; drafts.add(SplitDraft(nextKey++, "", "")) },
+            enabled = drafts.size < TransactionCategory.entries.size + customCategories.size,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("＋ 添加分类") }
+
+        val remainingColor = when {
+            remaining == null -> MaterialTheme.colorScheme.onSurfaceVariant
+            remaining.signum() < 0 -> MaterialTheme.colorScheme.error
+            remaining.signum() > 0 -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        Text(
+            when {
+                remaining == null -> "原金额无法解析"
+                remaining.signum() > 0 -> "剩余待分配 ${AmountSplitRules.format(remaining)}"
+                remaining.signum() < 0 -> "已超出原金额 ${AmountSplitRules.format(remaining.abs())}"
+                else -> "已分配完成，金额合计 = 原金额"
+            },
+            modifier = Modifier.fillMaxWidth().testTag("split-remaining"),
+            style = MaterialTheme.typography.bodySmall,
+            color = remainingColor,
+        )
+        Text("拆分只用于分类统计展示，原始账单/金额/记录保持不变。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
     if (restoreDialog) {

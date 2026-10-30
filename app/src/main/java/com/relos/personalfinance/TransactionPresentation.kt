@@ -96,17 +96,31 @@ internal object TransactionPresentation {
         return "$currency$number"
     }
 
+    /** 规范化日期（yyyy-MM-dd）的年份；无法解析返回 null。 */
+    private fun yearOrNull(text: String): Int? = runCatching {
+        LocalDate.parse(text.replace('/', '-').take(10)).year
+    }.getOrNull()
+
+    /** 列表行时间：默认 MM/dd HH:mm；与今年不同年份时带上前缀年份（如 2024/12/31 18:00）。 */
     fun shortTime(text: String): String {
         val normal = text.replace('/', '-')
-        return if (normal.length >= 16 && normal[4] == '-' && normal[7] == '-') {
-            "${normal.substring(5, 7)}/${normal.substring(8, 10)} ${normal.substring(11, 16)}"
-        } else if (normal.length == 10 && normal[4] == '-') normal.substring(5).replace('-', '/')
-        else text
+        return when {
+            normal.length >= 16 && normal[4] == '-' && normal[7] == '-' -> {
+                val compact = "${normal.substring(5, 7)}/${normal.substring(8, 10)} ${normal.substring(11, 16)}"
+                val year = yearOrNull(normal.substring(0, 10))
+                val thisYear = LocalDate.now().year
+                if (year != null && year != thisYear) "${normal.substring(0, 4)}/$compact" else compact
+            }
+            normal.length == 10 && normal[4] == '-' -> normal.substring(5).replace('-', '/')
+            else -> text
+        }
     }
 
     fun dayKey(text: String): String = text.replace('/', '-').take(10)
+
+    /** 列表日期分组标题：始终带年份（如「2024年12月31日 周二」），跨年变化一目了然。 */
     fun dayLabel(text: String): String = runCatching {
-        LocalDate.parse(dayKey(text)).format(DateTimeFormatter.ofPattern("M月d日  EEEE", Locale.SIMPLIFIED_CHINESE))
+        LocalDate.parse(dayKey(text)).format(DateTimeFormatter.ofPattern("yyyy年M月d日  EEEE", Locale.SIMPLIFIED_CHINESE))
     }.getOrDefault(dayKey(text))
 
     fun meaningful(text: String): String = text.trim().takeUnless { it in setOf("", "/", "-", "--", "无", "未知", "N/A") }.orEmpty()

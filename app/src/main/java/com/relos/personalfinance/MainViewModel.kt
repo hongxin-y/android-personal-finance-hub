@@ -1514,13 +1514,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     Triple(enrichment, directions, repairedDates)
                 }
                 if (demoMode.value == mode) _state.value = _state.value.copy(
-                    enrichmentNotice = when {
-                        repairedCreditCardDates > 0 -> "已修复 $repairedCreditCardDates 笔招行信用卡交易的年份；原始账单和关联保持不变。"
-                        repairedDirections > 0 -> "已按新版语义修复 $repairedDirections 笔旧记录的收支方向。"
-                        result.unresolvedEvents > 0 -> "${result.unresolvedEvents} 笔交易暂未补全说明，已有记录仍保留。"
-                        result.updatedEvents > 0 -> "已从原账单补全 ${result.updatedEvents} 笔交易说明。"
-                        else -> null
-                    },
+                    enrichmentNotice = buildString {
+                        val d = repairedCreditCardDates
+                        if (d.repairedEvents > 0) {
+                            append("已修复 ${d.repairedEvents} 笔招行信用卡交易的年份；原始账单和关联保持不变。")
+                        }
+                        if (d.repairedEvents == 0 && repairedDirections > 0) {
+                            append("已按新版语义修复 $repairedDirections 笔旧记录的收支方向。")
+                        }
+                        if (d.repairedEvents == 0 && repairedDirections == 0 && result.unresolvedEvents > 0) {
+                            append("${result.unresolvedEvents} 笔交易暂未补全说明，已有记录仍保留。")
+                        }
+                        if (d.repairedEvents == 0 && repairedDirections == 0 && result.unresolvedEvents == 0 && result.updatedEvents > 0) {
+                            append("已从原账单补全 ${result.updatedEvents} 笔交易说明。")
+                        }
+                        if (d.hasDiagnostics) {
+                            append("招行年份复查：${d.documentsUnreadable} 个账单不可读，${d.documentsParseFailed} 个解析失败，${d.documentsNotCreditCard} 个非信用卡账单，${d.eventsNoSourceRow} 笔无源行，${d.eventsUnmatched} 笔无法匹配，${d.eventsFieldMismatch} 笔语义不符。")
+                        }
+                    }.ifBlank { null },
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled

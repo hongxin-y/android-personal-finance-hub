@@ -65,7 +65,7 @@ class CmbCreditCardStatementTest {
             assertEquals(1, database.dao().updateEventOccurredAt(original.eventId, wrong))
 
             val repaired = TransactionRepository(database).repairCmbCreditCardYears()
-            assertEquals(1, repaired)
+            assertEquals(1, repaired.repairedEvents)
             assertEquals(correct, database.dao().eventById(original.eventId)?.occurredAtText)
         } finally {
             database.close()

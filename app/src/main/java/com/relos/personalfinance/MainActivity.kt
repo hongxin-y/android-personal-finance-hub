@@ -246,6 +246,8 @@ private fun FinanceHubApp(
                         viewOptions = viewOptions,
                         onViewOptions = vm::setViewOptions,
                         diagnosticDetail = state.enrichmentNotice,
+                        // v0.13.2：拆分交易在行内显示多个分类标签（拆分才是分类维度的事实来源）。
+                        splitsByEvent = feed.splitsByEvent,
                     )
                     FinanceTab.STATISTICS -> if (merchantConfigOpen) {
                         MerchantConfigScreen(

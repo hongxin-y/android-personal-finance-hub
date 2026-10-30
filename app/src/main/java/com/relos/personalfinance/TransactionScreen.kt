@@ -9,6 +9,8 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -84,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import com.relos.personalfinance.data.DataQuality
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.EventAmountSplitEntity
+import com.relos.personalfinance.data.AmountSplitPart
 import com.relos.personalfinance.data.AmountSplitRules
 import com.relos.personalfinance.data.CustomCategory
 import com.relos.personalfinance.data.CategoryBulkPreview
@@ -240,6 +243,8 @@ internal fun TransactionsScreen(
     onViewOptions: (LedgerViewOptions) -> Unit = {},
     /** 后台修复/复查诊断详情：首屏只显示一行摘要，详情按需展开（审计 L-09 / L-04）。 */
     diagnosticDetail: String? = null,
+    /** v0.13.2：金额守恒的多分类拆分；交易行据此显示多个分类标签而不是原始分类。 */
+    splitsByEvent: Map<String, List<AmountSplitPart>> = emptyMap(),
 ) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var compact by rememberSaveable { mutableStateOf(false) }
@@ -743,6 +748,7 @@ fun ActiveFilterChip(label: String, testTag: String, onClick: () -> Unit) {
                                 summaryMode = summaryMode,
                                 customCategories = customCategories,
                                 fxResult = fxResult,
+                                splitParts = splitsByEvent[event.eventId].orEmpty(),
                             )
                         }
                     }
@@ -757,6 +763,7 @@ fun ActiveFilterChip(label: String, testTag: String, onClick: () -> Unit) {
                             summaryMode = summaryMode,
                             customCategories = customCategories,
                             fxResult = fxResult,
+                            splitParts = splitsByEvent[event.eventId].orEmpty(),
                         )
                     }
                 }
@@ -969,8 +976,13 @@ private fun TransactionRow(
     summaryMode: SummaryMode,
     customCategories: List<CustomCategory> = emptyList(),
     fxResult: FxConversionResult? = null,
+    /** v0.13.2：金额守恒的拆分项；非空时行内显示多个分类标签。 */
+    splitParts: List<AmountSplitPart> = emptyList(),
 ) {
-    val category = TransactionCategory.fromId(event.effectiveCategory)
+    // 有拆分时，分类图标也跟随第一个拆分项，避免「待分类」图标 + 「宠物 / 餐饮」标签自相矛盾。
+    val category = TransactionCategory.fromId(
+        splitParts.firstOrNull()?.categoryId ?: event.effectiveCategory,
+    )
     val categoryLabel = categoryLabelOf(event.effectiveCategory, customCategories)
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
         Column {
@@ -998,13 +1010,25 @@ private fun TransactionRow(
                     Text(if (capital) "资金划转 · $subtitle" else subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(TransactionPresentation.shortTime(event.occurredAtText), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            categoryLabel,
-                            Modifier.background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(6.dp))
-                                .clickable(role = Role.Button, onClickLabel = "修改分类", onClick = onCategory)
-                                .semantics { contentDescription = "修改${TransactionPresentation.title(event)}的分类，当前$categoryLabel" }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        // v0.13.2：有金额守恒的拆分时，分类标签改成「每个拆分分类一个」，
+                        // 不再显示原始分类（例如「待分类」），否则会让人以为拆分分类没生效。
+                        if (splitParts.isEmpty()) {
+                            Text(
+                                categoryLabel,
+                                Modifier.background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(6.dp))
+                                    .clickable(role = Role.Button, onClickLabel = "修改分类", onClick = onCategory)
+                                    .semantics { contentDescription = "修改${TransactionPresentation.title(event)}的分类，当前$categoryLabel" }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                    if (splitParts.size >= 2) {
+                        SplitCategoryTags(
+                            event = event,
+                            parts = splitParts,
+                            customCategories = customCategories,
+                            onCategory = onCategory,
                         )
                     }
                 }
@@ -1056,6 +1080,43 @@ private fun TransactionRow(
                 }
             }
             HorizontalDivider(Modifier.padding(start = 77.dp), color = MaterialTheme.colorScheme.outlineVariant)
+        }
+    }
+}
+
+/**
+ * v0.13.2：拆分交易在行内显示**多个**分类标签（每个拆分项一个，带分摊金额）。
+ *
+ * 拆分是分类维度的事实来源，因此这里必须替代原来的单一分类标签；点任一标签都进入
+ * 同一个「分类与拆分」面板，避免在列表里直接改分类而误伤已保存的拆分。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SplitCategoryTags(
+    event: EventWithProvenance,
+    parts: List<AmountSplitPart>,
+    customCategories: List<CustomCategory>,
+    onCategory: () -> Unit,
+) {
+    val title = TransactionPresentation.title(event)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        parts.forEach { part ->
+            val label = categoryLabelOf(part.categoryId, customCategories)
+            val amountText = AmountSplitRules.format(part.amount)
+            Text(
+                "$label $amountText",
+                Modifier.background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button, onClickLabel = "修改分类", onClick = onCategory)
+                    .semantics { contentDescription = "$title 的拆分分类：$label $amountText，点按修改拆分" }
+                    .testTag("row-split-category:${event.eventId}:${part.categoryId}")
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 1,
+            )
         }
     }
 }

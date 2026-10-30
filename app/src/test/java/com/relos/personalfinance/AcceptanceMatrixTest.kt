@@ -152,6 +152,39 @@ class AcceptanceMatrixTest {
 
     // ------------------------------------------------- P0-05 部分退款 + 拆分
 
+    /**
+     * v0.13.2：用户把「待分类」的一笔拆成「宠物 / 餐饮」后，统计的分类维度必须落在
+     * 拆分分类上，而不是继续按来源分类「待分类」记账（后者会让用户以为拆分没生效）。
+     */
+    @Test
+    fun splitCategoriesReplaceTheSourceCategoryInCategoryTotals() = runBlocking {
+        val pay = payment("split-dog", "100.00", "演示宠物店（虚构）", "2026-10-05 12:00:00")
+        insert(pay)
+        val custom = "CUSTOM_PET"
+
+        val splits = mapOf(
+            pay.eventId to listOf(
+                EventAmountSplitEntity("p1", pay.eventId, custom, "60.00", "", 0, 1L),
+                EventAmountSplitEntity("p2", pay.eventId, TransactionCategory.FOOD.name, "40.00", "", 1, 1L),
+            ),
+        )
+
+        val withSplits = statistics(rows = listOf(summaryRow(pay)), splits = splits)
+        val totals = withSplits.categories.associate { it.key to it.amounts.single().expenseDecimal }
+        assertEquals("60.00", totals[custom])
+        assertEquals("40.00", totals[TransactionCategory.FOOD.name])
+        assertNull(totals[TransactionCategory.UNCATEGORIZED.name])
+        assertEquals(0, BigDecimal("100.00").compareTo(withSplits.categories.sumOf { BigDecimal(it.amounts.single().expenseDecimal) }))
+
+        // 没有拆分时才回落到来源分类，两个口径不会同时出现。
+        val withoutSplits = statistics(rows = listOf(summaryRow(pay)))
+        assertEquals(
+            "100.00",
+            withoutSplits.categories.single { it.key == TransactionCategory.UNCATEGORIZED.name }
+                .amounts.single().expenseDecimal,
+        )
+    }
+
     @Test
     fun partialRefundWithSplitsKeepsCategoryTotalsEqualToNetExpense() = runBlocking {
         val pay = payment("split-pay", "100.00", "演示商店（虚构）", "2026-10-01 12:00:00")

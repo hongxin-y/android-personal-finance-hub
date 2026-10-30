@@ -24,6 +24,8 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.onNodeWithTag
 import com.relos.personalfinance.data.DataQuality
+import com.relos.personalfinance.data.AmountSplitPart
+import com.relos.personalfinance.data.CustomCategory
 import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.LedgerViewOptions
@@ -42,6 +44,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.math.BigDecimal
 
 /** 本机 Android/Compose 交互测试，所有商户与金额均为虚构，不代表手机验收。 */
 @RunWith(RobolectricTestRunner::class)
@@ -253,6 +256,42 @@ class TransactionUiTest {
             assertEquals(TransactionFilters(), filters)
             assertEquals(LedgerViewOptions.DEFAULT, options)
         }
+    }
+
+    @Test
+    fun splitTransactionShowsOneTagPerCategoryInsteadOfTheSourceCategory() {
+        // v0.13.2：把「待分类」的一笔 100.00 拆成「宠物 60 / 餐饮 40」后，
+        // 行内必须显示两个分类标签，而不是继续显示原始分类「待分类」。
+        val custom = CustomCategory(id = "CUSTOM_PET", label = "宠物")
+        val event = sampleEvent().copy(
+            eventId = "demo-split",
+            merchant = "示例宠物店",
+            amountDecimal = "100.00",
+            suggestedCategory = TransactionCategory.UNCATEGORIZED.name,
+            categoryOrigin = "RULE",
+            effectiveCategory = TransactionCategory.UNCATEGORIZED.name,
+            effectiveCategoryOrigin = "RULE",
+        )
+        val feed = TransactionFeed(events = listOf(event), matchingCount = 1, months = listOf("2026-10"), loading = false)
+        val parts = listOf(
+            AmountSplitPart(custom.id, BigDecimal("60.00")),
+            AmountSplitPart(TransactionCategory.FOOD.name, BigDecimal("40.00")),
+        )
+        compose.setContent {
+            FinanceTheme {
+                TransactionsScreen(
+                    feed, TransactionFilters(), false, null, {}, {}, {}, {}, {},
+                    stats = sampleSummary(), customCategories = listOf(custom),
+                    splitsByEvent = mapOf(event.eventId to parts),
+                )
+            }
+        }
+
+        compose.onNodeWithText("宠物 60.00").assertIsDisplayed()
+        compose.onNodeWithText("餐饮 40.00").assertIsDisplayed()
+        compose.onNodeWithText("待分类").assertDoesNotExist()
+        // 点任一拆分标签都进入同一个分类/拆分面板，不会在列表里直接改分类。
+        compose.onNodeWithTag("row-split-category:${event.eventId}:${custom.id}").performClick()
     }
 
     @Test

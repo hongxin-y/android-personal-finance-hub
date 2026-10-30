@@ -44,6 +44,7 @@ import com.relos.personalfinance.data.TransactionSummaryCalculator
 import com.relos.personalfinance.data.EventTimeParser
 import com.relos.personalfinance.data.ReviewExplanation
 import com.relos.personalfinance.data.EventAmountSplitEntity
+import com.relos.personalfinance.data.AmountSplitPart
 import com.relos.personalfinance.data.AmountSplitRules
 import com.relos.personalfinance.data.CategoryBulkPreview
 import com.relos.personalfinance.data.EditResult
@@ -174,6 +175,15 @@ data class TransactionFeed(
      * 的可见性说明，否则「匹配 / 显示 / 隐藏」三个数字对不上。
      */
     val customRuleHiddenCount: Int = 0,
+    /**
+     * v0.13.2：当前列表里**金额守恒**的多分类拆分（eventId -> 各项）。
+     *
+     * 拆分才是分类维度的事实来源（见 [com.relos.personalfinance.data.AmountSplitRules]），
+     * 所以交易行不能只显示 `effectiveCategory`，否则「待分类」拆成「宠物 / 餐饮」后
+     * 行里仍写着「待分类」，让人以为分类没生效、统计也没算上。
+     * 只收 [AmountSplitRules.validParts] 认可（合计等于原金额、至少两项）的拆分。
+     */
+    val splitsByEvent: Map<String, List<AmountSplitPart>> = emptyMap(),
     val months: List<String> = emptyList(),
     val limit: Int = 200,
     val loading: Boolean = true,
@@ -593,7 +603,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 excludeReconciledRefunds = false,
             ),
             dao.availableMonthsFlow(),
-        ) { events, count, totalCount, months ->
+            // v0.13.2：拆分项只用于**显示**（行内多分类标签），不带进任何可见性判定。
+            dao.observeAllSplitsFlow(),
+        ) { events, count, totalCount, months, splits ->
             // 审计 P0-01 补充：用户在「自动规则」里自建的「本人互转」规则只存在于内存
             // （AutoRuleRegistry），SQL 的自转谓词看不到它们。这类记录命中率极低，
             // 但一旦命中，勾了「排除」却还留在列表里就是明显错误，因此这里对
@@ -618,6 +630,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 matchingCount = count,
                 allMatchingCount = totalCount,
                 customRuleHiddenCount = customRuleSelfIds.size,
+                splitsByEvent = splitPartsOf(visible, splits),
                 months = months,
                 limit = limit,
                 loading = false,
@@ -625,6 +638,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
             .onStart { emit(TransactionFeed(demoMode = mode, filters = filter, limit = limit)) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionFeed())
+
+    /**
+     * v0.13.2：把列表里**金额守恒**的拆分整理成 eventId -> 各项，供交易行显示多个分类标签。
+     *
+     * 只认 [AmountSplitRules.validParts] 认可的拆分（合计等于原金额、至少两项）——金额不守恒的
+     * 半成品草稿不参与显示，也不参与统计，两边口径必须一致。金额取自列表里同一行的
+     * `amountDecimal`，因此「原币金额」与「折算金额」的差异不会影响这里。
+     */
+    private fun splitPartsOf(
+        events: List<EventWithProvenance>,
+        splits: List<EventAmountSplitEntity>,
+    ): Map<String, List<AmountSplitPart>> {
+        if (splits.isEmpty() || events.isEmpty()) return emptyMap()
+        val amountById = events.associate { it.eventId to it.amountDecimal }
+        return splits.groupBy { it.eventId }.mapNotNull { (eventId, rows) ->
+            val total = amountById[eventId] ?: return@mapNotNull null
+            val parts = AmountSplitRules.validParts(total, rows) ?: return@mapNotNull null
+            if (parts.size < 2) null else eventId to parts
+        }.toMap()
+    }
 
     val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _viewOptions, _summaryMode) { demo, filter, options, mode ->
         SummarySnapshot(

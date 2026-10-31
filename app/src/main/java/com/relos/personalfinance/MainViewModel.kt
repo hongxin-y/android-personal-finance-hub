@@ -24,6 +24,7 @@ import com.relos.personalfinance.data.VALIDITY_MODE_ALL
 import com.relos.personalfinance.data.RefundVisibility
 import com.relos.personalfinance.data.SelfTransferVisibility
 import com.relos.personalfinance.data.ReconciliationRepository
+import com.relos.personalfinance.data.RefundRowDiagnosis
 import com.relos.personalfinance.data.RefundSuggestion
 import com.relos.personalfinance.data.RefundAutoMatchRule
 import com.relos.personalfinance.data.RefundAutoMatchRules
@@ -257,6 +258,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var reconciliationJob: Job? = null
     private val _refundReview = MutableStateFlow(RefundReviewFeed())
     val refundReview: StateFlow<RefundReviewFeed> = _refundReview.asStateFlow()
+    /** v0.13.6：单笔诊断结果（只读，不参与账本状态）。 */
+    private val _refundDiagnosis = MutableStateFlow<List<RefundRowDiagnosis>>(emptyList())
+    val refundDiagnosis: StateFlow<List<RefundRowDiagnosis>> = _refundDiagnosis.asStateFlow()
     private var refundReviewJob: Job? = null
     private val _sameTransactions = MutableStateFlow(SameTransactionFeed())
     val sameTransactions: StateFlow<SameTransactionFeed> = _sameTransactions.asStateFlow()
@@ -1377,6 +1381,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * v0.13.6：单笔退款/消费诊断。
+     *
+     * 用户指着一笔具体的 996 退款问「它为什么没匹配上」，只给总数没用 ——
+     * 这里接受金额 / 商户 / 订单号片段，返回命中行的完整字段与一句话结论。
+     */
+    fun diagnoseRefundRows(query: String) {
+        if (query.isBlank()) {
+            _refundDiagnosis.value = emptyList()
+            return
+        }
+        val mode = demoMode.value
+        viewModelScope.launch {
+            runCatching { reconciliationFor(mode).diagnoseRows(query) }
+                .onSuccess { if (demoMode.value == mode) _refundDiagnosis.value = it }
+                .onFailure { _refundDiagnosis.value = emptyList() }
         }
     }
 

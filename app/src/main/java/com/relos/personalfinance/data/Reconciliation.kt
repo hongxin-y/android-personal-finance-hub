@@ -103,6 +103,7 @@ data class LinkedTransaction(
  * - [unknownDirectionCount]：方向仍是 UNKNOWN 的退款行 —— 这类行不会进收入/支出任何一栏，
  *   在列表里等于「隐身」，是最典型的旧版本写坏形态；
  * - [rootlessCount]：拿不到订单根号的退款行，只能靠店名/金额/日期，命中率天然低；
+ * - [rootlessUnlinkedCount]：既没订单号、又还没关联的退款 —— 自检真正需要提醒的风险项；
  * - [orphanRefundSamples]：把原消费状态写成「交易关闭」却没找到退款的记录（抽样）。
  */
 data class RefundDataAudit(
@@ -111,21 +112,28 @@ data class RefundDataAudit(
     val matchableButUnlinked: Int = 0,
     val unknownDirectionCount: Int = 0,
     val rootlessCount: Int = 0,
+    val rootlessUnlinkedCount: Int = 0,
     val orphanRefundSamples: List<RefundAuditSample> = emptyList(),
 ) {
     /** 账本健康：没有可匹配未关联、也没有隐身退款。 */
     val isHealthy: Boolean get() = matchableButUnlinked == 0 && unknownDirectionCount == 0
 
-    /** 给 UI 的一句话结论。 */
+    /** 有订单号缺失导致的匹配风险（不影响「健康」，但要提示）。 */
+    val hasMatchRisk: Boolean get() = rootlessUnlinkedCount > 0
+
+    /** 给 UI 的一句话结论。纯文本，**不要**写 Markdown 标记（界面不渲染）。 */
     fun summary(): String = when {
         refundRowCount == 0 -> "账本里还没有退款记录。"
-        isHealthy && rootlessCount == 0 -> "退款数据正常：${refundRowCount} 笔退款都已有去向。"
-        isHealthy -> "退款数据正常：${refundRowCount} 笔退款中 ${rootlessCount} 笔没有订单号，只能靠店名和金额匹配。"
-        else -> buildString {
+        !isHealthy -> buildString {
             append("发现 ${matchableButUnlinked + unknownDirectionCount} 笔退款可能需要处理：")
             if (matchableButUnlinked > 0) append("${matchableButUnlinked} 笔能对上原消费但尚未关联；")
             if (unknownDirectionCount > 0) append("${unknownDirectionCount} 笔方向未知（不会出现在收入/支出里）。")
         }
+        hasMatchRisk ->
+            "退款数据正常：${refundRowCount} 笔退款都已有去向，" +
+                "但其中 ${rootlessUnlinkedCount} 笔没有订单号，只能靠店名和金额匹配，命中率偏低。"
+        rootlessCount == 0 -> "退款数据正常：${refundRowCount} 笔退款都已有去向。"
+        else -> "退款数据正常：${refundRowCount} 笔退款都已有去向（${rootlessCount} 笔无订单号，已按店名和金额匹配成功）。"
     }
 }
 
@@ -139,6 +147,56 @@ data class RefundAuditSample(
     val direction: String,
     val nativeId: String?,
 )
+
+/**
+ * v0.13.6 单笔退款/消费的完整诊断行（只读）。
+ *
+ * 用户的原话是「那笔 996 的还在啊，没匹配到」——只统计「有多少笔没配上」不够，
+ * 必须能直接看到**这一笔**在库里的每一个字段，才能判断是识别没认出、候选没进来、
+ * 还是早就被别的东西占住了。
+ */
+data class RefundRowDiagnosis(
+    val eventId: String,
+    val providerId: String,
+    val occurredAtText: String,
+    val amountDecimal: String,
+    val currency: String,
+    val direction: String,
+    val status: String,
+    val eventType: String,
+    val quality: String,
+    val merchant: String,
+    val product: String,
+    val nativeId: String?,
+    /** 订单根号（退款流水号已被 [ReconciliationRules.refundOrderRoot] 切掉）。 */
+    val orderRoot: String,
+    /** [RefundRecognition.isRefund] 是否把它当退款。 */
+    val recognizedAsRefund: Boolean,
+    /** 作为「退款行」能否拿到可抵扣金额；null 说明它进不了候选计算。 */
+    val refundAmountUsable: Boolean,
+    /** 作为「原消费」能否拿到本金；null 说明它进不了候选计算。 */
+    val parentAmountUsable: Boolean,
+    /** 已作为退款关联到的原消费 eventId（null = 还没关联）。 */
+    val linkedParentEventId: String?,
+    /** 以它为原消费、已抵扣的退款笔数。 */
+    val linkedChildCount: Int,
+) {
+    /** 一句话说明它为什么没被自动匹配。 */
+    fun verdict(): String = when {
+        !recognizedAsRefund && linkedParentEventId == null && linkedChildCount == 0 ->
+            "没被识别为退款：商户/商品/备注、交易类型、状态、eventType 里都没有退款线索。"
+        recognizedAsRefund && !refundAmountUsable ->
+            "被识别为退款，但方向不是「收入」（当前 $direction），算不出可抵扣金额，所以进不了候选。"
+        recognizedAsRefund && linkedParentEventId != null ->
+            "已经关联到原消费 $linkedParentEventId。"
+        recognizedAsRefund && orderRoot.isEmpty() ->
+            "是未关联的退款，且没有订单号：只能靠店名 + 金额 + 日期找原消费，命中率低。"
+        recognizedAsRefund ->
+            "是未关联的退款，订单根号 $orderRoot；原消费若存在却没有同号记录，就只能靠店名匹配。"
+        parentAmountUsable -> "作为原消费可参与匹配，已抵扣 $linkedChildCount 笔退款。"
+        else -> "方向/状态不支持它作为原消费参与匹配（当前 $direction / $status）。"
+    }
+}
 
 /**
  * 关联操作的**可理解错误**（中文），供 UI 直接展示。
@@ -1135,6 +1193,9 @@ class ReconciliationRepository(
             matchableButUnlinked = unlinkedMatchable.size,
             unknownDirectionCount = refundRows.count { it.direction.equals("UNKNOWN", ignoreCase = true) },
             rootlessCount = refundRows.count { ReconciliationRules.refundOrderRoot(it.nativeId).isEmpty() },
+            rootlessUnlinkedCount = refundRows.count {
+                it.eventId !in linkedRefundIds && ReconciliationRules.refundOrderRoot(it.nativeId).isEmpty()
+            },
             orphanRefundSamples = unlinkedMatchable.take(sampleLimit).map { anchor ->
                 RefundAuditSample(
                     eventId = anchor.eventId,
@@ -1149,12 +1210,66 @@ class ReconciliationRepository(
         )
     }
 
+    /**
+     * v0.13.6：把「某一笔」退款/消费在库里的真实字段全部摊开（只读）。
+     *
+     * 只统计数量无法回答「那笔 996 到底怎么了」，所以这里接受任意子串（金额、商户、订单号片段），
+     * 命中后返回完整字段 + 一句话结论 [RefundRowDiagnosis.verdict]。
+     */
+    suspend fun diagnoseRows(query: String, limit: Int = 30): List<RefundRowDiagnosis> =
+        withContext(Dispatchers.IO) {
+            val needle = query.trim().lowercase(Locale.ROOT)
+            if (needle.isEmpty()) return@withContext emptyList()
+            val dao = database.dao()
+            val compact = dao.compactRows(COMPACT_SCAN_LIMIT)
+            ensureActive()
+            val links = dao.allEventLinks()
+            val parentOfRefund = links
+                .filter { it.kind == LinkKind.REFUND.name }
+                .associate { it.secondaryEventId to it.primaryEventId }
+            val childrenByParent = links
+                .filter { it.kind == LinkKind.REFUND.name }
+                .groupingBy { it.primaryEventId }
+                .eachCount()
+            compact
+                .asSequence()
+                .filter { row ->
+                    listOf(row.amountDecimal, row.merchant, row.product, row.nativeId.orEmpty())
+                        .any { it.lowercase(Locale.ROOT).contains(needle) }
+                }
+                .take(limit)
+                .map { row ->
+                    RefundRowDiagnosis(
+                        eventId = row.eventId,
+                        providerId = row.providerId,
+                        occurredAtText = row.occurredAtText,
+                        amountDecimal = row.amountDecimal,
+                        currency = row.currency,
+                        direction = row.direction,
+                        status = row.status,
+                        eventType = row.eventType,
+                        quality = row.quality,
+                        merchant = row.merchant,
+                        product = row.product,
+                        nativeId = row.nativeId,
+                        orderRoot = ReconciliationRules.refundOrderRoot(row.nativeId),
+                        recognizedAsRefund = RefundRecognition.isRefund(row),
+                        refundAmountUsable = ReconciliationRules
+                            .refundSecondaryAmount(ReconciliationRules.rowOf(row), allowReviewException = true) != null,
+                        parentAmountUsable = ReconciliationRules
+                            .refundParentAmount(ReconciliationRules.rowOf(row), allowNeedsReview = true) != null,
+                        linkedParentEventId = parentOfRefund[row.eventId],
+                        linkedChildCount = childrenByParent[row.eventId] ?: 0,
+                    )
+                }
+                .toList()
+        }
+
     private class RefundPlan(
         val anchors: List<LinkCandidateRow>,
         val candidatesByAnchor: Map<String, List<ScoredSuggestion>>,
         val refundedByParent: Map<String, List<RefundLinkRow>>,
     )
-
     /**
      * 一次性计算退款锚点与全部候选（不截断），供候选展示、批量自动匹配和整理页共用。
      */

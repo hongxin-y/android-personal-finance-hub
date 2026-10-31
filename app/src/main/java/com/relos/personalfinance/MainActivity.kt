@@ -97,6 +97,7 @@ private fun FinanceHubApp(
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val snapshot by vm.ledger.collectAsStateWithLifecycle()
+    val refundDiagnosis by vm.refundDiagnosis.collectAsStateWithLifecycle()
     val rawFeed by vm.transactions.collectAsStateWithLifecycle()
     val filters by vm.filters.collectAsStateWithLifecycle()
     val rawSummary by vm.summary.collectAsStateWithLifecycle()
@@ -325,6 +326,8 @@ private fun FinanceHubApp(
                         onRefundRuleSelected = vm::setRefundRule,
                         onDetectInvalid = vm::detectInvalidTransactions,
                         onAuditRefundData = vm::auditRefundData,
+                        refundDiagnosis = refundDiagnosis,
+                        onDiagnoseRefund = vm::diagnoseRefundRows,
                     )
                     }
                     FinanceTab.IMPORT -> ImportTab(

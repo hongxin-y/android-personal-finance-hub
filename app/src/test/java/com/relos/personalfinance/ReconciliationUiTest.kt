@@ -184,7 +184,8 @@ class ReconciliationUiTest {
         } }
         compose.onNodeWithText("退款匹配").assertIsDisplayed()
         compose.onNodeWithText("确认退款抵扣").assertDoesNotExist()
-        compose.onNodeWithText("核对并确认").performScrollTo().performClick()
+        compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-confirm:prefix-payment/prefix-refund"))
+        compose.onNodeWithTag("refund-confirm:prefix-payment/prefix-refund").performClick()
         compose.runOnIdle { assertNull(confirmed) }
         compose.onNodeWithText("确认退款抵扣").assertIsDisplayed()
         saveScreenshot("refund-prefix-confirmation.png")

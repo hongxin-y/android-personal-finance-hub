@@ -41,6 +41,7 @@ import com.relos.personalfinance.data.UnmatchedRefund
 import com.relos.personalfinance.data.RefundAutoMatchRule
 import com.relos.personalfinance.data.RefundAutoMatchRules
 import com.relos.personalfinance.data.RefundDataAudit
+import com.relos.personalfinance.data.RefundRowDiagnosis
 import java.math.BigDecimal
 
 data class RefundReviewFeed(
@@ -80,6 +81,9 @@ internal fun RefundReviewScreen(
     onDetectInvalid: () -> Unit = {},
     /** v0.13.5：退款数据只读自检（不写库）。 */
     onAudit: () -> Unit = {},
+    /** v0.13.6：单笔诊断结果（金额 / 商户 / 订单号片段）。 */
+    diagnosis: List<RefundRowDiagnosis> = emptyList(),
+    onDiagnose: (String) -> Unit = {},
 ) {
     var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
     var matchesExpanded by rememberSaveable { mutableStateOf(true) }
@@ -87,6 +91,7 @@ internal fun RefundReviewScreen(
     var unmatchedExpanded by rememberSaveable { mutableStateOf(true) }
     // v0.13.4（反馈之二）：已匹配退款列表的搜索与排序。
     var query by rememberSaveable { mutableStateOf("") }
+    var diagnosisQuery by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf(OrganizeSort.TIME_DESC) }
     val matchedRefunds = remember(feed.matches, query, sort) {
         val filtered = feed.matches.filter { match ->
@@ -178,7 +183,7 @@ internal fun RefundReviewScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("退款数据自检", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "重新导入**不会**修正已有记录的字段（同一订单号的行会被直接跳过），" +
+                        "重新导入不会修正已有记录的字段（同一订单号的行会被直接跳过），" +
                             "所以刷不出来时要先分清是数据问题还是只是没跑匹配。自检只读，不改任何数据。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -188,8 +193,11 @@ internal fun RefundReviewScreen(
                         Text(
                             audit.summary(),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (audit.isHealthy) MaterialTheme.colorScheme.onSurface
-                            else MaterialTheme.colorScheme.error,
+                            color = when {
+                                !audit.isHealthy -> MaterialTheme.colorScheme.error
+                                audit.hasMatchRisk -> MaterialTheme.colorScheme.onSurface
+                                else -> MaterialTheme.colorScheme.primary
+                            },
                             modifier = Modifier.testTag("refund-audit-summary"),
                         )
                         Text(
@@ -205,6 +213,14 @@ internal fun RefundReviewScreen(
                                 "这些退款能对上原消费但还没关联 —— 直接点上面的「全部自动匹配退款」即可，不需要重新导入。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        if (audit.hasMatchRisk) {
+                            Text(
+                                "其中 ${audit.rootlessUnlinkedCount} 笔既没有订单号、也还没关联。没有订单号时只能靠店名和金额，" +
+                                    "对不上的话可以在下面「未匹配退款」里手动确认。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (audit.unknownDirectionCount > 0) {
@@ -235,6 +251,56 @@ internal fun RefundReviewScreen(
                         modifier = Modifier.fillMaxWidth().testTag("refund-audit-run"),
                     ) {
                         Text(if (feed.auditing) "正在自检…" else if (audit == null) "运行退款数据自检" else "重新自检")
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("查单笔记录", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "输入金额（如 996）、商户名或订单号片段，看它在库里到底被写成了什么。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ProtoTextField(
+                        value = diagnosisQuery,
+                        onValueChange = { diagnosisQuery = it; onDiagnose(it) },
+                        modifier = Modifier.fillMaxWidth().testTag("refund-diagnose-field"),
+                        label = { Text("金额 / 商户 / 订单号") },
+                        singleLine = true,
+                    )
+                    diagnosis.forEach { row ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "${row.occurredAtText} · ¥${row.amountDecimal} · ${row.direction} · ${row.status}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.testTag("refund-diagnose-row:${row.eventId}"),
+                                )
+                                Text(
+                                    row.merchant.ifBlank { "（无商户）" } + " · " + row.eventType + " · " + row.quality,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    "订单号 ${row.nativeId ?: "（空）"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    row.verdict(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                    if (diagnosisQuery.isNotBlank() && diagnosis.isEmpty()) {
+                        Text(
+                            "库里没有金额/商户/订单号包含「$diagnosisQuery」的记录 —— 可能这笔根本没入库。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                 }
             }

@@ -369,11 +369,28 @@ internal fun RefundReviewScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                if (row.sameRootRows.isNotEmpty()) {
+                                if (row.sameRootVerdicts.isNotEmpty()) {
+                                    row.sameRootVerdicts.forEach { line ->
+                                        Text(
+                                            "同订单号：$line",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.testTag("refund-diagnose-sibling:${row.eventId}"),
+                                        )
+                                    }
+                                } else if (row.sameRootRows.isEmpty() && row.orderRoot.isNotEmpty()) {
                                     Text(
-                                        "同订单号的行：" + row.sameRootRows.joinToString("；"),
+                                        "同订单号：库里没有其它行用订单号 ${row.orderRoot} —— " +
+                                            "原消费那行要么没订单号、要么订单号被写成了别的值。",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                if (row.paymentBlockReason != null) {
+                                    Text(
+                                        "当原单被挡住：${row.paymentBlockReason}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
                                     )
                                 }
                             }

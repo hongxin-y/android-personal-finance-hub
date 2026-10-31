@@ -527,6 +527,34 @@ object StatementFlowEligibility {
         return EligibleFlow(direction, amount)
     }
 
+    /**
+     * v0.13.14：**跨来源同笔**配对专用的金额。
+     *
+     * 与 [evaluate] 的唯一区别：允许状态里出现「关闭」。
+     *
+     * 为什么必须放宽：「交易关闭」在支付宝里有两层含义，但对跨来源配对来说它只表示
+     * 「这笔订单成立了又被关掉」，钱**已经扣过**（随后可能原路退回），银行账单里那一笔
+     * 是真实的扣款。如果这里把关闭单拒之门外，钱包侧副本进不了配对，银行侧副本就会
+     * 单独留在账本里被当成一笔真实支出 —— 用户看到的就是「996 的消费怎么还在，
+     * 明明已经退款了」，而且总额会凭空多出一笔。
+     *
+     * 失败 / 取消 / 撤销 / 处理中 等其它矛盾词**仍然拒绝**，不放宽。
+     */
+    fun evaluateForSameTransaction(row: TransactionSummaryRow): EligibleFlow? {
+        evaluate(row)?.let { return it }
+        if (!row.status.contains("关闭")) return null
+        if (CONTRADICTORY_WORDS.any { it != "关闭" && row.status.contains(it) }) return null
+        val direction = when (row.direction) {
+            "IN" -> FlowDirection.IN
+            "OUT" -> FlowDirection.OUT
+            else -> return null
+        }
+        val amount = parseAmount(row.amountDecimal) ?: return null
+        if (amount.signum() <= 0) return null
+        if (row.currency.isBlank()) return null
+        return EligibleFlow(direction, amount)
+    }
+
     /** 状态是否代表「已发生的、可计入流水的资金移动」。 */
     fun statusAllowsStatementFlow(row: TransactionSummaryRow, direction: FlowDirection): Boolean {
         val status = row.status.trim()

@@ -3,6 +3,7 @@ package com.relos.personalfinance
 import android.app.Application
 import com.relos.personalfinance.data.CategoryOrigin
 import com.relos.personalfinance.data.DataQuality
+import com.relos.personalfinance.data.EventLinkEntity
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.FinanceDatabase
 import com.relos.personalfinance.data.LinkKind
@@ -811,6 +812,171 @@ class V07RefundAutoMatchTest {
         assertNull(refundRow.linkedParentEventId)
         // 未关联且没有任何订单号时，结论必须明确指出「只能靠店名和金额」。
         assertTrue(refundRow.verdict().contains("订单号"))
+    }
+
+    @Test
+    fun duplicateAlipayAndBankCopiesOfTheSameClosedOrderDoNotDoubleCount() = runBlocking {
+        // 用户的真实数据形状：同一笔 996 在支付宝账单和招行信用卡账单里各出现一次。
+        // 支付宝侧：原单「交易关闭」+ 退款「退款成功」，带订单号；
+        // 招行侧：商户写法是「支付宝-商户名」，没有订单号，状态列缺失写成「未知」。
+        insert(
+            event(
+                id = "pay-ali",
+                direction = "OUT",
+                amount = "996.00",
+                status = "交易关闭",
+                eventType = "TRANSACTION",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-07 23:16:20",
+                nativeId = "R996",
+            ),
+            event(
+                id = "ref-ali",
+                direction = "IN",
+                amount = "996.00",
+                status = "退款成功",
+                eventType = "REFUND",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-21 17:54:27",
+                nativeId = "R996_20260121ALRP001847461805",
+            ),
+            event(
+                id = "pay-cmb",
+                direction = "OUT",
+                amount = "996.00",
+                status = "未知",
+                eventType = "TRANSACTION",
+                merchant = "支付宝-演示旅行社（虚构）",
+                occurredAt = "2026-01-07 00:00:00",
+                provider = ProviderKey.CMB,
+            ),
+            event(
+                id = "ref-cmb",
+                direction = "IN",
+                amount = "996.00",
+                status = "未知",
+                eventType = "TRANSACTION",
+                merchant = "支付宝-演示旅行社（虚构）",
+                occurredAt = "2026-01-21 00:00:00",
+                provider = ProviderKey.CMB,
+            ),
+        )
+
+        // 关闭单也必须能与银行侧扣款配成同一笔，否则银行那一行会单独算成一笔支出。
+        assertEquals(2, reconciliation.autoMatchSameTransactions().matchedPairs)
+        assertEquals(1, reconciliation.autoMatchRefunds().matchedPairs)
+
+        val summary = transactions.observeSummary(null, null, null, "", false).first()
+        // 四行都还在库里，但账本只认两行（钱包侧的关闭单 + 退款行）：银行侧两份是影子副本，
+        // 不参与统计。若这里出现 996.00，就是重复计了一笔根本没花过的钱。
+        assertEquals(2, summary.matchingCount)
+        assertEquals(
+            0,
+            summary.currencies.sumOf { it.expenseDecimal.toBigDecimal() }.compareTo(java.math.BigDecimal.ZERO),
+        )
+    }
+
+    @Test
+    fun crossSourcePairingDoesNotBlockRefundMatching() = runBlocking {
+        // 用户的假设：某笔已经被「跨平台同笔」配走的记录，是不是就再也不能配退款了？
+        // 真实场景：支付宝 996（钱包侧，primary）+ 招行信用卡 996（银行侧，shadow）。
+        insert(
+            event(
+                id = "pay-ctrip",
+                direction = "OUT",
+                amount = "996.00",
+                status = "交易关闭",
+                eventType = "TRANSACTION",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-07 23:16:20",
+                nativeId = "R996",
+            ),
+            event(
+                id = "refund-ctrip",
+                direction = "IN",
+                amount = "996.00",
+                status = "退款成功",
+                eventType = "REFUND",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-21 17:54:27",
+                nativeId = "R996_20260121ALRP001847461805",
+            ),
+            event(
+                id = "bank-ctrip",
+                direction = "OUT",
+                amount = "996.00",
+                status = "交易成功",
+                eventType = "TRANSACTION",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-08 09:00:00",
+                provider = ProviderKey.CMB,
+                nativeId = "CMB-996",
+            ),
+        )
+        db.dao().insertEventLink(
+            EventLinkEntity(
+                linkId = "link-same-1",
+                kind = "SAME_TRANSACTION",
+                primaryEventId = "pay-ctrip",
+                secondaryEventId = "bank-ctrip",
+                createdAtEpochMs = 1L,
+            ),
+        )
+
+        // 钱包侧原单仍是 primary，所以退款必须照常配上（影子行只是不参与，不该拖累主行）。
+        assertEquals(1, reconciliation.autoMatchRefunds().matchedPairs)
+        assertTrue(db.dao().allEventLinks().any { it.kind == "REFUND" && it.secondaryEventId == "refund-ctrip" })
+    }
+
+    @Test
+    fun refundShadowRowIsReportedAsShadowInsteadOfSilentlySkipped() = runBlocking {
+        insert(
+            event(
+                id = "pay-ctrip",
+                direction = "OUT",
+                amount = "996.00",
+                status = "交易关闭",
+                eventType = "TRANSACTION",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-07 23:16:20",
+                nativeId = "R996",
+            ),
+            event(
+                id = "refund-ctrip",
+                direction = "IN",
+                amount = "996.00",
+                status = "退款成功",
+                eventType = "REFUND",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-21 17:54:27",
+                nativeId = "R996_20260121ALRP001847461805",
+            ),
+            event(
+                id = "bank-refund",
+                direction = "IN",
+                amount = "996.00",
+                status = "交易成功",
+                eventType = "TRANSACTION",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-22 09:00:00",
+                provider = ProviderKey.CMB,
+                nativeId = "CMB-R996",
+            ),
+        )
+        db.dao().insertEventLink(
+            EventLinkEntity(
+                linkId = "link-same-2",
+                kind = "SAME_TRANSACTION",
+                primaryEventId = "refund-ctrip",
+                secondaryEventId = "bank-refund",
+                createdAtEpochMs = 1L,
+            ),
+        )
+
+        val refundRow = reconciliation.diagnoseRows("996").first { it.eventId == "refund-ctrip" }
+
+        assertTrue(refundRow.sameRootVerdicts.isNotEmpty())
+        assertTrue(refundRow.sameRootVerdicts.any { it.contains("pay-ctrip") })
     }
 
     @Test

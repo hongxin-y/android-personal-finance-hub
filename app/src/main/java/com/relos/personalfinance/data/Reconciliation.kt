@@ -244,6 +244,18 @@ data class RefundRowDiagnosis(
      */
     val sameRootRows: List<String> = emptyList(),
     /**
+     * v0.13.14：同订单号的每一行「为什么没配成」。
+     *
+     * 用户的原话是「还是匹配不上，我压根就找不到这笔」——只列出行号没有用，
+     * 必须逐行说明是方向不对、被当成跨平台副本、被本人互转占住，还是金额对不上。
+     * 空列表 = 库里根本没有第二行用这个订单号（这才是「这笔压根不在库里」的意思）。
+     */
+    val sameRootVerdicts: List<String> = emptyList(),
+    /**
+     * v0.13.14：它作为「退款原单」被哪一条条件挡住（null = 没被挡住）。
+     */
+    val paymentBlockReason: String? = null,
+    /**
      * 它能否成为自动匹配的「退款锚点」。非 null 表示被某条硬条件挡住，
      * 文案里直接给出挡住它的那一条，不再是「没匹配上」这种无信息量的话。
      */
@@ -259,13 +271,14 @@ data class RefundRowDiagnosis(
             "已经关联到原消费 $linkedParentEventId。"
         recognizedAsRefund && anchorBlockReason != null ->
             "是未关联的退款，但它进不了自动匹配：$anchorBlockReason"
+        recognizedAsRefund && sameRootRows.isNotEmpty() ->
+            "是未关联的退款，订单根号 $orderRoot；库里同号的行见下方，逐行写了为什么没配成。"
         recognizedAsRefund && orderRoot.isEmpty() ->
             "是未关联的退款，且没有订单号：只能靠店名 + 金额 + 日期找原消费，命中率低。"
-        recognizedAsRefund && sameRootRows.isEmpty() ->
+        recognizedAsRefund ->
             "是未关联的退款，订单根号 $orderRoot；但库里**没有第二行**用这个订单号 —— " +
                 "原消费那一行要么没订单号、要么订单号和它不一致，所以只能靠店名匹配。"
-        recognizedAsRefund ->
-            "是未关联的退款，订单根号 $orderRoot；库里同号的行见下方「同订单号的行」。"
+        paymentBlockReason != null -> "作为退款原单被挡住：$paymentBlockReason"
         parentAmountUsable -> "作为原消费可参与匹配，已抵扣 $linkedChildCount 笔退款。"
         direction == "OUT" && status.contains("关闭") ->
             "是「交易关闭」的支出，既没关联退款、也不被当作可抵扣原消费（关闭单只认同店同额的全额退款）：" +
@@ -874,6 +887,16 @@ object ReconciliationRules {
     /** 同一笔交易（钱包 ↔ 银行）两侧都要求：方向明确、金额 > 0、状态有效、质量可信。 */
     fun sameTransactionAmount(row: TransactionSummaryRow): BigDecimal? =
         StatementFlowEligibility.evaluate(row)?.amount
+
+    /**
+     * v0.13.14：跨来源同笔配对用的金额 —— 额外接受「交易关闭」的钱包记录。
+     *
+     * 支付宝把「已全额退款」的原订单导出成「交易关闭」，钱确实扣过、又退回来了；
+     * 银行账单里那笔扣款是真实的。若不放宽，钱包侧副本进不了配对，银行侧副本就会
+     * 单独留下被当成真实支出（用户看到「996 的消费还在，明明退过款」）。
+     */
+    fun sameTransactionPairAmount(row: TransactionSummaryRow): BigDecimal? =
+        StatementFlowEligibility.evaluateForSameTransaction(row)?.amount
 
     /** 状态文本里是否出现退款字样（用于候选理由，不做任何推断）。 */
     fun mentionsRefund(row: TransactionSummaryRow): Boolean =
@@ -1493,6 +1516,24 @@ class ReconciliationRepository(
                         .filter { it.eventId != row.eventId }
                         .map { "${it.eventId} · ${it.direction} · ${it.amountDecimal} · ${it.status}" }
                     val isRefund = RefundRecognition.isRefund(row)
+                    // v0.13.14：逐行说明「同订单号的那一行为什么没配成」。
+                    // 用户已经三次反馈「还是匹配不上」，只给 eventId 等于什么都没说。
+                    val siblingVerdicts = rowsByRoot[root].orEmpty()
+                        .filter { it.eventId != row.eventId }
+                        .map { sibling -> "${sibling.eventId} · ${sibling.direction} · ${sibling.amountDecimal} · ${sibling.status} —— ${siblingBlockReason(sibling, row, shadowIds, refundSecondaryIds)}" }
+                    val paymentBlock = when {
+                        row.direction != "OUT" -> "方向是 ${row.direction}，只有支出才能当退款原单。"
+                        row.eventId in shadowIds ->
+                            "它被标记为另一笔交易的银行影子行（同一笔的跨平台副本），不参与退款匹配。"
+                        SelfTransferDecision.fromIdOrNull(row.selfTransferDecision) == SelfTransferDecision.SELF ->
+                            "它被本人标记为「本人账户互转」，不参与退款匹配。"
+                        ReconciliationRules.refundParentAmount(
+                            ReconciliationRules.rowOf(row),
+                            allowNeedsReview = true,
+                        ) == null && !row.status.contains("关闭") ->
+                            "状态「${row.status}」不是已完成的付款，也不是「交易关闭」，所以不能当退款原单。"
+                        else -> null
+                    }
                     val blockReason = when {
                         !isRefund -> null
                         row.direction != "IN" && row.direction != "UNKNOWN" ->
@@ -1531,11 +1572,66 @@ class ReconciliationRepository(
                         linkedParentEventId = parentOfRefund[row.eventId],
                         linkedChildCount = childrenByParent[row.eventId] ?: 0,
                         sameRootRows = siblings,
+                        sameRootVerdicts = siblingVerdicts,
+                        paymentBlockReason = paymentBlock,
                         anchorBlockReason = blockReason,
                     )
                 }
                 .toList()
         }
+
+    /**
+     * v0.13.14：同订单号的某一行**为什么没配成**这一行。
+     *
+     * 只回答「哪一条硬条件挡住的」，不猜、不给概率。
+     */
+    private fun siblingBlockReason(
+        sibling: LinkCandidateRow,
+        row: LinkCandidateRow,
+        shadowIds: Set<String>,
+        refundSecondaryIds: Set<String>,
+    ): String {
+        if (sibling.eventId in shadowIds) {
+            return "它被当成另一笔交易的跨平台副本（银行影子行），不参与退款匹配"
+        }
+        if (SelfTransferDecision.fromIdOrNull(sibling.selfTransferDecision) == SelfTransferDecision.SELF) {
+            return "它被标记为「本人账户互转」，不参与退款匹配"
+        }
+        if (sibling.eventId in refundSecondaryIds) {
+            return "它已经作为退款关联到别的原消费了"
+        }
+        if (sibling.eventId == row.eventId) return "它是这一行本身"
+        if (row.direction == "IN" || row.direction == "UNKNOWN") {
+            // 这一行是退款，那兄弟行必须是「支出」才有资格当原单。
+            if (sibling.direction != "OUT") {
+                return "方向是「${sibling.direction}」，而退款原单必须是「支出」"
+            }
+            val mine = ReconciliationRules.amount(row.amountDecimal)
+            val theirs = ReconciliationRules.amount(sibling.amountDecimal)
+            if (mine != null && theirs != null && mine.compareTo(theirs) != 0) {
+                return "金额 ${sibling.amountDecimal} 与这笔退款 ${row.amountDecimal} 不一致（部分退款需要自己确认）"
+            }
+            if (!sibling.status.contains("关闭") &&
+                ReconciliationRules.refundParentAmount(ReconciliationRules.rowOf(sibling), allowNeedsReview = true) == null
+            ) {
+                return "状态「${sibling.status}」不是已完成的付款，也不是「交易关闭」"
+            }
+            return "条件都满足了 —— 如果它还是没配上，说明问题在别的环节，这条诊断本身有 bug，请反馈"
+        }
+        // 这一行是支出，兄弟行是退款。
+        if (sibling.direction == "IN" || sibling.direction == "UNKNOWN") {
+            if (!RefundRecognition.isRefund(sibling)) {
+                return "方向是收入但不是退款（没有退款线索）"
+            }
+            val mine = ReconciliationRules.amount(row.amountDecimal)
+            val theirs = ReconciliationRules.amount(sibling.amountDecimal)
+            if (mine != null && theirs != null && mine.compareTo(theirs) != 0) {
+                return "退款金额 ${sibling.amountDecimal} 与原单 ${row.amountDecimal} 不一致（部分退款需要自己确认）"
+            }
+            return "条件都满足了 —— 如果它还是没配上，说明问题在别的环节，这条诊断本身有 bug，请反馈"
+        }
+        return "方向是「${sibling.direction}」，与这一行既不构成退款也不构成原单"
+    }
 
     private class RefundPlan(
         val anchors: List<LinkCandidateRow>,
@@ -1944,7 +2040,7 @@ class ReconciliationRepository(
                 return@filter false
             }
             if (row.direction != "IN" && row.direction != "OUT") return@filter false
-            if (ReconciliationRules.sameTransactionAmount(ReconciliationRules.rowOf(row)) == null) {
+            if (ReconciliationRules.sameTransactionPairAmount(ReconciliationRules.rowOf(row)) == null) {
                 return@filter false
             }
             val instant = ReconciliationRules.instant(row.occurredAtText) ?: return@filter false
@@ -1962,7 +2058,7 @@ class ReconciliationRepository(
                 return@filter false
             }
             if (row.direction != "IN" && row.direction != "OUT") return@filter false
-            if (ReconciliationRules.sameTransactionAmount(ReconciliationRules.rowOf(row)) == null) {
+            if (ReconciliationRules.sameTransactionPairAmount(ReconciliationRules.rowOf(row)) == null) {
                 return@filter false
             }
             val instant = ReconciliationRules.instant(row.occurredAtText) ?: return@filter false

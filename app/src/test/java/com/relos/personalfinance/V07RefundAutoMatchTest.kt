@@ -432,6 +432,27 @@ class V07RefundAutoMatchTest {
     }
 
     @Test
+    fun candidatesRankByHowManyAutoMatchRulesTheySatisfy() = runBlocking {
+        // 手动核对列表的默认排序：满足自动匹配规则越多的排越前。
+        val payment = payment("pay-rank", "300.00", "演示商户（虚构）", "2026-10-01 12:00:00")
+            .copy(nativeId = "ORDER-RANK-1")
+        // 全中：同平台、同币种、同店名、同额、退款不早于付款、在窗口内、已完成、同订单号。
+        val best = refund("refund-best", "300.00", "演示商户（虚构）", "2026-10-02 12:00:00")
+            .copy(nativeId = "ORDER-RANK-1_refund-1")
+        // 只中平台/币种/金额/时间：店名不同、没有订单号。
+        val weaker = refund("refund-weaker", "300.00", "别的商户（虚构）", "2026-10-03 12:00:00")
+        insert(payment, best, weaker)
+
+        val candidates = reconciliation.candidates(payment.eventId, LinkKind.REFUND)
+
+        assertEquals(listOf("refund-best", "refund-weaker"), candidates.map { it.event.eventId })
+        assertTrue(candidates.first().matchedRules > candidates.last().matchedRules)
+        assertTrue(candidates.first().reasons.first().startsWith("符合 "))
+        assertTrue(candidates.first().reasons.first().contains("同订单号"))
+        assertFalse(candidates.last().reasons.first().contains("同订单号"))
+    }
+
+    @Test
     fun refundOrderRootIgnoresEverythingAfterTheFirstUnderscore() {
         // 退款流水号形态多样：纯数字 / refund-UUID / 平台单号 / 三段 `_advance`。
         assertEquals(

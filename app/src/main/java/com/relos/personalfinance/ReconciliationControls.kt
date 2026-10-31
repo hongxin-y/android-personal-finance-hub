@@ -31,7 +31,7 @@ data class ReconciliationUiState(
     val anchor: EventWithProvenance,
     val kind: LinkKind = LinkKind.REFUND,
     val search: String = "",
-    val sort: ReconciliationCandidateSort = ReconciliationCandidateSort.AMOUNT_DESC,
+    val sort: ReconciliationCandidateSort = ReconciliationCandidateSort.MATCHED_RULES_DESC,
     val loading: Boolean = true,
     val busy: Boolean = false,
     val candidates: List<LinkCandidate> = emptyList(),
@@ -41,6 +41,8 @@ data class ReconciliationUiState(
 )
 
 enum class ReconciliationCandidateSort(val label: String) {
+    /** v0.13.10：默认按「命中几条自动匹配规则」降序 —— 自动匹配本来会选中的排最前。 */
+    MATCHED_RULES_DESC("匹配度"),
     AMOUNT_DESC("金额↓"),
     AMOUNT_ASC("金额↑"),
     TIME_DESC("时间↓"),
@@ -151,6 +153,10 @@ internal fun ReconciliationSheet(
             }
             if (selected == null) {
                 val sortedCandidates = when (state.sort) {
+                    // 仓储层已按「命中规则条数 → 证据分 → 时间接近度」排好，这里保持原序即可；
+                    // 再排一次只会把顺序打乱，所以显式用 matchedRules 兜底，保持确定性。
+                    ReconciliationCandidateSort.MATCHED_RULES_DESC ->
+                        state.candidates.sortedByDescending { it.matchedRules }
                     ReconciliationCandidateSort.AMOUNT_DESC -> state.candidates.sortedByDescending { it.event.amountDecimal.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO }
                     ReconciliationCandidateSort.AMOUNT_ASC -> state.candidates.sortedBy { it.event.amountDecimal.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO }
                     ReconciliationCandidateSort.TIME_DESC -> state.candidates.sortedByDescending { it.event.occurredAtText }
@@ -160,7 +166,17 @@ internal fun ReconciliationSheet(
                     Surface(onClick = { selected = candidate }, enabled = !state.busy && !state.loading, shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             OriginalTransactionContent(candidate.event)
-                            candidate.reasons.forEach { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
+                            // 第一条理由是「符合 N 条自动匹配规则：…」，单独强调，方便一眼看出为什么它排在前面。
+                            candidate.reasons.firstOrNull()?.let { summary ->
+                                Text(
+                                    summary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.testTag("candidate-rules"),
+                                )
+                            }
+                            candidate.reasons.drop(1).forEach { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
                             Text("选择并核对 ›", style = MaterialTheme.typography.bodySmall)
                         }
                     }

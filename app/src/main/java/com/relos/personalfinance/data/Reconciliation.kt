@@ -82,6 +82,14 @@ data class EventLinkEntity(
 data class LinkCandidate(
     val event: EventWithProvenance,
     val reasons: List<String>,
+    /**
+     * v0.13.10：这条候选**满足了几条自动匹配规则**（同平台 / 同币种 / 同标准店名 /
+     * 金额相等 / 退款不早于付款 / 在时间窗内 / 退款已完成 / 同订单号）。
+     *
+     * 手动核对列表默认按它降序：满足规则越多的排越前 —— 用户要的正是「哪些是
+     * 自动匹配本来就会选中的」，而不是让我按一个不透明的分数排序。
+     */
+    val matchedRules: Int = 0,
 )
 
 /** 详情页里已确认的关联：关联本身 + 对方的原始富字段投影（不递归展开对方的关系）。 */
@@ -1059,12 +1067,22 @@ class ReconciliationRepository(
             }
 
             val evidence = evidenceOf(anchorCandidateRow, row, kind, anchorInstant, candidateInstant)
-            scored += ScoredCandidate(row, evidence.reasons, evidence.score, anchorInstant, candidateInstant)
+            scored += ScoredCandidate(
+                row,
+                evidence.reasons,
+                evidence.score,
+                anchorInstant,
+                candidateInstant,
+                evidence.matchedRules,
+            )
         }
 
+        // v0.13.10：先按「命中几条自动匹配规则」降序 —— 用户要的是「自动匹配本来会选中的
+        // 排最前」；条数相同再按原有证据分、时间接近度、时间文本、事件 id 兜底，保证确定性。
         val chosen = scored
             .sortedWith(
-                compareByDescending<ScoredCandidate> { it.score }
+                compareByDescending<ScoredCandidate> { it.matchedRules }
+                    .thenByDescending { it.score }
                     .thenBy { abs(it.candidateInstant.epochMillis - it.anchorInstant.epochMillis) }
                     .thenBy { it.row.occurredAtText }
                     .thenBy { it.row.eventId },
@@ -1076,7 +1094,7 @@ class ReconciliationRepository(
         val projections = dao.eventsWithProvenanceByIds(ids).associateBy { it.eventId }
         chosen.mapNotNull { scoredCandidate ->
             projections[scoredCandidate.row.eventId]?.let { event ->
-                LinkCandidate(event, scoredCandidate.reasons)
+                LinkCandidate(event, scoredCandidate.reasons, scoredCandidate.matchedRules)
             }
         }
     }
@@ -2305,7 +2323,7 @@ class ReconciliationRepository(
 
     // ------------------------------------------------------------- 证据与排序
 
-    private class Evidence(val reasons: List<String>, val score: Int)
+    private class Evidence(val reasons: List<String>, val score: Int, val matchedRules: Int = 0)
 
     private class ScoredCandidate(
         val row: LinkCandidateRow,
@@ -2313,6 +2331,7 @@ class ReconciliationRepository(
         val score: Int,
         val anchorInstant: EventInstant,
         val candidateInstant: EventInstant,
+        val matchedRules: Int = 0,
     )
 
     /**
@@ -2320,6 +2339,81 @@ class ReconciliationRepository(
      * 不给概率、不说「很可能」，也不会因为金额/时间相近就说「同一笔」。
      * 同一天、同金额的多笔记录同样都会出现在候选里（绝不自动挑一条确认）。
      */
+    /**
+     * v0.13.10：把「自动匹配会看的条件」逐条列出来，命中的收进列表。
+     *
+     * 目的不是算分，而是让**手动核对列表能按命中条数排序**：满足 7 条的候选一定比
+     * 只撞上金额的候选更值得先看。宁可多列一条明确条件，也不要给一个不透明的分数。
+     */
+    private fun matchedRuleLabels(
+        anchor: LinkCandidateRow,
+        candidate: LinkCandidateRow,
+        kind: LinkKind,
+        anchorInstant: EventInstant,
+        candidateInstant: EventInstant,
+    ): List<String> = when (kind) {
+        LinkKind.REFUND -> {
+            val refundIsCandidate = RefundRecognition.isRefund(candidate)
+            val refundSide = if (refundIsCandidate) candidate else anchor
+            val paymentSide = if (refundIsCandidate) anchor else candidate
+            val paymentInstant = if (refundIsCandidate) anchorInstant else candidateInstant
+            val refundInstant = if (refundIsCandidate) candidateInstant else anchorInstant
+            buildList {
+                if (paymentSide.providerId == refundSide.providerId) add("同平台")
+                if (paymentSide.currency.trim().equals(refundSide.currency.trim(), ignoreCase = true)) {
+                    add("同币种")
+                }
+                val paymentStore = RefundRecognition.normalizedMerchant(paymentSide)
+                if (paymentStore.isNotEmpty() && paymentStore == RefundRecognition.normalizedMerchant(refundSide)) {
+                    add("同商户")
+                }
+                val paymentAmount = ReconciliationRules.amount(paymentSide.amountDecimal)
+                val refundAmount = ReconciliationRules.amount(refundSide.amountDecimal)
+                if (paymentAmount != null && refundAmount != null && paymentAmount.compareTo(refundAmount) == 0) {
+                    add("金额相等")
+                }
+                if (refundInstant.notEarlierThan(paymentInstant)) add("退款不早于付款")
+                if (refundInstant.withinDays(paymentInstant, ReconciliationRules.REFUND_WINDOW_DAYS)) {
+                    add("在 ${ReconciliationRules.REFUND_WINDOW_DAYS} 天内")
+                }
+                if (RefundRecognition.isCompletedRefundStatus(refundSide.status)) add("退款已完成")
+                val paymentRoot = ReconciliationRules.refundOrderRoot(paymentSide.nativeId)
+                if (paymentRoot.isNotEmpty() &&
+                    paymentRoot == ReconciliationRules.refundOrderRoot(refundSide.nativeId)
+                ) {
+                    add("同订单号")
+                }
+            }
+        }
+
+        LinkKind.SAME_TRANSACTION -> {
+            val walletIsAnchor = ReconciliationRules.isWalletProvider(anchor.providerId)
+            val walletRow = if (walletIsAnchor) anchor else candidate
+            val bankRow = if (walletIsAnchor) candidate else anchor
+            val walletInstant = if (walletIsAnchor) anchorInstant else candidateInstant
+            val bankInstant = if (walletIsAnchor) candidateInstant else anchorInstant
+            buildList {
+                if (walletRow.providerId != bankRow.providerId) add("不同平台（钱包 ↔ 银行）")
+                if (walletRow.currency.trim().equals(bankRow.currency.trim(), ignoreCase = true)) add("同币种")
+                val walletAmount = ReconciliationRules.amount(walletRow.amountDecimal)
+                val bankAmount = ReconciliationRules.amount(bankRow.amountDecimal)
+                if (walletAmount != null && bankAmount != null && walletAmount.compareTo(bankAmount) == 0) {
+                    add("金额相等")
+                }
+                if (bankInstant.withinDays(walletInstant, ReconciliationRules.SAME_TRANSACTION_WINDOW_DAYS)) {
+                    add("在 ${ReconciliationRules.SAME_TRANSACTION_WINDOW_DAYS} 天内")
+                }
+                if (SourceSemantics.sameTransaction(walletRow, bankRow) ==
+                    SourceSemantics.SourcePaymentMatch.MATCH
+                ) {
+                    add("支付来源一致")
+                }
+                val walletRoot = walletRow.nativeId?.trim().orEmpty()
+                if (walletRoot.isNotEmpty() && walletRoot == bankRow.nativeId?.trim()) add("同订单号")
+            }
+        }
+    }
+
     private fun evidenceOf(
         anchor: LinkCandidateRow,
         candidate: LinkCandidateRow,
@@ -2419,7 +2513,12 @@ class ReconciliationRepository(
         if (statusText == StatementFlowEligibility.CMB_ABSENT_STATUS) {
             reasons += "招商银行流水没有状态列，按已发生的银行流水处理"
         }
-        return Evidence(reasons, score)
+        // v0.13.10：把「命中几条自动匹配规则」放在最前面，手动核对列表据此降序排列。
+        val rules = matchedRuleLabels(anchor, candidate, kind, anchorInstant, candidateInstant)
+        if (rules.isNotEmpty()) {
+            reasons.add(0, "符合 ${rules.size} 条自动匹配规则：${rules.joinToString("、")}")
+        }
+        return Evidence(reasons, score, rules.size)
     }
 
     // ------------------------------------------------------------- 工具

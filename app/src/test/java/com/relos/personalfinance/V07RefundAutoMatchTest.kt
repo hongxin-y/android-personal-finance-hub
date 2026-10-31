@@ -1100,6 +1100,68 @@ class V07RefundAutoMatchTest {
         assertTrue(!offered.contains("ref-too-big"))
     }
 
+    @Test
+    fun severalPartialRefundsThatAddUpToThePaymentAreMatchedAsAGroup() = runBlocking {
+        // 同店两笔付款（100 / 50），两笔退款（30 + 70）。单笔匹配时每笔退款都能落到
+        // 两笔付款上、金额又不同 → 只能判为「候选不唯一」，一笔也配不上。
+        // 但 30 + 70 正好等于 100，商户也一致，这就是足够强的证据。
+        insert(
+            payment("pay-100", "100.00", "演示商户（虚构）", "2026-03-01 10:00:00"),
+            payment("pay-50", "50.00", "演示商户（虚构）", "2026-03-02 10:00:00"),
+            refund("ref-30", "30.00", "演示商户（虚构）", "2026-03-05 10:00:00"),
+            refund("ref-70", "70.00", "演示商户（虚构）", "2026-03-06 10:00:00"),
+        )
+
+        val matched = reconciliation.autoMatchRefunds()
+        assertEquals(2, matched.matchedPairs)
+
+        val links = db.dao().allEventLinks().filter { it.kind == LinkKind.REFUND.name }
+        assertTrue(links.all { it.primaryEventId == "pay-100" })
+        assertEquals(setOf("ref-30", "ref-70"), links.map { it.secondaryEventId }.toSet())
+
+        val breakdown = checkNotNull(reconciliation.refundBreakdown("pay-100"))
+        assertEquals(2, breakdown.parts.size)
+        assertTrue(breakdown.isFullyRefunded)
+    }
+
+    @Test
+    fun aPaymentWithTwoDifferentWaysToAddUpIsLeftForManualReview() = runBlocking {
+        // 100 = 40 + 60 = 50 + 50：两种凑法都成立，自动匹配不该替用户选。
+        insert(
+            payment("pay-100", "100.00", "演示商户（虚构）", "2026-03-01 10:00:00"),
+            refund("ref-40", "40.00", "演示商户（虚构）", "2026-03-05 10:00:00"),
+            refund("ref-60", "60.00", "演示商户（虚构）", "2026-03-06 10:00:00"),
+            refund("ref-50a", "50.00", "演示商户（虚构）", "2026-03-07 10:00:00"),
+            refund("ref-50b", "50.00", "演示商户（虚构）", "2026-03-08 10:00:00"),
+        )
+
+        val matched = reconciliation.autoMatchRefunds()
+        assertEquals(0, matched.matchedPairs)
+    }
+
+    @Test
+    fun manualCandidatesOfferTheRefundCombinationThatAddsUpToThePayment() = runBlocking {
+        insert(
+            payment("pay-100", "100.00", "演示商户（虚构）", "2026-03-01 10:00:00"),
+            payment("pay-50", "50.00", "演示商户（虚构）", "2026-03-02 10:00:00"),
+            refund("ref-30", "30.00", "演示商户（虚构）", "2026-03-05 10:00:00"),
+            refund("ref-70", "70.00", "演示商户（虚构）", "2026-03-06 10:00:00"),
+        )
+
+        val candidates = reconciliation.candidates("pay-100", LinkKind.REFUND)
+        val group = candidates.first()
+        // 组合候选排在最前：它不是「可能相关」，而是金额加总对得上的硬约束。
+        assertEquals(2, group.partCount)
+        assertEquals(setOf("ref-30", "ref-70"), group.groupParts.map { it.eventId }.toSet())
+        assertTrue(group.reasons.first().startsWith("组合匹配"))
+
+        // 1 对多确认：一次写入两条关联，且必须是原子的（不能只写一半）。
+        assertEquals(2, reconciliation.confirmRefundGroup("pay-100", group.groupParts.map { it.eventId }))
+        val breakdown = checkNotNull(reconciliation.refundBreakdown("pay-100"))
+        assertEquals(2, breakdown.parts.size)
+        assertTrue(breakdown.isFullyRefunded)
+    }
+
     private fun payment(
         id: String,
         amount: String,

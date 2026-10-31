@@ -90,7 +90,18 @@ data class LinkCandidate(
      * 自动匹配本来就会选中的」，而不是让我按一个不透明的分数排序。
      */
     val matchedRules: Int = 0,
-)
+    /**
+     * v0.13.16：1 对多候选。非空表示这条候选不是「一笔退款」，而是
+     * **几笔退款合起来正好抵掉这笔付款**（商户一致 + 金额相加相等）。
+     *
+     * 出现它时 [event] 只是这组里的第一笔（用于复用列表布局），真正要确认的是
+     * 整个 [groupParts]，确认时一并建立多条关联。
+     */
+    val groupParts: List<EventWithProvenance> = emptyList(),
+) {
+    /** 这条候选实际覆盖的笔数：普通候选 1，组合候选 ≥ 2。 */
+    val partCount: Int get() = if (groupParts.isEmpty()) 1 else groupParts.size
+}
 
 /** 详情页里已确认的关联：关联本身 + 对方的原始富字段投影（不递归展开对方的关系）。 */
 data class LinkedTransaction(
@@ -366,6 +377,36 @@ data class RefundBreakdown(
         val left = remaining.stripTrailingZeros().toPlainString()
         "已退 ${parts.size} 笔 · 合计 $currency $total · 剩余 $currency $left"
     }
+}
+
+/**
+ * v0.13.16：组合匹配里的一笔退款（已确定 eventId，但还没写关联）。
+ */
+data class RefundGroupPart(
+    val eventId: String,
+    val occurredAtText: String,
+    val amountDecimal: String,
+    val merchant: String,
+)
+
+/**
+ * v0.13.16：一笔付款 + 多笔退款凑成全额。
+ *
+ * 真实账单里「一次下单、多次部分退款」很常见（拆单、补退运费、分次取消）。
+ * 单看每一笔退款都对不上原金额，但加起来正好等于付款金额、商户也一致时，
+ * 这就是足够强的证据 —— 自动匹配应该认，手动匹配也应该排在最前面。
+ */
+data class RefundGroup(
+    val paymentEventId: String,
+    val parts: List<RefundGroupPart>,
+    val totalDecimal: String,
+    val currency: String,
+    val store: String,
+) {
+    /** 一句话说明：`组合匹配：30.00 + 30.00 = 60.00 CNY（2 笔）`。 */
+    fun summary(): String =
+        "组合匹配：" + parts.joinToString(" + ") { it.amountDecimal } +
+            " = $totalDecimal ${currency.trim()}（${parts.size} 笔）"
 }
 
 /**
@@ -1212,14 +1253,54 @@ class ReconciliationRepository(
             )
             .take(limit)
 
+        // v0.13.16：1 对多候选 —— 几笔退款加起来正好抵掉这笔付款的剩余额度。
+        // 这类候选排在普通候选之前：它不是「可能相关」，而是金额加总对得上的硬约束。
+        val groupCandidates = ArrayList<LinkCandidate>()
+        val remainingForGroups = refundRemaining
+        if (kind == LinkKind.REFUND && remainingForGroups != null && anchorRow.direction == "OUT") {
+            val pool = refundGroupPool(
+                anchorCandidateRow,
+                remainingForGroups,
+                rows,
+                refundSecondaryIds + shadowIds,
+            )
+            if (pool.size >= 2) {
+                val groups = exactRefundGroups(pool, remainingForGroups)
+                if (groups.isNotEmpty()) {
+                    val partIds = groups.flatten().map { it.eventId }.distinct()
+                    val partProjections = dao.eventsWithProvenanceByIds(partIds).associateBy { it.eventId }
+                    for (parts in groups) {
+                        val events = parts.mapNotNull { partProjections[it.eventId] }
+                        if (events.size != parts.size) continue
+                        val total = parts.fold(BigDecimal.ZERO) { sum, part ->
+                            sum + (ReconciliationRules.amount(part.amountDecimal) ?: BigDecimal.ZERO)
+                        }
+                        groupCandidates += LinkCandidate(
+                            event = events.first(),
+                            reasons = listOf(
+                                "组合匹配：${parts.joinToString(" + ") { it.amountDecimal }} = " +
+                                    "${total.stripTrailingZeros().toPlainString()} ${anchorRow.currency}（${parts.size} 笔）",
+                                "同商户、同币种，几笔退款合计正好等于这笔付款的剩余可抵扣额度 " +
+                                    remainingForGroups.stripTrailingZeros().toPlainString() +
+                                    "；确认后一次建立 ${parts.size} 条退款关联。",
+                            ),
+                            matchedRules = 9,
+                            groupParts = events,
+                        )
+                    }
+                }
+            }
+        }
+
         val ids = chosen.map { it.row.eventId }
-        if (ids.isEmpty()) return@withContext emptyList()
+        if (ids.isEmpty() && groupCandidates.isEmpty()) return@withContext emptyList()
         val projections = dao.eventsWithProvenanceByIds(ids).associateBy { it.eventId }
-        chosen.mapNotNull { scoredCandidate ->
+        val singles = chosen.mapNotNull { scoredCandidate ->
             projections[scoredCandidate.row.eventId]?.let { event ->
                 LinkCandidate(event, scoredCandidate.reasons, scoredCandidate.matchedRules)
             }
         }
+        (groupCandidates + singles).take(limit)
     }
 
     /**
@@ -1326,10 +1407,48 @@ class ReconciliationRepository(
 
             var ambiguous = 0
             var unmatched = 0
+
+            // v0.13.16 组合匹配（1 对多）：商户一致、多笔退款加起来正好等于剩余额度。
+            // 放在单笔匹配之前 —— 这类证据比「单笔部分退款」强，也能避免
+            // 「先随便配上一笔小的、剩下的越差越远」。
+            val groupRefundIds = mutableSetOf<String>()
+            val groupTotals = LinkedHashMap<String, BigDecimal>()
+            val groupLinks = LinkedHashMap<String, List<LinkCandidateRow>>()
+            val claimedBy = HashMap<String, MutableList<String>>()
+            val tentative = ArrayList<Pair<String, List<LinkCandidateRow>>>()
+            for (payment in plan.payments) {
+                ensureActive()
+                val gross = ReconciliationRules.amount(payment.amountDecimal) ?: continue
+                val used = refundedAmount(plan.refundedByParent[payment.eventId].orEmpty(), payment.currency)
+                val remaining = gross.subtract(used)
+                if (remaining.signum() <= 0) continue
+                val pool = refundGroupPool(payment, remaining, plan.anchors, groupRefundIds)
+                if (pool.size < 2) continue
+                val groups = exactRefundGroups(pool, remaining)
+                // 有且只有一种凑法时才自动配：两种以上凑法说明证据不足，交给人判断。
+                if (groups.size != 1) continue
+                val parts = groups.single()
+                tentative += payment.eventId to parts
+                parts.forEach { claimedBy.getOrPut(it.eventId) { ArrayList() } += payment.eventId }
+            }
+            // 同一笔退款被两笔付款同时认领 → 两边都不自动配，避免凭空造出关联。
+            for ((paymentId, parts) in tentative) {
+                if (parts.any { (claimedBy[it.eventId]?.size ?: 0) > 1 }) {
+                    ambiguous++
+                    continue
+                }
+                groupLinks[paymentId] = parts
+                parts.forEach { groupRefundIds += it.eventId }
+                groupTotals[paymentId] = parts.fold(BigDecimal.ZERO) { total, part ->
+                    total + (ReconciliationRules.amount(part.amountDecimal) ?: BigDecimal.ZERO)
+                }
+            }
+
             val eligible = LinkedHashMap<String, List<ScoredSuggestion>>()
             val orderedAnchors = plan.anchors.sortedWith(compareBy({ it.occurredAtText }, { it.eventId }))
             for (anchor in orderedAnchors) {
                 ensureActive()
+                if (anchor.eventId in groupRefundIds) continue
                 val candidates = plan.candidatesByAnchor[anchor.eventId].orEmpty()
                 if (candidates.isEmpty()) {
                     unmatched++
@@ -1369,7 +1488,7 @@ class ReconciliationRepository(
                 }
             }
 
-            val allocated = HashMap<String, BigDecimal>()
+            val allocated = HashMap<String, BigDecimal>(groupTotals)
             val chosen = ArrayList<ScoredSuggestion>()
             for (anchor in orderedAnchors) {
                 val candidates = eligible[anchor.eventId] ?: continue
@@ -1398,6 +1517,19 @@ class ReconciliationRepository(
 
             var matched = 0
             var skipped = 0
+            // 组合匹配一次性落库：几笔退款必须一起写，单独写一半会让净额中途变成错的。
+            for ((paymentId, parts) in groupLinks) {
+                ensureActive()
+                for (part in parts) {
+                    ensureActive()
+                    try {
+                        insertLinkLocked(dao, LinkKind.REFUND, paymentId, part.eventId)
+                        matched++
+                    } catch (_: ReconciliationException) {
+                        skipped++
+                    }
+                }
+            }
             for ((paymentId, group) in chosen.groupBy { it.payment.eventId }) {
                 ensureActive()
                 for (suggestion in group.sortedWith(compareBy({ it.anchor.occurredAtText }, { it.anchor.eventId }))) {
@@ -1692,6 +1824,8 @@ class ReconciliationRepository(
         val anchors: List<LinkCandidateRow>,
         val candidatesByAnchor: Map<String, List<ScoredSuggestion>>,
         val refundedByParent: Map<String, List<RefundLinkRow>>,
+        /** v0.13.16：可作为退款原付款的支出行（组合匹配要按付款反查）。 */
+        val payments: List<LinkCandidateRow> = emptyList(),
     )
     /**
      * 一次性计算退款锚点与全部候选（不截断），供候选展示、批量自动匹配和整理页共用。
@@ -1725,7 +1859,7 @@ class ReconciliationRepository(
             .take(maxAnchors)
             .toList()
 
-        if (anchors.isEmpty()) return RefundPlan(emptyList(), emptyMap(), refundedByParent)
+        if (anchors.isEmpty()) return RefundPlan(emptyList(), emptyMap(), refundedByParent, emptyList())
 
         // v0.13.5 修复「支付宝退款漏配」的根因：
         // 支付宝导出把卖家名永久脱敏成 `zo**9` / `tb**2`，同店名候选表因此经常查不到东西；
@@ -1840,11 +1974,83 @@ class ReconciliationRepository(
                     .thenBy { it.payment.eventId },
             )
         }
-        return RefundPlan(anchors, candidatesByAnchor, refundedByParent)
+        return RefundPlan(anchors, candidatesByAnchor, refundedByParent, payments)
     }
 
     private fun refundTimeDistance(suggestion: ScoredSuggestion): Long =
         abs(suggestion.anchorInstant.epochMillis - suggestion.paymentInstant.epochMillis)
+
+    /**
+     * v0.13.16：为一笔付款找出所有「多笔退款加起来正好等于剩余额度」的组合。
+     *
+     * 只枚举 2~3 笔：真实账单里 4 笔以上同店同窗口的小额退款极罕见，枚举到 3 笔
+     * 已经覆盖拆单/分次退款，而 24 笔池子枚举 3 组合最多 2024 次，代价可接受。
+     */
+    private fun exactRefundGroups(
+        pool: List<LinkCandidateRow>,
+        target: BigDecimal,
+        maxSize: Int = 3,
+        limit: Int = 8,
+    ): List<List<LinkCandidateRow>> {
+        if (pool.size < 2) return emptyList()
+        val amounts = pool.map { ReconciliationRules.amount(it.amountDecimal) ?: BigDecimal.ZERO }
+        val results = ArrayList<List<LinkCandidateRow>>()
+        fun consider(a: Int, b: Int, c: Int = -1) {
+            val sum = amounts[a] + amounts[b] + (if (c >= 0) amounts[c] else BigDecimal.ZERO)
+            if (sum.compareTo(target) == 0) {
+                results += (if (c >= 0) listOf(pool[a], pool[b], pool[c]) else listOf(pool[a], pool[b]))
+            }
+        }
+        for (i in pool.indices) {
+            for (j in i + 1 until pool.size) {
+                consider(i, j)
+                if (results.size >= limit) return results
+            }
+        }
+        if (maxSize >= 3) {
+            for (i in pool.indices) {
+                for (j in i + 1 until pool.size) {
+                    for (k in j + 1 until pool.size) {
+                        consider(i, j, k)
+                        if (results.size >= limit) return results
+                    }
+                }
+            }
+        }
+        return results
+    }
+
+    /**
+     * v0.13.16：一笔付款可参与组合匹配的退款池。
+     *
+     * 条件全部是硬条件：同平台、同币种、标准店名相同、退款已完成、不早于付款、
+     * 在退款窗口内、单笔不超过剩余额度。任何一条不满足都不进池子。
+     */
+    private fun refundGroupPool(
+        payment: LinkCandidateRow,
+        remaining: BigDecimal,
+        refunds: List<LinkCandidateRow>,
+        excluded: Set<String>,
+    ): List<LinkCandidateRow> {
+        val store = RefundRecognition.normalizedMerchant(payment)
+        if (store.isEmpty()) return emptyList()
+        val paymentInstant = ReconciliationRules.instant(payment.occurredAtText) ?: return emptyList()
+        return refunds.asSequence()
+            .filter { it.eventId !in excluded }
+            .filter { it.providerId == payment.providerId }
+            .filter { it.currency.trim().equals(payment.currency.trim(), ignoreCase = true) }
+            .filter { RefundRecognition.normalizedMerchant(it) == store }
+            .filter { RefundRecognition.isCompletedRefundStatus(it.status) }
+            .filter {
+                val instant = ReconciliationRules.instant(it.occurredAtText) ?: return@filter false
+                instant.notEarlierThan(paymentInstant) &&
+                    instant.withinDays(paymentInstant, ReconciliationRules.REFUND_WINDOW_DAYS)
+            }
+            .filter { (ReconciliationRules.amount(it.amountDecimal) ?: BigDecimal.ZERO) <= remaining }
+            .sortedWith(compareBy({ it.occurredAtText }, { it.eventId }))
+            .take(24)
+            .toList()
+    }
 
     /**
      * v0.13.5：按订单根号索引原消费时的键。
@@ -2325,6 +2531,28 @@ class ReconciliationRepository(
         database.withTransaction {
             insertLinkLocked(database.dao(), kind, primaryEventId, secondaryEventId)
         }
+    }
+
+    /**
+     * v0.13.16：1 对多确认 —— 一次把几笔退款都关联到同一笔付款。
+     *
+     * 放在**同一个事务**里：只写进一半会让净支出短暂变成错的（例如 100 = 30 + 70，
+     * 只写了 30 就中断，界面上会显示「已退 30、剩 70」这种不存在的中间态）。
+     */
+    suspend fun confirmRefundGroup(
+        paymentEventId: String,
+        refundEventIds: List<String>,
+    ): Int = withContext(Dispatchers.IO) {
+        if (paymentEventId.isBlank()) throw ReconciliationException("请选择要抵扣的原消费")
+        val ids = refundEventIds.filter { it.isNotBlank() && it != paymentEventId }.distinct()
+        if (ids.isEmpty()) throw ReconciliationException("请选择要抵扣的退款")
+        val dao = database.dao()
+        database.withTransaction {
+            for (refundEventId in ids) {
+                insertLinkLocked(dao, LinkKind.REFUND, paymentEventId, refundEventId)
+            }
+        }
+        ids.size
     }
 
     /**

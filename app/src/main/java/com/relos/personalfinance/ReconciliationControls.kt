@@ -58,6 +58,7 @@ internal fun ReconciliationSheet(
     onConfirm: (EventWithProvenance) -> Unit,
     onUnlink: (String) -> Unit,
     onSort: (ReconciliationCandidateSort) -> Unit = {},
+    onConfirmGroup: (LinkCandidate) -> Unit = {},
 ) {
     var selected by remember(state.anchor.eventId, state.kind, state.search, state.links) { mutableStateOf<LinkCandidate?>(null) }
     ProtoSheet(
@@ -74,10 +75,20 @@ internal fun ReconciliationSheet(
                         modifier = Modifier.weight(1f),
                     ) { Text("不是这笔") }
                     PButtonPrimary(
-                        onClick = { onConfirm(candidate.event) },
+                        onClick = {
+                            if (candidate.groupParts.isEmpty()) onConfirm(candidate.event) else onConfirmGroup(candidate)
+                        },
                         enabled = !state.busy && !state.loading,
                         modifier = Modifier.weight(1f).testTag("reconciliation-confirm"),
-                    ) { Text(if (state.kind == LinkKind.REFUND) "确认退款抵扣" else "确认同一笔") }
+                    ) {
+                        Text(
+                            when {
+                                candidate.groupParts.isNotEmpty() -> "确认 ${candidate.partCount} 笔抵扣"
+                                state.kind == LinkKind.REFUND -> "确认退款抵扣"
+                                else -> "确认同一笔"
+                            },
+                        )
+                    }
                 }
             } else {
                 Text(
@@ -139,10 +150,20 @@ internal fun ReconciliationSheet(
             selected?.let { candidate ->
                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.primaryContainer) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("核对这两笔", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (candidate.groupParts.isEmpty()) "核对这两笔" else "核对这 ${candidate.partCount} 笔",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                         OriginalTransactionContent(state.anchor)
                         HorizontalDivider()
-                        OriginalTransactionContent(candidate.event)
+                        if (candidate.groupParts.isEmpty()) {
+                            OriginalTransactionContent(candidate.event)
+                        } else {
+                            candidate.groupParts.forEach { part ->
+                                OriginalTransactionContent(part)
+                                HorizontalDivider()
+                            }
+                        }
                         Text(if (state.kind == LinkKind.REFUND) "请确认这笔入账是该消费的实际退款。" else "请确认两份记录描述的是同一笔钱。金额和时间接近不能证明是同一笔。", style = MaterialTheme.typography.bodySmall)
                         Text("确认操作在面板底部固定区域。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -165,7 +186,24 @@ internal fun ReconciliationSheet(
                 sortedCandidates.forEach { candidate ->
                     Surface(onClick = { selected = candidate }, enabled = !state.busy && !state.loading, shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OriginalTransactionContent(candidate.event)
+                            if (candidate.groupParts.isEmpty()) {
+                                OriginalTransactionContent(candidate.event)
+                            } else {
+                                // 组合候选（1 对多）：不把第一笔当成「这笔退款」，而是把整组摊开。
+                                Text(
+                                    "组合匹配 · ${candidate.partCount} 笔退款合计抵扣",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.testTag("candidate-group"),
+                                )
+                                candidate.groupParts.forEach { part ->
+                                    Text(
+                                        "${TransactionPresentation.shortTime(part.occurredAtText)} · " +
+                                            "${TransactionPresentation.amount(part)} · ${part.status}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
                             // 第一条理由是「符合 N 条自动匹配规则：…」，单独强调，方便一眼看出为什么它排在前面。
                             candidate.reasons.firstOrNull()?.let { summary ->
                                 Text(

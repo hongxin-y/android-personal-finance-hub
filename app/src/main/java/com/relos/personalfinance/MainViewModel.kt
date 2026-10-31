@@ -16,6 +16,7 @@ import com.relos.personalfinance.data.TransactionRepository
 import com.relos.personalfinance.data.SelfTransferDecision
 import com.relos.personalfinance.data.SelfTransferProjection
 import com.relos.personalfinance.data.TransactionSummary
+import com.relos.personalfinance.data.LinkCandidate
 import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.LedgerViewOptions
 import com.relos.personalfinance.data.InvalidDetectionResult
@@ -1890,6 +1891,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         mutateReconciliation(request, "已确认关联，统计已更新") {
             reconciliationFor(request.demoMode).confirm(request.kind, primary.eventId, secondary.eventId)
+        }
+    }
+
+    /**
+     * v0.13.16：1 对多确认 —— 一次把几笔退款都抵扣到这同一笔付款。
+     *
+     * 与 [confirmReconciliation] 同一个事务入口，差别只是 secondary 有多条；
+     * 失败时整组都不写入（部分写入会让净支出变成错的中间态）。
+     */
+    fun confirmReconciliationGroup(candidate: LinkCandidate) {
+        val request = _reconciliation.value ?: return
+        if (request.busy || request.loading) return
+        val parts = candidate.groupParts
+        if (request.kind != LinkKind.REFUND || parts.size < 2) {
+            confirmReconciliation(candidate.event)
+            return
+        }
+        val anchor = request.anchor
+        if (anchor.direction != "OUT") {
+            // 从退款一侧点进来时不做批量：语义上「这笔退款抵哪种原消费」是单选的。
+            confirmReconciliation(candidate.event)
+            return
+        }
+        mutateReconciliation(request, "已确认 ${parts.size} 笔退款抵扣，统计已更新") {
+            reconciliationFor(request.demoMode).confirmRefundGroup(anchor.eventId, parts.map { it.eventId })
         }
     }
 

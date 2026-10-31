@@ -290,13 +290,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var demoRepository: DemoRepository? = null
     private val enrichingModes = mutableSetOf<Boolean>()
 
+    private companion object {
+        /** 账单列表每次「继续加载」的步长。 */
+        const val TRANSACTION_PAGE_SIZE = 200
+
+        /**
+         * 列表上限。
+         *
+         * 支付宝/微信单年导出就有 2 000~3 000 行；旧上限 2 000 会让最早的记录永远翻不到
+         * （用户报「压根找不到 1 月的退款」）。提到 20 000 后个人账本多年数据也能一次翻完。
+         */
+        const val MAX_TRANSACTION_LIMIT = 20_000
+    }
+
     private val _state = MutableStateFlow(MainUiState())
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     private val demoMode = MutableStateFlow(false)
     private val _filters = MutableStateFlow(TransactionFilters())
     val filters: StateFlow<TransactionFilters> = _filters.asStateFlow()
-    private val displayLimit = MutableStateFlow(200)
+    private val displayLimit = MutableStateFlow(TRANSACTION_PAGE_SIZE)
     /**
      * v0.10 从统计页跳进「交易明细」时的返回目标：非空时系统返回应回到该标签页，
      * 而不是直接退出 App（修复「统计→分类明细→返回退出」的 P0 缺陷）。
@@ -833,7 +846,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyTransactionFilters(filters: TransactionFilters, preserveBackState: Boolean = false) {
         if (!preserveBackState) _transactionBackFilters.value = null
         invalidateFxConversion()
-        displayLimit.value = 200
+        displayLimit.value = TRANSACTION_PAGE_SIZE
         val current = _viewOptions.value
         val options = if (filters.selfTransferOnly && !current.selfTransferOnly) {
             current.withSelfTransfer(SelfTransferVisibility.ONLY)
@@ -1031,8 +1044,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _filters.value = _filters.value.copy(selfTransferOnly = previous.selfTransferOnly)
     }
 
+    /**
+     * 继续加载更多交易。
+     *
+     * v0.13.5：上限从 2 000 提到 20 000。支付宝/微信一年导出就有 2 000~3 000 行，
+     * 旧上限会让「1 月的记录」永远加载不出来 —— 用户完全无法在列表里翻到它，
+     * 只能在搜索框里精确匹配才有机会看到。个人账本逐条 20 000 条的内存占用仍在可控范围。
+     */
     fun loadMoreTransactions() {
-        displayLimit.value = (displayLimit.value + 200).coerceAtMost(2_000)
+        displayLimit.value = (displayLimit.value + TRANSACTION_PAGE_SIZE).coerceAtMost(MAX_TRANSACTION_LIMIT)
     }
 
     fun clearNotice() { _state.value = _state.value.copy(notice = null) }

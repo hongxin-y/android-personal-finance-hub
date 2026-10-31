@@ -1095,11 +1095,11 @@ class ReconciliationRepository(
         if (anchors.isEmpty()) return RefundPlan(emptyList(), emptyMap(), refundedByParent)
 
         // v0.13.5 修复「支付宝退款漏配」的根因：
-        // 支付宝导出把卖家名永久脱敏成 `zo**9` / `tb**2`，而 normalizedMerchant 会大小写折叠，
-        // 于是不同店铺的脱敏名会撞成同一个字符串。修复前只有「标准店名命中」才会往下走，
-        // 脱敏名之间对不上时，真正的强证据（订单号根号 + 金额 + 时间）根本没有机会被检查，
-        // 结果就是 2026-04-26 ¥11.80 这类「交易关闭 + 全额退款」永远停在待匹配。
-        // 现在额外建一份「订单根号 → 原消费」索引，并用 OR 语义的精确订单判定兜底。
+        // 支付宝导出把卖家名永久脱敏成 `zo**9` / `tb**2`，同店名候选表因此经常查不到东西；
+        // 真正的强证据是订单号根号（`<原单号>` vs `<原单号>_<退款流水号>`）+ 金额 + 时间，
+        // 它不受脱敏影响。修复前只有「标准店名命中」才会继续往下走，店名对不上时这些证据
+        // 根本没有机会被检查，于是 2026-04-26 ¥11.80、2026-01-07 ¥996.00 这类
+        // 「交易关闭 + 全额退款」永远停在待匹配。现在两条路径取并集。
         val payments = compact
             .asSequence()
             .filter { it.direction == "OUT" }
@@ -1122,8 +1122,9 @@ class ReconciliationRepository(
             }
             .groupBy({ it.first }, { it.second })
 
-        // 订单根号索引：支付宝原单号是基础号，退款流水在其后追加 `_退款流水号`。
-        // 这是唯一不受商户名脱敏影响的硬证据，因此单独成一张表、与店名命中互为补充。
+        // 订单根号索引：支付宝原单号是基础号，退款流水在其后追加 `_退款流水号`
+        // （个别是 `_refund-uuid` 或 `_20260121ALRP001847461805` 这种非纯数字流水号）。
+        // 这是唯一不受商户名脱敏影响的硬证据，因此单独成表、与店名命中互为补充。
         val paymentsByOrderRoot = payments
             .mapNotNull { row ->
                 val root = ReconciliationRules.refundOrderRoot(row.nativeId)
@@ -1146,21 +1147,18 @@ class ReconciliationRepository(
             // 两条独立路径取并集：同店名（原有规则）+ 同订单根号（v0.13.5 新增）。
             // 任一路径都可能为空，不能因为店名为空或原名查不到就直接放弃这笔退款。
             val orderRoot = ReconciliationRules.refundOrderRoot(anchor.nativeId)
+            val orderRootCurrency = anchor.currency.trim().uppercase(Locale.ROOT)
             val storeCandidates = if (anchorStore.isEmpty()) {
                 emptyList()
             } else {
-                paymentsByKey[
-                    PaymentKey(anchor.providerId, anchor.currency.trim().uppercase(Locale.ROOT), anchorStore),
-                ].orEmpty()
+                paymentsByKey[PaymentKey(anchor.providerId, orderRootCurrency, anchorStore)].orEmpty()
             }
             val orderCandidates = if (orderRoot.isEmpty()) {
                 emptyList()
             } else {
-                paymentsByOrderRoot[
-                    OrderKey(anchor.providerId, anchor.currency.trim().uppercase(Locale.ROOT), orderRoot),
-                ].orEmpty()
+                paymentsByOrderRoot[OrderKey(anchor.providerId, orderRootCurrency, orderRoot)].orEmpty()
             }
-            val candidates = (storeCandidates + orderCandidates).distinctBy { it.eventId }
+            val candidates = (orderCandidates + storeCandidates).distinctBy { it.eventId }
             if (candidates.isEmpty()) continue
             val perAnchor = ArrayList<ScoredSuggestion>()
             for (payment in candidates) {
@@ -1182,7 +1180,7 @@ class ReconciliationRepository(
                 if (anchorAmount.compareTo(paymentAmount) == 0) score += 100
                 if (anchorInstant.date == paymentInstant.date) score += 20
                 if (RefundRecognition.isRefund(anchor)) score += 5
-                // 同订单根号是最硬的证据：商户名脱敏、日期跨天都不影响，优先级高于同店名。
+                // 同订单根号是最硬的证据：商户名脱敏、日期跨天、退款流水号形态各异都不影响。
                 if (exactOrder) score += 1000
                 perAnchor += ScoredSuggestion(
                     payment = payment,

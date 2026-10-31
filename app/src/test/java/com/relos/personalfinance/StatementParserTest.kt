@@ -33,6 +33,36 @@ class StatementParserTest {
     }
 
     @Test
+    fun alipayClosedCtripOrderAndItsRefundAreParsedAsTwoVisibleRows() {
+        // 真实导出（支付宝交易明细 20260101-20261028）第 2104 / 1960 行。
+        // 原单：2026-01-07 支出 996.00 状态「交易关闭」；退款：2026-01-21 不计收支 996.00 状态「退款成功」。
+        // 两行共享同一商户订单号 20260107ALPP000634511603，退款订单号是「原单号_携程流水号」。
+        val csv = """
+            支付宝交易明细
+            ----------------------
+            交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商户订单号,备注,
+            2026-01-21 17:54:27,退款,上海携程国际旅行社有限公司,xcg***@trip.com,退款-沙特阿拉伯过境签证,不计收支,996.00,招商银行信用卡(4995),退款成功,2026010722001414281415680028_20260121ALRP001847461805,20260107ALPP000634511603,,
+            2026-01-07 23:16:20,酒店旅游,上海携程国际旅行社有限公司,xcg***@trip.com,沙特阿拉伯过境签证,支出,996.00,招商银行信用卡(4995),交易关闭,2026010722001414281415680028,20260107ALPP000634511603,,
+        """.trimIndent().toByteArray()
+
+        val result = StatementParser.parse(ProviderKey.ALIPAY, "alipay.csv", csv)
+
+        assertEquals(2, result.events.size)
+        val ref = result.events.first { it.nativeId.orEmpty().contains("ALRP") }
+        val pay = result.events.first { !it.nativeId.orEmpty().contains("ALRP") }
+        // 退款行：方向必须推成 IN，否则它会在「收入/支出」维度上看不见。
+        assertEquals("IN", ref.direction)
+        assertEquals("REFUND", ref.eventType)
+        assertEquals("996.00", ref.amountDecimal)
+        // 原单：支出 + 交易关闭。
+        assertEquals("OUT", pay.direction)
+        assertEquals("交易关闭", pay.status)
+        // 原单被状态关闭不该被降级为待复核（否则会从正常列表里消失）。
+        assertEquals(DataQuality.AUTHORITATIVE_UNRECONCILED, pay.quality)
+        assertEquals(DataQuality.AUTHORITATIVE_UNRECONCILED, ref.quality)
+    }
+
+    @Test
     fun cmbUsesDebitCreditAndKeepsDifferentRows() {
         val csv = """
             交易日期,摘要,交易对方,借方金额,贷方金额,流水号

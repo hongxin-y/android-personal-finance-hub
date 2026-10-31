@@ -15,6 +15,7 @@ import com.relos.personalfinance.data.RefundCandidateRank
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.TransactionRepository
 import com.relos.personalfinance.data.TransactionSummary
+import com.relos.personalfinance.importer.StatementParser
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -332,6 +333,117 @@ class V07RefundAutoMatchTest {
                 rows.first { it.eventId == other.eventId },
             ),
         )
+    }
+
+    @Test
+    fun alipayCtripClosedOrderWithNonNumericRefundFlowIsAutoMatched() = runBlocking {
+        // 真实账单 2026-01-07 ¥996.00（交易关闭）→ 2026-01-21 ¥996.00（退款成功）。
+        // 退款订单号第二段是 `20260121ALRP001847461805`：**纯字母+数字的携程流水号**，
+        // 不是支付宝的纯数字退款流水号，而且退款比原单晚了 14 天。
+        // 这条用例锁住「订单根号 + 金额 + 时间窗」这三项证据，不依赖店名（携程名字没脱敏）。
+        val payment = payment(
+            "pay-ctrip-996",
+            "996.00",
+            "上海携程国际旅行社有限公司",
+            "2026-01-07 23:16:20",
+        ).copy(
+            status = "交易关闭",
+            nativeId = "2026010722001414281415680028",
+            product = "沙特阿拉伯过境签证3个月单次广州送签常规办理适用于需要在沙特过境的申请人沙特中转过境签有效期96小时",
+        )
+        val refund = refund(
+            "refund-ctrip-996",
+            "996.00",
+            "上海携程国际旅行社有限公司",
+            "2026-01-21 17:54:27",
+        ).copy(
+            nativeId = "2026010722001414281415680028_20260121ALRP001847461805",
+            product = "退款-沙特阿拉伯过境签证3个月单次广州送签常规办理适用于需要在沙特过境的申请人沙特中转过境签有效期96小时",
+        )
+        insert(payment, refund)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        assertEquals(1, result.matchedPairs)
+        val link = db.dao().allEventLinks().single()
+        assertEquals(payment.eventId, link.primaryEventId)
+        assertEquals(refund.eventId, link.secondaryEventId)
+        // 命中的是订单号强证据，不是「同店名 + 同金额」的弱匹配。
+        assertTrue(
+            ReconciliationRules.isExactRefundOrderPair(
+                db.dao().compactRows(10).first { it.eventId == payment.eventId },
+                db.dao().compactRows(10).first { it.eventId == refund.eventId },
+            ),
+        )
+    }
+
+    @Test
+    fun refundOrderRootIgnoresEverythingAfterTheFirstUnderscore() {
+        // 退款流水号形态多样：纯数字 / refund-UUID / 平台单号 / 三段 `_advance`。
+        assertEquals(
+            "2026010722001414281415680028",
+            ReconciliationRules.refundOrderRoot("2026010722001414281415680028_20260121ALRP001847461805"),
+        )
+        assertEquals(
+            "2026080123001414281449948563",
+            ReconciliationRules.refundOrderRoot("2026080123001414281449948563_refund-7a7c6661-4671-4328-ac4f-de7b955c0a54"),
+        )
+        assertEquals(
+            "2026081523001114281415484246",
+            ReconciliationRules.refundOrderRoot("2026081523001114281415484246_5127367178291170026_advance"),
+        )
+        assertEquals("2026010722001414281415680028", ReconciliationRules.refundOrderRoot("2026010722001414281415680028\t"))
+        assertEquals("", ReconciliationRules.refundOrderRoot(null))
+        assertEquals("", ReconciliationRules.refundOrderRoot("   "))
+    }
+
+    @Test
+    fun alipayCtripRefundRowIsReachableInTheLedgerList() = runBlocking {
+        // 用户报「压根没找到 996 这笔退款在明细内」：这条用例锁住「真实 CSV 行 → 解析 → 数据库 → 列表」，
+        // 确认退款行在默认筛选下能被查到，且被自动匹配到 1.07 那笔「交易关闭」的原单。
+        val csv = """
+            支付宝交易明细
+            交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商户订单号,备注,
+            2026-01-21 17:54:27,退款,上海携程国际旅行社有限公司,xcg***@trip.com,退款-沙特阿拉伯过境签证,不计收支,996.00,招商银行信用卡(4995),退款成功,2026010722001414281415680028_20260121ALRP001847461805,20260107ALPP000634511603,,
+            2026-01-07 23:16:20,酒店旅游,上海携程国际旅行社有限公司,xcg***@trip.com,沙特阿拉伯过境签证,支出,996.00,招商银行信用卡(4995),交易关闭,2026010722001414281415680028,20260107ALPP000634511603,,
+        """.trimIndent().toByteArray()
+        val parsed = StatementParser.parse(ProviderKey.ALIPAY, "alipay.csv", csv)
+        assertEquals(2, parsed.events.size)
+        // 解析层：退款行方向推成 IN（否则在「收入/支出」维度上等于不存在），原单保持 OUT + 交易关闭。
+        assertEquals(setOf("IN", "OUT"), parsed.events.map { it.direction }.toSet())
+        assertEquals(setOf("REFUND", "TRANSACTION"), parsed.events.map { it.eventType }.toSet())
+        parsed.events.forEach { assertEquals(DataQuality.AUTHORITATIVE_UNRECONCILED, it.quality) }
+
+        val entities = parsed.events.mapIndexed { index, parsedEvent ->
+            event(
+                id = "evt-$index",
+                direction = parsedEvent.direction,
+                amount = parsedEvent.amountDecimal,
+                status = parsedEvent.status,
+                eventType = parsedEvent.eventType,
+                merchant = parsedEvent.merchant,
+                occurredAt = parsedEvent.occurredAtText,
+                quality = parsedEvent.quality,
+            ).copy(nativeId = parsedEvent.nativeId)
+        }
+        insert(*entities.toTypedArray())
+
+        // 1) 默认筛选下两行都在列表里（退款行不会消失）。
+        val listed = transactions.observeTransactions(null, null, null, "", 200).first()
+        assertEquals(2, listed.size)
+
+        // 2) 自动匹配把退款挂到「交易关闭」的原单上。
+        val result = reconciliation.autoMatchRefunds()
+        assertEquals(1, result.matchedPairs)
+
+        val projected = transactions.observeTransactions(null, null, null, "", 200).first()
+        // 退款行：通过 refundParentEventId 指向原单（详情页据此显示「查看对应原付款与退款」）。
+        val refundRow = projected.first { it.eventType == "REFUND" }
+        assertEquals("evt-1", refundRow.refundParentEventId)
+        // 原单：累计退款额 = 996.00，净支出 = 0.00（全额退款按净额抵扣）。
+        val paymentRow = projected.first { it.eventType == "TRANSACTION" }
+        assertEquals("996.00", paymentRow.refundTotalDecimal)
+        assertEquals("0.00", paymentRow.netExpenseDecimal)
     }
 
     @Test

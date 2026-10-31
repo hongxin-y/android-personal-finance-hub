@@ -1494,8 +1494,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 退款整理页的批量自动匹配：一次确认确定性候选；候选不唯一/金额不同/额度冲突
-     * 保留待核对，没有候选的退款单独显示。写入走与手动确认相同的完整校验。
+     * 退款整理页的批量自动匹配。
+     *
+     * v0.13.12：一个动作同时完成「退款匹配」和「无效订单清理」。
+     * 顺序是有意的、不能反：先匹配退款，再判定无效 —— 因为「交易关闭」有两种，
+     * 只有**确实没匹配到退款**的那种才算没花钱。反过来先清理，会把「已全额退款」
+     * 的原单也标成无效，导致净额口径重复扣减。
+     *
+     * 候选不唯一/金额不同/额度冲突保留待核对，没有候选的退款单独显示。
+     * 写入走与手动确认相同的完整校验。
      */
     fun autoMatchRefunds(rule: RefundAutoMatchRule = _refundRule.value) {
         val feed = _refundReview.value
@@ -1507,16 +1514,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val result = withContext(Dispatchers.IO) {
                     reconciliationFor(mode).autoMatchRefunds(rule)
                 }
+                // 退款确认完之后再清理：此时「已匹配到退款」的关闭单已经被排除在候选之外。
+                val invalid = withContext(Dispatchers.IO) {
+                    val detected = transactionsFor(mode).autoDetectInvalidTransactions()
+                    detected to transactionsFor(mode).countInvalidTransactions()
+                }
                 if (demoMode.value == mode) {
                     val message = buildString {
                         append("已自动匹配 ${result.matchedPairs} 组退款")
                         if (result.ambiguousRefunds > 0) append("；${result.ambiguousRefunds} 笔候选不唯一/金额不同/额度冲突，保留待核对")
                         if (result.unmatchedRefunds > 0) append("；${result.unmatchedRefunds} 笔没有可匹配付款")
                         if (result.skippedConflicts > 0) append("；${result.skippedConflicts} 笔与已有关系冲突")
+                        if (invalid.first.markedCount > 0) {
+                            append("。同时把 ${invalid.first.markedCount} 笔未成交且没有匹配到退款的记录标为无效交易")
+                            if (invalid.first.skippedValidCount > 0) append("（另有 ${invalid.first.skippedValidCount} 笔你标过有效，已跳过）")
+                        } else {
+                            append("。没有新的无效交易需要清理")
+                        }
                     }
-                    _refundReview.value = _refundReview.value.copy(autoMatching = false)
+                    _refundReview.value = _refundReview.value.copy(
+                        autoMatching = false,
+                        invalidCount = invalid.second,
+                    )
                     refreshRefundSuggestions(message)
                     refreshSameTransactions()
+                    recordMaintenance("退款匹配 + 无效清理", message)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {

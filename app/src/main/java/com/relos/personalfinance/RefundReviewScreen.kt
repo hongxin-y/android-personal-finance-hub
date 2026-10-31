@@ -142,7 +142,7 @@ internal fun RefundReviewScreen(
         item {
             Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("自动匹配退款", style = MaterialTheme.typography.titleMedium)
+                    Text("自动匹配退款 + 无效订单清理", style = MaterialTheme.typography.titleMedium)
                     Text("当前规则：${rule.label}", style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { ruleDialog = true }) { Text("规则配置") }
@@ -157,19 +157,21 @@ internal fun RefundReviewScreen(
                     if (rulesExpanded) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("自动匹配要求同平台、同币种、同标准店名，并满足时间窗与剩余额度。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("默认先选金额一致且时间最近的唯一付款；金额不同、最近距离并列或超出剩余额度的记录保留待核对。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("同一步还会清理无效订单：状态未成交、且没有匹配到退款的记录标为无效交易，不再计入收支。顺序是先配退款再清理 —— 已全额退款的原单不会被误标。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     PButtonPrimary(
                         onClick = { onAutoMatch(rule) },
                         enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null,
                         modifier = Modifier.fillMaxWidth().testTag("refund-auto-match"),
                     ) {
-                        Text(if (feed.autoMatching) "正在匹配…" else "全部自动匹配退款")
+                        Text(if (feed.autoMatching) "正在匹配并清理…" else "自动匹配退款并清理无效订单")
                     }
                 }
             }
         }
         // v0.13.4：无效交易识别放在退款匹配里 —— 「交易关闭 / 取消 / 失败」的记录只有在
         // **确实没有匹配到退款**时才算无效，所以它的正确位置是退款确认之后，而不是导入时一刀切。
+        // v0.13.12：主按钮已经合并了这一步，这里保留成「状态 + 单独重跑」的入口。
         item {
             Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -188,12 +190,12 @@ internal fun RefundReviewScreen(
                             modifier = Modifier.testTag("invalid-count"),
                         )
                     }
-                    PButtonSecondary(
+                    TextButton(
                         onClick = onDetectInvalid,
                         enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null && !feed.detectingInvalid,
-                        modifier = Modifier.fillMaxWidth().testTag("invalid-detect"),
+                        modifier = Modifier.testTag("invalid-detect"),
                     ) {
-                        Text(if (feed.detectingInvalid) "正在识别…" else "一键识别无效交易")
+                        Text(if (feed.detectingInvalid) "正在识别…" else "仅重新识别无效交易（不重新匹配退款）")
                     }
                 }
             }

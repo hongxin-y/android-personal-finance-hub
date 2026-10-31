@@ -475,6 +475,33 @@ class V07RefundAutoMatchTest {
     }
 
     @Test
+    fun matchThenCleanLeavesRefundedClosedOrderAloneAndInvalidatesTheBareOne() = runBlocking {
+        // v0.13.12：「自动匹配退款并清理无效订单」是一个动作，顺序必须是**先配退款再清理**。
+        // 先清理会把「已全额退款」的原单也标成无效，净额口径就重复扣减了。
+        val refundedPayment = payment("pay-refunded", "996.00", "上海携程国际旅行社有限公司", "2026-01-07 23:16:20")
+            .copy(status = "交易关闭", nativeId = "2026010722001414281415680028")
+        val refund = refund("refund-996", "996.00", "上海携程国际旅行社有限公司", "2026-01-21 17:54:27")
+            .copy(nativeId = "2026010722001414281415680028_20260121ALRP001847461805")
+        // 另一笔真正的交易关闭：钱没动，没有任何退款。
+        val bareCancelled = payment("pay-bare", "15.00", "演示商户（虚构）", "2026-05-27 20:47:43")
+            .copy(status = "交易关闭", nativeId = "ORDER-BARE-1")
+        insert(refundedPayment, refund, bareCancelled)
+
+        val matched = reconciliation.autoMatchRefunds()
+        val cleaned = transactions.autoDetectInvalidTransactions()
+
+        assertEquals(1, matched.matchedPairs)
+        // 只有「真的没退款」的那笔被清理；已匹配退款的关闭单保留在净额口径里。
+        assertEquals(1, cleaned.markedCount)
+        assertEquals(1, cleaned.linkedRefundCount)
+        val invalidIds = db.dao().allEventValidity()
+            .filter { it.decision == "INVALID" }
+            .map { it.eventId }
+            .toSet()
+        assertEquals(setOf("pay-bare"), invalidIds)
+    }
+
+    @Test
     fun candidatesRankByHowManyAutoMatchRulesTheySatisfy() = runBlocking {
         // 手动核对列表的默认排序：满足自动匹配规则越多的排越前。
         val payment = payment("pay-rank", "300.00", "演示商户（虚构）", "2026-10-01 12:00:00")

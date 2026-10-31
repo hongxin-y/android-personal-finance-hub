@@ -231,7 +231,7 @@ class ReconciliationUiTest {
             )
         } }
         compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-auto-match"))
-        compose.onNodeWithText("全部自动匹配退款").assertIsDisplayed()
+        compose.onNodeWithText("自动匹配退款并清理无效订单").assertIsDisplayed()
         compose.onNodeWithTag("refund-auto-match").performClick()
         compose.runOnIdle { assertEquals(1, autoMatchClicks) }
         compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-matched:link-1"))

@@ -432,6 +432,49 @@ class V07RefundAutoMatchTest {
     }
 
     @Test
+    fun unaccountedClosedOrderIsNeverTreatedAsARefundParent() = runBlocking {
+        // 「真正的交易关闭」：钱没动，支付宝记「不计收支」→ 方向 UNKNOWN。
+        // 真实账单里 4 笔无退款的关闭单全部是这个形态（抚州晴朗 15.00 ×2、美团金融 2596.52、
+        // 当阳市悦尔银百货店 0.70），和「付过款又被全额退回」的 33 笔（状态关闭 + 支出）
+        // 完全不交叉 —— 所以方向就是区分依据。
+        val cancelled = event(
+            id = "closed-unaccounted",
+            direction = "UNKNOWN",
+            amount = "15.00",
+            status = "交易关闭",
+            eventType = "TRANSACTION",
+            merchant = "演示商户（虚构）",
+            occurredAt = "2026-05-27 20:47:43",
+        )
+        // 同店、同额、状态「退款成功」：看起来完美匹配，但它属于另一笔已付款的订单。
+        val refund = refund("refund-same-store", "15.00", "演示商户（虚构）", "2026-05-28 10:00:00")
+        insert(cancelled, refund)
+
+        assertEquals(0, reconciliation.autoMatchRefunds().matchedPairs)
+        assertTrue(reconciliation.candidates(refund.eventId, LinkKind.REFUND).isEmpty())
+        // 关键：它不会被「配上一笔退款」变成净支出 0 的已抵扣原消费。
+        // 方向 UNKNOWN 的关闭单本来就不计入收支（走「方向未注明」口径），
+        // 因此也不该被标无效 —— 两条路径都不会让它混进统计。
+        assertEquals(0, transactions.autoDetectInvalidTransactions().markedCount)
+        val summary = transactions.observeSummary(null, null, null, "", false).first()
+        assertEquals("0.00", summary.currencies.single().expenseDecimal)
+    }
+
+    @Test
+    fun closedPaymentWithADifferentOrderNumberIsNotStoreMatched() = runBlocking {
+        // 同店同额、都是「交易关闭 + 支出」，但订单号是两个不同的根号 → 必须当作两笔。
+        // 否则「订单号不同」先让强证据返回 null，再被店名兜底接住，等于强行配错。
+        val payment = payment("pay-closed-a", "996.00", "演示商户（虚构）", "2026-01-07 23:16:20")
+            .copy(status = "交易关闭", nativeId = "ORDER-A")
+        val refund = refund("refund-order-b", "996.00", "演示商户（虚构）", "2026-01-21 17:54:27")
+            .copy(nativeId = "ORDER-B_refund-1")
+        insert(payment, refund)
+
+        assertEquals(0, reconciliation.autoMatchRefunds().matchedPairs)
+        assertTrue(reconciliation.candidates(payment.eventId, LinkKind.REFUND).isEmpty())
+    }
+
+    @Test
     fun candidatesRankByHowManyAutoMatchRulesTheySatisfy() = runBlocking {
         // 手动核对列表的默认排序：满足自动匹配规则越多的排越前。
         val payment = payment("pay-rank", "300.00", "演示商户（虚构）", "2026-10-01 12:00:00")

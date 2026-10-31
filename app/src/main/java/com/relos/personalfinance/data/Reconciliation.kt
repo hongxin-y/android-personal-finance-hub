@@ -747,15 +747,24 @@ object ReconciliationRules {
      * 会按「状态含矛盾词 → 拒绝」把这类原单整个挡掉；一旦历史数据里订单号缺失/被写坏，
      * 关闭单就既进不了订单号路径、也进不了普通原消费路径，于是永远停在待匹配。
      *
-     * 为什么不算放宽过头：它要求**全额相等**（不是「不超过」）、同平台、同币种、同标准店名、
-     * 退款状态已完成，且付款行必须是「关闭」。同店同额的多笔候选仍会进入「候选不唯一」，
-     * 不会被自动确认。
+     * v0.13.11 收紧（回应「真正的交易关闭会不会混进来」）：
+     * - **方向必须是支出**。「真正的交易关闭」在支付宝里记成「不计收支」（钱没动），
+     *   方向是 UNKNOWN；付过款又被全额退回的原单才记成「支出」。真实账单 37 条
+     *   交易关闭里，`支出 + 有同根号退款 = 33`、`不计收支 + 无退款 = 4`，没有交叉，
+     *   所以「方向」就是这两类关闭单的区分依据。
+     * - **两边订单号都非空且不同 → 直接拒绝**。否则「订单号不同」会先让
+     *   [refundParentAmountForExactRefundOrder] 返回 null，再被这里用店名兜底接住，
+     *   等于把两笔不同订单强行配上。
+     *
+     * 其余条件仍要求**全额相等**（不是「不超过」）、同平台、同币种、同标准店名、
+     * 退款状态已完成；同店同额的多笔候选仍会进入「候选不唯一」，不会被自动确认。
      */
     fun closedOrderStoreParentAmount(
         payment: LinkCandidateRow,
         refund: LinkCandidateRow,
     ): BigDecimal? {
         if (payment.direction != "OUT" || !payment.status.contains("关闭")) return null
+        if (orderRootsConflict(payment.nativeId, refund.nativeId)) return null
         if (!RefundRecognition.isRefund(refund) || !RefundRecognition.isCompletedRefundStatus(refund.status)) return null
         if (payment.providerId != refund.providerId) return null
         if (!payment.currency.equals(refund.currency, ignoreCase = true)) return null
@@ -773,6 +782,7 @@ object ReconciliationRules {
         refund: TransactionSummaryRow,
     ): BigDecimal? {
         if (payment.direction != "OUT" || !payment.status.contains("关闭")) return null
+        if (orderRootsConflict(payment.nativeId, refund.nativeId)) return null
         if (!RefundRecognition.isRefund(refund) || !RefundRecognition.isCompletedRefundStatus(refund.status)) return null
         if (payment.providerId != refund.providerId) return null
         if (!payment.currency.equals(refund.currency, ignoreCase = true)) return null
@@ -782,6 +792,13 @@ object ReconciliationRules {
         val refundAmount = amount(refund.amountDecimal) ?: return null
         if (paymentAmount.signum() <= 0) return null
         return paymentAmount.takeIf { it.compareTo(refundAmount) == 0 }
+    }
+
+    /** 两边都写了订单根号、却不是同一个 → 这是两笔不同订单，任何兜底都不许把它们配在一起。 */
+    private fun orderRootsConflict(paymentNativeId: String?, refundNativeId: String?): Boolean {
+        val paymentRoot = refundOrderRoot(paymentNativeId)
+        val refundRoot = refundOrderRoot(refundNativeId)
+        return paymentRoot.isNotEmpty() && refundRoot.isNotEmpty() && paymentRoot != refundRoot
     }
 
     /**

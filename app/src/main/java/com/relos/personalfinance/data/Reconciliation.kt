@@ -2040,7 +2040,16 @@ class ReconciliationRepository(
             .filter { it.providerId == payment.providerId }
             .filter { it.currency.trim().equals(payment.currency.trim(), ignoreCase = true) }
             .filter { RefundRecognition.normalizedMerchant(it) == store }
-            .filter { RefundRecognition.isCompletedRefundStatus(it.status) }
+            // 银行账单没有「状态」列，原文一律是「未知」；这里必须与单笔匹配同一口径
+            // （refundSecondaryAmount 的待复核例外），否则「同店 + 两笔退款正好加总」
+            // 这种最硬的证据会因为一个空状态列被整体否掉 —— 用户 1899.68 = 967.29 + 932.39
+            // 就是这么被漏掉的。
+            .filter {
+                ReconciliationRules.refundSecondaryAmount(
+                    ReconciliationRules.rowOf(it),
+                    allowReviewException = true,
+                ) != null
+            }
             .filter {
                 val instant = ReconciliationRules.instant(it.occurredAtText) ?: return@filter false
                 instant.notEarlierThan(paymentInstant) &&

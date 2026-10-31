@@ -1162,6 +1162,51 @@ class V07RefundAutoMatchTest {
         assertTrue(breakdown.isFullyRefunded)
     }
 
+    @Test
+    fun bankRefundsWithoutAStatusColumnStillCombineToTheFullPayment() = runBlocking {
+        // 招行账单没有「状态」列，原文写成「未知」；1899.68 = 967.29 + 932.39。
+        // 组合匹配曾经直接要求「退款成功」，于是整组被否 → 用户看到「为啥没自动配上」。
+        insert(
+            event(
+                id = "pay-1899",
+                direction = "OUT",
+                amount = "1899.68",
+                status = "未知",
+                eventType = "TRANSACTION",
+                merchant = "（特约）携程旅行网",
+                occurredAt = "2026-08-11 10:00:00",
+                provider = ProviderKey.CMB,
+            ),
+            event(
+                id = "ref-967",
+                direction = "IN",
+                amount = "967.29",
+                status = "未知",
+                eventType = "REFUND",
+                merchant = "（特约）携程旅行网",
+                occurredAt = "2026-08-22 10:00:00",
+                provider = ProviderKey.CMB,
+            ),
+            event(
+                id = "ref-932",
+                direction = "IN",
+                amount = "932.39",
+                status = "未知",
+                eventType = "REFUND",
+                merchant = "（特约）携程旅行网",
+                occurredAt = "2026-08-22 11:00:00",
+                provider = ProviderKey.CMB,
+            ),
+        )
+
+        val matched = reconciliation.autoMatchRefunds()
+        assertEquals(2, matched.matchedPairs)
+
+        val breakdown = checkNotNull(reconciliation.refundBreakdown("pay-1899"))
+        assertTrue(breakdown.isFullyRefunded)
+        assertEquals(2, breakdown.parts.size)
+    }
+
     private fun payment(
         id: String,
         amount: String,

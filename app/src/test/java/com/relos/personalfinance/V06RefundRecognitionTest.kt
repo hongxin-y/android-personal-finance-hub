@@ -348,11 +348,13 @@ class V06RefundRecognitionTest {
 
     @Test
     fun failedOriginalPaymentIsStillRejected() = runBlocking {
+        // v0.13.9：「交易关闭」不再等于「不可信」——支付宝把已全额退款的原订单
+        // 导出成「交易关闭」。真正不可参与的是失败/撤销这类状态。
         val failedParent = event(
             id = "out-failed",
             direction = "OUT",
             amount = "100.00",
-            status = "交易关闭",
+            status = "支付失败",
             quality = DataQuality.NEEDS_REVIEW,
             merchant = "演示商店（虚构）",
             occurredAt = "2026-10-01 12:00:00",
@@ -364,6 +366,49 @@ class V06RefundRecognitionTest {
             reconciliation.confirm(LinkKind.REFUND, failedParent.eventId, refund.eventId)
         }
         assertTrue(reconciliation.refundSuggestions().none { it.payment.eventId == failedParent.eventId })
+    }
+
+    @Test
+    fun closedOriginalPaymentWithFullRefundIsStillConfirmable() = runBlocking {
+        // 用户那笔 996 的真实形态：原单「交易关闭」+ 退款成功、同额同店，
+        // 但库里是旧版本写下的 NEEDS_REVIEW（且订单号可能缺失）。
+        // v0.13.9：这种组合必须能确认，否则已退款的订单永远停在待匹配。
+        val closedParent = event(
+            id = "out-closed-full",
+            direction = "OUT",
+            amount = "996.00",
+            status = "交易关闭",
+            quality = DataQuality.NEEDS_REVIEW,
+            merchant = "演示携程（虚构）",
+            occurredAt = "2026-01-07 23:16:20",
+        )
+        val refund = inRefundEvent("refund-996", "996.00", "退款-演示携程（虚构）", occurredAt = "2026-01-21 17:54:27")
+        insert(closedParent, refund)
+
+        reconciliation.confirm(LinkKind.REFUND, closedParent.eventId, refund.eventId)
+
+        assertEquals(1, db.dao().eventLinkCount())
+        // 确认关联不改原始质量：库里的 NEEDS_REVIEW 保持原样，只多了一条关联。
+        assertEquals(DataQuality.NEEDS_REVIEW.name, db.dao().eventById(closedParent.eventId)!!.quality)
+    }
+
+    @Test
+    fun closedOriginalPaymentWithPartialRefundIsStillRejected() = runBlocking {
+        val closedParent = event(
+            id = "out-closed-partial",
+            direction = "OUT",
+            amount = "996.00",
+            status = "交易关闭",
+            quality = DataQuality.NEEDS_REVIEW,
+            merchant = "演示携程（虚构）",
+            occurredAt = "2026-01-07 23:16:20",
+        )
+        val refund = inRefundEvent("refund-500", "500.00", "退款-演示携程（虚构）", occurredAt = "2026-01-21 17:54:27")
+        insert(closedParent, refund)
+
+        assertRejected("不可信") {
+            reconciliation.confirm(LinkKind.REFUND, closedParent.eventId, refund.eventId)
+        }
     }
 
     @Test

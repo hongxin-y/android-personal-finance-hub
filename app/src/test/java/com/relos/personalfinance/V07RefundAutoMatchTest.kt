@@ -378,6 +378,60 @@ class V07RefundAutoMatchTest {
     }
 
     @Test
+    fun closedOrderWithLostOrderNumberStillPairsByStoreAndAmount() = runBlocking {
+        // 用户那笔 996 卡住的两种历史脏数据：
+        // 1) 旧版本把「交易关闭」写成 NEEDS_REVIEW（判定为不可信原单）；
+        // 2) 订单号没落库（nativeId = null），订单根号比对完全失效。
+        // v0.13.9 起：关闭单允许走「同标准店名 + 全额相等 + 退款已完成」兜底，
+        // 且手动匹配界面双向都能列出对方。
+        val payment = payment("pay-closed", "996.00", "演示携程（虚构）", "2026-01-07 23:16:20")
+            .copy(status = "交易关闭", quality = DataQuality.NEEDS_REVIEW.name, nativeId = null)
+        val refund = refund("refund-full", "996.00", "演示携程（虚构）", "2026-01-21 17:54:27")
+            .copy(nativeId = null)
+        insert(payment, refund)
+
+        // 手动匹配：点开原单能列出这笔退款，点开退款也能列出原单。
+        assertEquals(
+            listOf(refund.eventId),
+            reconciliation.candidates(payment.eventId, LinkKind.REFUND).map { it.event.eventId },
+        )
+        assertEquals(
+            listOf(payment.eventId),
+            reconciliation.candidates(refund.eventId, LinkKind.REFUND).map { it.event.eventId },
+        )
+
+        // 自动匹配：唯一候选直接确认。
+        assertEquals(1, reconciliation.autoMatchRefunds().matchedPairs)
+    }
+
+    @Test
+    fun closedOrderIsNotPairedWithADifferentAmountByTheStoreFallback() = runBlocking {
+        // 兜底只认「全额相等」：关闭单 ¥996 不能被 ¥500 的退款吃掉，
+        // 否则部分退款场景会把净支出算错。
+        val payment = payment("pay-closed-partial", "996.00", "演示携程（虚构）", "2026-01-07 23:16:20")
+            .copy(status = "交易关闭", quality = DataQuality.NEEDS_REVIEW.name, nativeId = null)
+        val refund = refund("refund-partial", "500.00", "演示携程（虚构）", "2026-01-21 17:54:27")
+            .copy(nativeId = null)
+        insert(payment, refund)
+
+        assertTrue(reconciliation.candidates(payment.eventId, LinkKind.REFUND).isEmpty())
+        assertEquals(0, reconciliation.autoMatchRefunds().matchedPairs)
+    }
+
+    @Test
+    fun closedOrderStoreFallbackRequiresTheSameMerchant() = runBlocking {
+        // 同额但不同店：关闭单不能靠「同金额」硬配。
+        val payment = payment("pay-closed-other", "996.00", "演示携程（虚构）", "2026-01-07 23:16:20")
+            .copy(status = "交易关闭", nativeId = null)
+        val refund = refund("refund-other-store", "996.00", "演示电商（虚构）", "2026-01-21 17:54:27")
+            .copy(nativeId = null)
+        insert(payment, refund)
+
+        assertTrue(reconciliation.candidates(payment.eventId, LinkKind.REFUND).isEmpty())
+        assertEquals(0, reconciliation.autoMatchRefunds().matchedPairs)
+    }
+
+    @Test
     fun refundOrderRootIgnoresEverythingAfterTheFirstUnderscore() {
         // 退款流水号形态多样：纯数字 / refund-UUID / 平台单号 / 三段 `_advance`。
         assertEquals(

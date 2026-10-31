@@ -278,14 +278,18 @@ class ReconciliationDataTest {
                 reconciliation.confirm(LinkKind.REFUND, goodParent.eventId, bad.eventId)
             }
         }
-        // 原消费侧状态不可信（失败/取消/关闭/待复核）。
-        listOf("支付失败", "交易关闭", "已取消").forEachIndexed { index, status ->
+        // 原消费侧状态不可信（失败/取消）。
+        listOf("支付失败", "已取消").forEachIndexed { index, status ->
             val bad = expense("out-bad-$index", "100.00", status = status)
             insert(bad)
             assertRejected("不可信") {
                 reconciliation.confirm(LinkKind.REFUND, bad.eventId, goodRefund.eventId)
             }
         }
+        // v0.13.9：「交易关闭」不再一律拒绝 —— 支付宝正是把**已全额退款**的原订单
+        // 导出成「交易关闭」，同店同额已完成的退款要能配上（正面用例见
+        // V06RefundRecognitionTest.closedOriginalPaymentWithFullRefundIsStillConfirmable）。
+        // 关闭单 + **不同金额**的退款仍拒绝，见 closedPaymentWithPartialRefundIsStillRejected。
         // v0.6：待复核原单只在「明确退款线索 + 标准店名相同 + 同平台」时才例外；
         // 这里店名不同，仍然拒绝（允许的例外由 V06RefundRecognitionTest 覆盖）。
         val needsReview = expense("out-review", "100.00").copy(
@@ -304,6 +308,21 @@ class ReconciliationDataTest {
             listOf("refund-good"),
             reconciliation.candidates(goodParent.eventId, LinkKind.REFUND).map { it.event.eventId },
         )
+    }
+
+    @Test
+    fun closedPaymentWithPartialRefundIsStillRejected() = runBlocking {
+        // 「交易关闭」只认**全额**退还：同店同额可以配，金额不等仍然拒绝，
+        // 否则部分退款场景会把净支出算错（关闭单本身已不计收支）。
+        val closedParent = expense("out-closed", "100.00", status = "交易关闭")
+        val partialRefund = refund("refund-partial-50", "50.00")
+        insert(closedParent, partialRefund)
+
+        assertRejected("不可信") {
+            reconciliation.confirm(LinkKind.REFUND, closedParent.eventId, partialRefund.eventId)
+        }
+        assertEquals(0, db.dao().eventLinkCount())
+        assertEquals(0, reconciliation.candidates(closedParent.eventId, LinkKind.REFUND).size)
     }
 
     @Test

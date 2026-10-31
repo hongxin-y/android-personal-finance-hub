@@ -25,6 +25,7 @@ import com.relos.personalfinance.data.RefundVisibility
 import com.relos.personalfinance.data.SelfTransferVisibility
 import com.relos.personalfinance.data.ReconciliationRepository
 import com.relos.personalfinance.data.RefundRowDiagnosis
+import com.relos.personalfinance.data.LedgerOverview
 import com.relos.personalfinance.data.RefundSuggestion
 import com.relos.personalfinance.data.RefundAutoMatchRule
 import com.relos.personalfinance.data.RefundAutoMatchRules
@@ -261,6 +262,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** v0.13.6：单笔诊断结果（只读，不参与账本状态）。 */
     private val _refundDiagnosis = MutableStateFlow<List<RefundRowDiagnosis>>(emptyList())
     val refundDiagnosis: StateFlow<List<RefundRowDiagnosis>> = _refundDiagnosis.asStateFlow()
+    /** v0.13.6：账本概况（只读）：确认「这笔到底导进来了没有」。 */
+    private val _ledgerOverview = MutableStateFlow<LedgerOverview?>(null)
+    val ledgerOverview: StateFlow<LedgerOverview?> = _ledgerOverview.asStateFlow()
     private var refundReviewJob: Job? = null
     private val _sameTransactions = MutableStateFlow(SameTransactionFeed())
     val sameTransactions: StateFlow<SameTransactionFeed> = _sameTransactions.asStateFlow()
@@ -1381,6 +1385,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * v0.13.6：账本概况（只读）。
+     *
+     * 「996 搜不到」有两种完全不同的原因：数据没导进来、或导进来了没配上。
+     * 这个方法给出总笔数与逐月笔数，先把前者排除掉。
+     */
+    fun refreshLedgerOverview() {
+        val mode = demoMode.value
+        viewModelScope.launch {
+            runCatching { reconciliationFor(mode).ledgerOverview() }
+                .onSuccess { if (demoMode.value == mode) _ledgerOverview.value = it }
+                .onFailure { if (demoMode.value == mode) _ledgerOverview.value = null }
         }
     }
 

@@ -149,6 +149,54 @@ data class RefundAuditSample(
 )
 
 /**
+ * v0.13.6 账本概况（只读）：确认「我搜的那笔是否本该在库里」。
+ *
+ * 用户反复搜不到 996，需要先排除「这份账单压根没导进来 / 只导了一部分」这种可能，
+ * 而不是继续在匹配算法里猜。
+ */
+data class LedgerOverview(
+    val totalRows: Int = 0,
+    val earliest: String? = null,
+    val latest: String? = null,
+    val byProvider: Map<String, Int> = emptyMap(),
+    /** 按月统计（yyyy-MM → 笔数），用来确认「某个月到底导没导进来」。 */
+    val byMonth: Map<String, Int> = emptyMap(),
+    val refundRows: Int = 0,
+    val unknownDirection: Int = 0,
+    /** 2026-01-01 至 2026-01-31 之间的行数：用户那笔 996 在 1 月，用来验证是否真的导入了 1 月数据。 */
+    val january2026Rows: Int = 0,
+) {
+    fun summary(): String = if (totalRows == 0) {
+        "账本里还没有任何交易。"
+    } else {
+        "共 $totalRows 笔，最早的 $earliest，最新的 $latest；其中 2026 年 1 月 $january2026Rows 笔；退款 $refundRows 笔，方向未知 $unknownDirection 笔。"
+    }
+
+    /**
+     * 按月一行，从最早月到最晚月连续输出；**中间缺失的月显示「—」，让「某个月完全没导进来」一眼可见**。
+     * 不依赖任何平台 API 之外的库：只用 java.time.YearMonth（minSdk 26 起可用）。
+     */
+    fun monthLines(): List<String> {
+        if (byMonth.isEmpty()) return emptyList()
+        val months = byMonth.keys.mapNotNull { runCatching { java.time.YearMonth.parse(it) }.getOrNull() }
+        if (months.isEmpty()) {
+            return byMonth.entries.sortedBy { it.key }.map { (month, count) -> "$month  $count 笔" }
+        }
+        val from = months.min()
+        val to = months.max()
+        val lines = mutableListOf<String>()
+        var cursor = from
+        while (!cursor.isAfter(to)) {
+            val key = cursor.toString()
+            val count = byMonth[key]
+            lines += if (count == null || count == 0) "$key  —（没有记录）" else "$key  $count 笔"
+            cursor = cursor.plusMonths(1)
+        }
+        return lines
+    }
+}
+
+/**
  * v0.13.6 单笔退款/消费的完整诊断行（只读）。
  *
  * 用户的原话是「那笔 996 的还在啊，没匹配到」——只统计「有多少笔没配上」不够，
@@ -1211,6 +1259,37 @@ class ReconciliationRepository(
     }
 
     /**
+     * v0.13.6：账本概况（只读）。先确认「本该在库里的那笔是否真的导进来了」。
+     *
+     * 用户「996 搜不到」的第一种解释不是匹配算法，而是**这份账单根本没导进来**，
+     * 所以这里给出总笔数、起止时间、逐月笔数、退款数，用来把「数据没进来」和
+     * 「数据进来了但没配上」彻底分开。
+     */
+    suspend fun ledgerOverview(): LedgerOverview = withContext(Dispatchers.IO) {
+        val rows = database.dao().compactRows(COMPACT_SCAN_LIMIT)
+        ensureActive()
+        if (rows.isEmpty()) return@withContext LedgerOverview()
+        val dates = rows.map { it.occurredAtText.trim() }.filter { it.length >= 7 }
+        LedgerOverview(
+            totalRows = rows.size,
+            earliest = dates.minOrNull(),
+            latest = dates.maxOrNull(),
+            byProvider = rows.groupingBy { it.providerId }.eachCount().toSortedMap(),
+            byMonth = rows
+                .map { it.occurredAtText.trim().take(7) }
+                .filter { it.length == 7 && it[4] == '-' }
+                .groupingBy { it }
+                .eachCount()
+                .toSortedMap(),
+            refundRows = rows.count { RefundRecognition.isRefund(it) },
+            unknownDirection = rows.count {
+                it.direction.isBlank() || it.direction.equals("UNKNOWN", ignoreCase = true)
+            },
+            january2026Rows = rows.count { it.occurredAtText.trim().startsWith("2026-01") },
+        )
+    }
+
+    /**
      * v0.13.6：把「某一笔」退款/消费在库里的真实字段全部摊开（只读）。
      *
      * 只统计数量无法回答「那笔 996 到底怎么了」，所以这里接受任意子串（金额、商户、订单号片段），
@@ -1234,8 +1313,14 @@ class ReconciliationRepository(
             compact
                 .asSequence()
                 .filter { row ->
-                    listOf(row.amountDecimal, row.merchant, row.product, row.nativeId.orEmpty())
-                        .any { it.lowercase(Locale.ROOT).contains(needle) }
+                    listOf(
+                        row.amountDecimal,
+                        row.merchant,
+                        row.product,
+                        row.status,
+                        row.occurredAtText,
+                        row.nativeId.orEmpty(),
+                    ).any { it.lowercase(Locale.ROOT).contains(needle) }
                 }
                 .take(limit)
                 .map { row ->

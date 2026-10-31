@@ -481,7 +481,10 @@ object StatementParser {
      * 不能参与跨文件自动去重，否则不同交易会被错误合并。
      */
     private fun resolveNativeId(raw: String, rowIndex: Int, warnings: MutableList<String>): String? {
-        val text = raw.trim()
+        // 支付宝/微信导出的订单号常带尾部制表符、不换行空格（U+00A0）、全角空格（U+3000）、
+        // 零宽字符，Kotlin 的 trim() 只认 Char.isWhitespace()，去不掉后三者。
+        // 这些残留会让同一笔账在去重时算成两条，所以这里统一按「所有空白 + 零宽」裁剪。
+        val text = raw.trim { it.isWhitespace() || it == '\u00A0' || it == '\u3000' || it == '\u200B' || it == '\uFEFF' }
         if (text.isEmpty()) return null
         val isPlaceholder = text.uppercase(Locale.ROOT) in NATIVE_ID_PLACEHOLDERS ||
             text.none { it.isLetterOrDigit() }

@@ -42,6 +42,7 @@ import com.relos.personalfinance.data.RefundAutoMatchRule
 import com.relos.personalfinance.data.RefundAutoMatchRules
 import com.relos.personalfinance.data.RefundDataAudit
 import com.relos.personalfinance.data.RefundRowDiagnosis
+import com.relos.personalfinance.data.LedgerOverview
 import java.math.BigDecimal
 
 data class RefundReviewFeed(
@@ -84,6 +85,9 @@ internal fun RefundReviewScreen(
     /** v0.13.6：单笔诊断结果（金额 / 商户 / 订单号片段）。 */
     diagnosis: List<RefundRowDiagnosis> = emptyList(),
     onDiagnose: (String) -> Unit = {},
+    /** v0.13.6：账本概况（只读），用来先确认「这笔到底导进来了没有」。 */
+    overview: LedgerOverview? = null,
+    onLoadOverview: () -> Unit = {},
 ) {
     var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
     var matchesExpanded by rememberSaveable { mutableStateOf(true) }
@@ -104,6 +108,24 @@ internal fun RefundReviewScreen(
             amount = { match -> match.payment.amountDecimal.orEmpty() },
         )
     }
+    // v0.13.8：搜索必须同时覆盖「待核对候选」和「未匹配退款」。
+    // 之前搜索框只筛「已匹配退款」，用户搜一笔还没配上的退款（例如 996）会得到 0 条，
+    // 于是误判成「这笔不在库里」。现在三个分区共用同一个关键词。
+    val filteredSuggestions = remember(feed.suggestions, query) {
+        if (query.isBlank()) feed.suggestions
+        else feed.suggestions.filter { suggestion ->
+            OrganizeSearch.matches(query, OrganizeSearch.fieldsOf(suggestion.payment, suggestion.refund) + suggestion.reasons)
+        }
+    }
+    val filteredUnmatched = remember(feed.unmatched, query) {
+        if (query.isBlank()) feed.unmatched
+        else feed.unmatched.filter { unmatched ->
+            OrganizeSearch.matches(query, OrganizeSearch.fieldsOf(unmatched.refund))
+        }
+    }
+    /** 关键词在三个分区里一共命中多少条（组）。 */
+    val totalHits = matchedRefunds.size + filteredSuggestions.size + filteredUnmatched.size
+    val hasAnyContent = feed.matches.isNotEmpty() || feed.suggestions.isNotEmpty() || feed.unmatched.isNotEmpty()
     var rule by remember(initialRule) { mutableStateOf(initialRule) }
     var ruleDialog by remember { mutableStateOf(false) }
     var confirmAllDialog by remember { mutableStateOf(false) }
@@ -189,6 +211,47 @@ internal fun RefundReviewScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     val audit = feed.audit
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("账本概况", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "先确认这笔交易到底有没有导进来：按月列出库里实际有多少笔，" +
+                            "某个月显示「没有记录」就说明那份账单没导入成功。只读。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (overview != null) {
+                        Text(
+                            overview.summary(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.testTag("refund-overview-summary"),
+                        )
+                        overview.byProvider.entries.sortedBy { it.key }.forEach { (provider, count) ->
+                            Text(
+                                "· $provider  $count 笔",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        overview.monthLines().forEach { line ->
+                            Text(
+                                line,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (line.contains("没有记录")) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.testTag("refund-overview-month"),
+                            )
+                        }
+                    }
+                    PButtonSecondary(
+                        onClick = onLoadOverview,
+                        modifier = Modifier.fillMaxWidth().testTag("refund-overview-run"),
+                    ) {
+                        Text(if (overview == null) "统计账本概况" else "重新统计账本概况")
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     if (audit != null) {
                         Text(
                             audit.summary(),
@@ -307,44 +370,49 @@ internal fun RefundReviewScreen(
         }
         feed.error?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) } }
         feed.message?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) } }
-        if (feed.matches.isNotEmpty()) {
+        if (hasAnyContent) {
             item {
                 OrganizeSearchBar(
                     query = query,
                     onQuery = { query = it },
                     sort = sort,
                     onSort = { sort = it },
-                    placeholder = "搜索商户、商品、订单号或金额",
+                    placeholder = "搜索商户、商品、订单号或金额（含未匹配）",
                     tag = "refund-search",
                     resultLabel = if (query.isBlank()) {
-                        "共 ${feed.matches.size} 组已匹配退款 · 按${sort.label}排列"
+                        "已匹配 ${feed.matches.size} 组 · 待核对 ${feed.suggestions.size} 组 · " +
+                            "未匹配 ${feed.unmatched.size} 笔 · 按${sort.label}排列"
                     } else {
-                        "匹配 「$query」 的 ${matchedRefunds.size} / ${feed.matches.size} 组"
+                        "「$query」命中 $totalHits 条（已匹配 ${matchedRefunds.size} / 待核对 " +
+                            "${filteredSuggestions.size} / 未匹配 ${filteredUnmatched.size}）"
                     },
                 )
             }
+        }
+        if (query.isNotBlank() && hasAnyContent && totalHits == 0) {
+            item {
+                Text(
+                    "退款匹配页里没有包含「$query」的记录。这不代表库里没有这笔 —— " +
+                        "请用上面的「查单笔记录」搜全库（它扫的是全部交易，不只是退款）。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("refund-search-empty"),
+                )
+            }
+        }
+        if (feed.matches.isNotEmpty() && (query.isBlank() || matchedRefunds.isNotEmpty())) {
             item {
                 Row(
                     Modifier.fillMaxWidth().testTag("refund-matched-toggle")
                         .clickable { matchesExpanded = !matchesExpanded }
-                        .semantics { contentDescription = if (matchesExpanded) "收起已匹配退款 ${feed.matches.size} 组" else "展开已匹配退款 ${feed.matches.size} 组" },
+                        .semantics { contentDescription = if (matchesExpanded) "收起已匹配退款 ${matchedRefunds.size} 组" else "展开已匹配退款 ${matchedRefunds.size} 组" },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("已匹配退款（${feed.matches.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text("已匹配退款（${matchedRefunds.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     Text(if (matchesExpanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
                 }
             }
             if (matchesExpanded) {
-                if (matchedRefunds.isEmpty()) {
-                    item {
-                        Text(
-                            "没有匹配「$query」的已匹配退款。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("refund-search-empty"),
-                        )
-                    }
-                }
                 items(matchedRefunds, key = { it.linkId }) { match ->
                     RefundMatchCard(match, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, onUnlink = onUnlinkMatch)
                 }
@@ -355,10 +423,10 @@ internal fun RefundReviewScreen(
                 Row(
                     Modifier.fillMaxWidth().testTag("refund-suggestions-toggle")
                         .clickable { suggestionsExpanded = !suggestionsExpanded }
-                        .semantics { contentDescription = if (suggestionsExpanded) "收起待核对候选 ${feed.suggestions.size} 组" else "展开待核对候选 ${feed.suggestions.size} 组" },
+                        .semantics { contentDescription = if (suggestionsExpanded) "收起待核对候选 ${filteredSuggestions.size} 组" else "展开待核对候选 ${filteredSuggestions.size} 组" },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("待核对候选（${feed.suggestions.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text("待核对候选（${filteredSuggestions.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     Text(if (suggestionsExpanded) "⌃" else "⌄", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.titleMedium)
                 }
             }
@@ -369,7 +437,7 @@ internal fun RefundReviewScreen(
                 }
             }
             if (suggestionsExpanded) {
-                items(feed.suggestions, key = { "suggestion-${it.payment.eventId}/${it.refund.eventId}" }) { suggestion ->
+                items(filteredSuggestions, key = { "suggestion-${it.payment.eventId}/${it.refund.eventId}" }) { suggestion ->
                     RefundSuggestionCard(
                         suggestion = suggestion,
                         enabled = feed.busyKey == null && !feed.loading && !feed.autoMatching,
@@ -384,15 +452,15 @@ internal fun RefundReviewScreen(
                 Row(
                     Modifier.fillMaxWidth().testTag("refund-unmatched-toggle")
                         .clickable { unmatchedExpanded = !unmatchedExpanded }
-                        .semantics { contentDescription = if (unmatchedExpanded) "收起未匹配退款 ${feed.unmatched.size} 笔" else "展开未匹配退款 ${feed.unmatched.size} 笔" },
+                        .semantics { contentDescription = if (unmatchedExpanded) "收起未匹配退款 ${filteredUnmatched.size} 笔" else "展开未匹配退款 ${filteredUnmatched.size} 笔" },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("未匹配退款（${feed.unmatched.size} 笔）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("未匹配退款（${filteredUnmatched.size} 笔）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(if (unmatchedExpanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
                 }
             }
             if (unmatchedExpanded) {
-                items(feed.unmatched, key = { it.refund.eventId }) { unmatched ->
+                items(filteredUnmatched, key = { it.refund.eventId }) { unmatched ->
                     UnmatchedRefundCard(unmatched, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, onManual = onManual)
                 }
             }

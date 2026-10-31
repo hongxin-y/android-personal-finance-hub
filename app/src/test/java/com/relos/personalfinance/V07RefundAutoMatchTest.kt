@@ -610,6 +610,71 @@ class V07RefundAutoMatchTest {
         assertEquals(second.eventId, review.unmatched.single().refund.eventId)
     }
 
+    // ------------------------------------------------- v0.13.8 账本概况 + 单笔诊断
+
+    @Test
+    fun ledgerOverviewReportsMonthlyCoverageAndFlagsMissingMonths() = runBlocking {
+        insert(
+            payment("pay-mar", "10.00", "演示商户（虚构）", "2026-03-02 10:00:00"),
+            payment("pay-may", "20.00", "演示商户（虚构）", "2026-05-06 10:00:00"),
+        )
+
+        val overview = reconciliation.ledgerOverview()
+
+        assertEquals(2, overview.totalRows)
+        assertEquals(1, overview.byMonth["2026-03"])
+        assertEquals(1, overview.byMonth["2026-05"])
+        assertNull(overview.byMonth["2026-04"])
+        // 缺月必须显式占位，否则「某个月压根没导进来」会被静默跳过。
+        val lines = overview.monthLines()
+        assertEquals(listOf("2026-03", "2026-04", "2026-05"), lines.map { it.take(7) })
+        assertTrue(lines[1].contains("没有记录"))
+        assertTrue(overview.summary().contains("共 2 笔"))
+    }
+
+    @Test
+    fun ledgerOverviewSeparatesRefundRowsFromUnknownDirectionRows() = runBlocking {
+        insert(
+            payment("pay-1", "100.00", "演示商户（虚构）", "2026-10-01 10:00:00"),
+            refund("refund-1", "100.00", "演示商户（虚构）", "2026-10-02 10:00:00"),
+            // 旧版本把支付宝「不计收支」退款写成 UNKNOWN —— 概况里必须单独计数。
+            refund("refund-broken", "50.00", "演示商户（虚构）", "2026-10-03 10:00:00")
+                .copy(direction = "UNKNOWN"),
+        )
+
+        val overview = reconciliation.ledgerOverview()
+
+        assertEquals(3, overview.totalRows)
+        assertEquals(2, overview.refundRows)
+        assertEquals(1, overview.unknownDirection)
+        assertEquals(3, overview.byProvider["ALIPAY"])
+    }
+
+    @Test
+    fun diagnoseFindsBothSidesOfThe996PairByAmountSubstring() = runBlocking {
+        insert(
+            payment("pay-ctrip", "996.00", "演示旅行社（虚构）", "2026-01-07 23:16:20"),
+            refund("refund-ctrip", "996.00", "演示旅行社（虚构）", "2026-01-21 17:54:27"),
+        )
+
+        val rows = reconciliation.diagnoseRows("996")
+
+        assertEquals(2, rows.size)
+        val refundRow = rows.first { it.eventType == "REFUND" }
+        assertTrue(refundRow.recognizedAsRefund)
+        assertTrue(refundRow.refundAmountUsable)
+        assertNull(refundRow.linkedParentEventId)
+        // 未关联且没有任何订单号时，结论必须明确指出「只能靠店名和金额」。
+        assertTrue(refundRow.verdict().contains("订单号"))
+    }
+
+    @Test
+    fun diagnoseReturnsNothingWhenTheRowIsNotInTheDatabase() = runBlocking {
+        insert(payment("pay-1", "10.00", "演示商户（虚构）", "2026-10-01 10:00:00"))
+
+        assertTrue(reconciliation.diagnoseRows("996").isEmpty())
+    }
+
     // ------------------------------------------------------------- helpers
 
     private fun payment(

@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.RefundRowDiagnosis
+import com.relos.personalfinance.data.LedgerOverview
 import com.relos.personalfinance.data.RefundSuggestion
 import com.relos.personalfinance.data.SameTransactionAmbiguity
 import com.relos.personalfinance.data.SameTransactionPair
@@ -109,6 +110,9 @@ internal fun OrganizeScreen(
     /** v0.13.6：单笔诊断结果与查询入口。 */
     refundDiagnosis: List<RefundRowDiagnosis> = emptyList(),
     onDiagnoseRefund: (String) -> Unit = {},
+    /** v0.13.6：账本概况（只读）。 */
+    ledgerOverview: LedgerOverview? = null,
+    onLoadLedgerOverview: () -> Unit = {},
 ) {
     var mode by rememberSaveable { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
     Column(Modifier.fillMaxSize()) {
@@ -163,6 +167,8 @@ internal fun OrganizeScreen(
                 onAudit = onAuditRefundData,
                 diagnosis = refundDiagnosis,
                 onDiagnose = onDiagnoseRefund,
+                overview = ledgerOverview,
+                onLoadOverview = onLoadLedgerOverview,
             )
         }
     }

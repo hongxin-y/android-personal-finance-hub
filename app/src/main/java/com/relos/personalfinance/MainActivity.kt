@@ -123,6 +123,7 @@ private fun FinanceHubApp(
     val reconciliationUndoAvailable by vm.reconciliationUndoAvailable.collectAsStateWithLifecycle()
     val merchantUndoAvailable by vm.merchantUndoAvailable.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
+    val refundBreakdown by vm.refundBreakdown.collectAsStateWithLifecycle()
     val transactionEdit by vm.transactionEdit.collectAsStateWithLifecycle()
     val returnTab by vm.returnTab.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
@@ -226,7 +227,7 @@ private fun FinanceHubApp(
                         feed, filters, state.enrichmentBusy, state.enrichmentNotice,
                         onFilters = vm::changeFilters,
                         onImport = { vm.selectTab(FinanceTab.IMPORT) },
-                        onEvent = { details = it; vm.explainRecord(it) },
+                        onEvent = { details = it; vm.explainRecord(it); vm.loadRefundBreakdown(it.eventId) },
                         onCategory = { categoryEdit = it },
                         onLoadMore = vm::loadMoreTransactions,
                         onMerchantFilter = vm::filterByMerchant,
@@ -385,6 +386,9 @@ private fun FinanceHubApp(
                 )
             },
             onClearInvalid = { vm.setValidity(event.eventId, null) },
+            // v0.13.15：一笔付款可分多次部分退款，详情里逐条列出并能单独取消。
+            breakdown = refundBreakdown?.takeIf { it.eventId == event.eventId }?.value,
+            onCancelRefundPart = { linkId -> vm.cancelRefundPart(event.eventId, linkId) },
         )
     }
     categoryEdit?.let { original ->

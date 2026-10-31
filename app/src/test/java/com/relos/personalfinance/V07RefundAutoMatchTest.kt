@@ -1058,6 +1058,48 @@ class V07RefundAutoMatchTest {
 
     // ------------------------------------------------------------- helpers
 
+    @Test
+    fun onePaymentCanAbsorbSeveralPartialRefunds() = runBlocking {
+        insert(
+            payment("pay-1", "100.00", "演示商户（虚构）", "2026-03-01 10:00:00"),
+            refund("ref-1", "30.00", "演示商户（虚构）", "2026-03-05 10:00:00"),
+            refund("ref-2", "30.00", "演示商户（虚构）", "2026-03-10 10:00:00"),
+        )
+
+        val matched = reconciliation.autoMatchRefunds()
+        assertEquals(2, matched.matchedPairs)
+
+        val sum = summary()
+        assertEquals("40.00", sum.currencies.single().expenseDecimal)
+        assertEquals("0.00", sum.currencies.single().incomeDecimal)
+
+        // 详情页要能看到「退了几笔、每笔多少、还能退多少」，而不是只有一个合计。
+        val breakdown = checkNotNull(reconciliation.refundBreakdown("pay-1"))
+        assertEquals(2, breakdown.parts.size)
+        assertEquals(0, breakdown.totalRefunded.compareTo(java.math.BigDecimal("60.00")))
+        assertEquals(0, breakdown.remaining.compareTo(java.math.BigDecimal("40.00")))
+        assertFalse(breakdown.isFullyRefunded)
+    }
+
+    @Test
+    fun manualMatchingKeepsOfferingFurtherPartialRefundsAfterTheFirstOne() = runBlocking {
+        insert(
+            payment("pay-1", "100.00", "演示商户（虚构）", "2026-03-01 10:00:00"),
+            refund("ref-1", "30.00", "演示商户（虚构）", "2026-03-05 10:00:00"),
+            refund("ref-2", "30.00", "演示商户（虚构）", "2026-03-10 10:00:00"),
+            refund("ref-3", "50.00", "演示商户（虚构）", "2026-03-12 10:00:00"),
+            refund("ref-too-big", "80.00", "演示商户（虚构）", "2026-03-15 10:00:00"),
+        )
+
+        reconciliation.confirm(LinkKind.REFUND, "pay-1", "ref-1")
+
+        // 已退 30，还剩 70：第二笔 30 和第三笔 50 都应该仍可手动配；80 超出剩余额度不行。
+        val offered = reconciliation.candidates("pay-1", LinkKind.REFUND).map { it.event.eventId }
+        assertTrue(offered.contains("ref-2"))
+        assertTrue(offered.contains("ref-3"))
+        assertTrue(!offered.contains("ref-too-big"))
+    }
+
     private fun payment(
         id: String,
         amount: String,

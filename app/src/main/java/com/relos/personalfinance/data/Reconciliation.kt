@@ -314,6 +314,61 @@ data class RefundLinkRow(
 )
 
 /**
+ * v0.13.15：一笔原付款下面**某一笔**已匹配退款的展示行。
+ *
+ * 一笔支付可以分多次退（电商拆单退款、酒店部分取消、机票退改）。只给一个「已退 ¥60」
+ * 的合计，用户既看不到到底退了几笔、也定位不到想取消的那一笔。
+ */
+data class RefundPart(
+    val eventId: String,
+    val linkId: String,
+    val occurredAtText: String,
+    val amountDecimal: String,
+    val currency: String,
+    val status: String,
+    val merchant: String,
+    val product: String,
+    val direction: String,
+    val quality: String,
+)
+
+/**
+ * v0.13.15：一笔原付款的退款拆解（原额、逐笔退款、剩余可退）。
+ *
+ * [remaining] 不会为负：多退的部分不参与净支出计算，但也不会把「还能退」显示成负数。
+ */
+data class RefundBreakdown(
+    val paymentEventId: String,
+    val grossDecimal: String,
+    val currency: String,
+    val parts: List<RefundPart> = emptyList(),
+) {
+    val totalRefunded: BigDecimal
+        get() = parts.fold(BigDecimal.ZERO) { total, part ->
+            total + (part.amountDecimal.toBigDecimalOrNull() ?: BigDecimal.ZERO)
+        }
+
+    val remaining: BigDecimal
+        get() {
+            val gross = grossDecimal.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            val left = gross.subtract(totalRefunded)
+            return if (left.signum() < 0) BigDecimal.ZERO else left
+        }
+
+    val isFullyRefunded: Boolean
+        get() = parts.isNotEmpty() && remaining.signum() == 0
+
+    /** 一句话摘要：`已退 2 笔 · 合计 ¥60.00 · 剩余 ¥40.00`。 */
+    fun summary(): String = if (parts.isEmpty()) {
+        "还没有匹配到退款。"
+    } else {
+        val total = totalRefunded.stripTrailingZeros().toPlainString()
+        val left = remaining.stripTrailingZeros().toPlainString()
+        "已退 ${parts.size} 笔 · 合计 $currency $total · 剩余 $currency $left"
+    }
+}
+
+/**
  * 候选查询用的紧凑行：只取判定需要的字段，避免把全部原始证据读进内存。
  * 最终命中的候选才会再按 eventId 取完整 [EventWithProvenance]。
  */
@@ -2329,6 +2384,23 @@ class ReconciliationRepository(
             database.withTransaction { database.dao().deleteEventLink(linkId) }
         }
     }
+
+    /**
+     * v0.13.15：一笔原付款的退款拆解（原额 / 逐笔退款 / 剩余可退）。
+     *
+     * 只读。[parts] 按退款发生时间升序，界面直接照顺序展示，不再二次排序。
+     */
+    suspend fun refundBreakdown(paymentEventId: String): RefundBreakdown? =
+        withContext(Dispatchers.IO) {
+            val dao = database.dao()
+            val payment = dao.eventById(paymentEventId) ?: return@withContext null
+            RefundBreakdown(
+                paymentEventId = paymentEventId,
+                grossDecimal = payment.amountDecimal,
+                currency = payment.currency,
+                parts = dao.refundParts(paymentEventId),
+            )
+        }
 
     /**
      * 详情页的已确认关联（两个方向都会返回）。对方记录返回**原始富字段**投影，

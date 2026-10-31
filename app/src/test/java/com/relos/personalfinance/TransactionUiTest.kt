@@ -10,6 +10,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsOff
@@ -30,6 +31,8 @@ import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.LedgerViewOptions
 import com.relos.personalfinance.data.RefundVisibility
+import com.relos.personalfinance.data.RefundBreakdown
+import com.relos.personalfinance.data.RefundPart
 import com.relos.personalfinance.data.SelfTransferVisibility
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.CurrencySummary
@@ -435,6 +438,52 @@ class TransactionUiTest {
         matchingCount = 5, includedCount = if (exclude) 4 else 5, excludedSelfTransferCount = if (exclude) 1 else 0,
         currencies = listOf(CurrencySummary("CNY", income, if (exclude) "88.50" else "588.50", if (exclude) 4 else 5)),
     )
+
+    @Test
+    fun detailsSheetListsEveryPartialRefundAndLetsThemBeCancelledOneByOne() {
+        val event = sampleEvent().copy(
+            amountDecimal = "100.00",
+            refundTotalDecimal = "60.00",
+            netExpenseDecimal = "40.00",
+        )
+        var cancelled: String? = null
+        compose.setContent {
+            FinanceTheme {
+                TransactionDetailsSheet(
+                    event = event,
+                    onDismiss = {},
+                    onEditCategory = {},
+                    onEditSelfTransfer = {},
+                    onReconcile = {},
+                    breakdown = RefundBreakdown(
+                        paymentEventId = event.eventId,
+                        grossDecimal = "100.00",
+                        currency = "CNY",
+                        parts = listOf(
+                            RefundPart(
+                                eventId = "ref-1", linkId = "link-1", occurredAtText = "2026-10-27 09:00:00",
+                                amountDecimal = "30.00", currency = "CNY", status = "退款成功",
+                                merchant = "示例咖啡店", product = "部分退款", direction = "IN",
+                                quality = DataQuality.AUTHORITATIVE_UNRECONCILED.name,
+                            ),
+                            RefundPart(
+                                eventId = "ref-2", linkId = "link-2", occurredAtText = "2026-10-28 09:00:00",
+                                amountDecimal = "30.00", currency = "CNY", status = "退款成功",
+                                merchant = "示例咖啡店", product = "部分退款", direction = "IN",
+                                quality = DataQuality.AUTHORITATIVE_UNRECONCILED.name,
+                            ),
+                        ),
+                    ),
+                    onCancelRefundPart = { cancelled = it },
+                )
+            }
+        }
+
+        compose.onNodeWithTag("refund-parts-summary")
+            .assertTextEquals("已退 2 笔 · 合计 CNY 60 · 剩余 CNY 40")
+        compose.onNodeWithTag("refund-part-cancel:ref-2").performClick()
+        compose.runOnIdle { assertEquals("link-2", cancelled) }
+    }
 
     private fun sampleEvent() = EventWithProvenance(
         eventId = "demo-coffee", providerId = "WECHAT", occurredAtText = "2026-10-26 16:00:00",

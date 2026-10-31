@@ -96,6 +96,7 @@ import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.LedgerViewOptions
 import com.relos.personalfinance.data.RefundVisibility
+import com.relos.personalfinance.data.RefundBreakdown
 import com.relos.personalfinance.data.SelfTransferVisibility
 import com.relos.personalfinance.data.ValidityVisibility
 import com.relos.personalfinance.data.InvalidTransactionRules
@@ -1209,6 +1210,10 @@ internal fun TransactionDetailsSheet(
     onToggleInvalid: () -> Unit = {},
     /** v0.13.4：清除人工决定，回到「按账单状态计入」。 */
     onClearInvalid: () -> Unit = {},
+    /** v0.13.15：这笔付款的退款拆解（一笔支付可以分多次部分退款，这里逐条列出）。 */
+    breakdown: RefundBreakdown? = null,
+    /** v0.13.15：取消其中一条退款关联（多笔部分退款时逐笔撤，其余不受影响）。 */
+    onCancelRefundPart: (String) -> Unit = {},
 ) {
     ProtoSheet(
         scope = ProtoSheetScope(onDismiss = onDismiss),
@@ -1226,6 +1231,43 @@ internal fun TransactionDetailsSheet(
             PButtonSecondary(onClick = onReconcile, modifier = Modifier.fillMaxWidth()) { Text("查看对应原付款与退款") }
         } else if (event.refundTotalDecimal != "0.00") {
             PButtonSecondary(onClick = onReconcile, modifier = Modifier.fillMaxWidth()) { Text("查看对应退款明细") }
+        }
+        // v0.13.15：多笔部分退款逐条列出。只显示「已退 ¥60」会让人以为只有一笔退款，
+        // 也没法单独撤掉其中一笔（撤了还能继续配别的）。
+        if (breakdown != null && breakdown.parts.isNotEmpty()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("退款明细", style = MaterialTheme.typography.titleSmall)
+            Text(
+                breakdown.summary(),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (breakdown.isFullyRefunded) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("refund-parts-summary"),
+            )
+            breakdown.parts.forEach { part ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "${TransactionPresentation.shortTime(part.occurredAtText)} · " +
+                                TransactionPresentation.currencyAmount(part.amountDecimal, part.currency),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            part.status.ifBlank { part.merchant },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    PButtonQuiet(
+                        onClick = { onCancelRefundPart(part.linkId) },
+                        modifier = Modifier.testTag("refund-part-cancel:${part.eventId}"),
+                    ) { Text("取消这条") }
+                }
+            }
         }
         if (explanation?.eventId == event.eventId) {
             Text(if (explanation.loading) "正在核对记录说明…" else explanation.value?.title ?: "记录说明", style = MaterialTheme.typography.titleSmall)

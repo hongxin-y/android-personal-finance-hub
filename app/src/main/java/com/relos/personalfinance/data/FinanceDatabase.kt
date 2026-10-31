@@ -917,6 +917,27 @@ interface FinanceDao {
     )
     suspend fun compactRows(scanLimit: Int): List<LinkCandidateRow>
 
+    /**
+     * v0.13.15：某笔原付款**已匹配的全部退款**，逐条列出。
+     *
+     * 一笔支付可以分多次退（淘宝、酒店、机票很常见）。只显示「已退 ¥X」会让人
+     * 以为只有一笔退款；这里把每一笔的日期/金额/状态都拿出来，界面才能显示
+     * 「已退 3 笔 · 合计 ¥60 · 剩余 ¥40」并允许逐笔取消关联。
+     */
+    @Query(
+        """
+        SELECT e.eventId AS eventId, l.linkId AS linkId, e.occurredAtText AS occurredAtText,
+               e.amountDecimal AS amountDecimal, e.currency AS currency, e.status AS status,
+               e.merchant AS merchant, e.product AS product, e.direction AS direction,
+               e.quality AS quality
+        FROM event_links l
+        JOIN normalized_events e ON e.eventId = l.secondaryEventId
+        WHERE l.kind = 'REFUND' AND l.primaryEventId = :primaryEventId
+        ORDER BY e.occurredAtText ASC, e.eventId ASC
+        """,
+    )
+    suspend fun refundParts(primaryEventId: String): List<RefundPart>
+
     // ---- v0.6 多分类金额拆分 ----
 
     /** 一笔交易的已保存拆分项，按位置升序（v0.6）。 */

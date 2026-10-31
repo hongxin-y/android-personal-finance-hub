@@ -45,6 +45,7 @@ import com.relos.personalfinance.data.StatisticsSnapshot
 import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.data.TransactionSummaryRow
 import com.relos.personalfinance.data.RefundLinkRow
+import com.relos.personalfinance.data.RefundBreakdown
 import com.relos.personalfinance.data.TransactionSummaryCalculator
 import com.relos.personalfinance.data.EventTimeParser
 import com.relos.personalfinance.data.ReviewExplanation
@@ -226,6 +227,13 @@ data class StatisticsFeed(
 
 data class RecordExplanationState(val eventId: String, val value: ReviewExplanation? = null, val loading: Boolean = true)
 
+/** v0.13.15：详情页的退款拆解状态（一笔付款可能对应多笔部分退款）。 */
+data class RefundBreakdownState(
+    val eventId: String,
+    val value: RefundBreakdown? = null,
+    val loading: Boolean = true,
+)
+
 /**
  * 审计 U-16 / U-10：补全、年份修复这类「维护动作」的结果不再只是一条会被覆盖的提示，
  * 而是可在「数据维护与诊断」里回看的记录（本次运行内保留最近 20 条）。
@@ -282,6 +290,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _maintenanceLog = MutableStateFlow<List<MaintenanceRecord>>(emptyList())
     val maintenanceLog: StateFlow<List<MaintenanceRecord>> = _maintenanceLog.asStateFlow()
     private var explanationJob: Job? = null
+
+    /** v0.13.15：当前详情页的退款拆解（多笔部分退款逐条列出）。 */
+    private val _refundBreakdown = MutableStateFlow<RefundBreakdownState?>(null)
+    val refundBreakdown: StateFlow<RefundBreakdownState?> = _refundBreakdown.asStateFlow()
+    private var refundBreakdownJob: Job? = null
 
     /**
      * 审计 D-12 / P0-07：分类、互转、拆分的统一保存结果。
@@ -1082,6 +1095,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _summaryMode.value = mode
         summaryPreferences.edit().putString(summaryModeKey(demoMode.value), mode.name).apply()
         scheduleFxRestore()
+    }
+
+    /**
+     * v0.13.15：详情页的退款拆解（一笔付款可能分多次部分退款）。
+     *
+     * 只读，按 eventId 命中才写入；换到别的交易时旧结果不会串台。
+     */
+    fun loadRefundBreakdown(eventId: String) {
+        refundBreakdownJob?.cancel()
+        val demo = demoMode.value
+        _refundBreakdown.value = RefundBreakdownState(eventId)
+        refundBreakdownJob = viewModelScope.launch {
+            val breakdown = try { reconciliationFor(demo).refundBreakdown(eventId) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+            if (demoMode.value == demo) {
+                _refundBreakdown.value = RefundBreakdownState(eventId, breakdown, false)
+            }
+        }
+    }
+
+    /** 取消某一条退款关联（多笔部分退款时逐笔撤），成功后立刻刷新拆解与汇总。 */
+    fun cancelRefundPart(paymentEventId: String, linkId: String) {
+        if (linkId.isBlank()) return
+        viewModelScope.launch {
+            try { reconciliationFor(demoMode.value).unlink(linkId) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                _state.value = _state.value.copy(notice = error.message ?: "取消退款关联失败，请重试")
+                return@launch
+            }
+            loadRefundBreakdown(paymentEventId)
+            _state.value = _state.value.copy(notice = "已取消这条退款关联")
+        }
     }
 
     private fun invalidateFxConversion() {

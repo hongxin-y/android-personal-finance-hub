@@ -40,6 +40,7 @@ import com.relos.personalfinance.data.RefundSuggestion
 import com.relos.personalfinance.data.UnmatchedRefund
 import com.relos.personalfinance.data.RefundAutoMatchRule
 import com.relos.personalfinance.data.RefundAutoMatchRules
+import com.relos.personalfinance.data.RefundDataAudit
 import java.math.BigDecimal
 
 data class RefundReviewFeed(
@@ -56,6 +57,12 @@ data class RefundReviewFeed(
     val invalidCount: Int = 0,
     /** v0.13.4：正在跑一键识别。 */
     val detectingInvalid: Boolean = false,
+    /** v0.13.5：退款数据只读自检结果；null = 还没跑过。 */
+    val audit: RefundDataAudit? = null,
+    /** v0.13.5：正在跑自检。 */
+    val auditing: Boolean = false,
+    /** v0.13.5：自检失败原因。 */
+    val auditError: String? = null,
 )
 
 @Composable
@@ -71,6 +78,8 @@ internal fun RefundReviewScreen(
     onRuleSelected: (RefundAutoMatchRule) -> Unit = {},
     /** v0.13.4：一键识别无效交易（状态未成交且没匹配到退款）。 */
     onDetectInvalid: () -> Unit = {},
+    /** v0.13.5：退款数据只读自检（不写库）。 */
+    onAudit: () -> Unit = {},
 ) {
     var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
     var matchesExpanded by rememberSaveable { mutableStateOf(true) }
@@ -163,6 +172,73 @@ internal fun RefundReviewScreen(
             }
         }
         if (feed.loading || feed.autoMatching) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        // v0.13.5：退款数据只读自检 —— 回答「数据坏了还是只是没匹配」。
+        item {
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("退款数据自检", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "重新导入**不会**修正已有记录的字段（同一订单号的行会被直接跳过），" +
+                            "所以刷不出来时要先分清是数据问题还是只是没跑匹配。自检只读，不改任何数据。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val audit = feed.audit
+                    if (audit != null) {
+                        Text(
+                            audit.summary(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (audit.isHealthy) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("refund-audit-summary"),
+                        )
+                        Text(
+                            "退款 ${audit.refundRowCount} 笔 · 已关联 ${audit.linkedRefundCount} 笔 · " +
+                                "可配未关联 ${audit.matchableButUnlinked} 笔 · 方向未知 ${audit.unknownDirectionCount} 笔 · " +
+                                "无订单号 ${audit.rootlessCount} 笔",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("refund-audit-detail"),
+                        )
+                        if (audit.matchableButUnlinked > 0) {
+                            Text(
+                                "这些退款能对上原消费但还没关联 —— 直接点上面的「全部自动匹配退款」即可，不需要重新导入。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        if (audit.unknownDirectionCount > 0) {
+                            Text(
+                                "「方向未知」的退款不会出现在收入或支出任何一栏里，等于在列表里隐身。" +
+                                    "如果你确定账单里是「退款成功」，这是旧版本写坏的数据，需要删掉该账单的记录后重新导入。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (audit.orphanRefundSamples.isNotEmpty()) {
+                            Text("可配对但未关联的样例：", style = MaterialTheme.typography.labelMedium)
+                            audit.orphanRefundSamples.take(5).forEach { sample ->
+                                Text(
+                                    "· ${sample.occurredAtText} · ${sample.amountDecimal} · ${sample.merchant.ifBlank { "（无商户）" }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    feed.auditError?.let { message ->
+                        Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    PButtonSecondary(
+                        onClick = onAudit,
+                        enabled = !feed.auditing,
+                        modifier = Modifier.fillMaxWidth().testTag("refund-audit-run"),
+                    ) {
+                        Text(if (feed.auditing) "正在自检…" else if (audit == null) "运行退款数据自检" else "重新自检")
+                    }
+                }
+            }
+        }
         feed.error?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) } }
         feed.message?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) } }
         if (feed.matches.isNotEmpty()) {

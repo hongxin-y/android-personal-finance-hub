@@ -1381,6 +1381,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * v0.13.5：退款数据只读自检。
+     *
+     * 用户反馈「重新导入后仍然显示 1986 条已有、没有新订单」，怀疑历史数据被旧版本写坏。
+     * 重导不会更新已存在的行（重复行直接跳过），所以这里给一个**不写库**的诊断：
+     * 能对上原消费却没关联的说明只要点一次自动匹配；方向未知的才说明数据形态有问题。
+     */
+    fun auditRefundData() {
+        val feed = _refundReview.value
+        val mode = demoMode.value
+        if (feed.auditing) return
+        _refundReview.value = feed.copy(auditing = true, audit = null, auditError = null)
+        viewModelScope.launch {
+            try {
+                val audit = reconciliationFor(mode).auditRefundData()
+                if (demoMode.value == mode) {
+                    _refundReview.value = _refundReview.value.copy(auditing = false, audit = audit, auditError = null)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (demoMode.value == mode) {
+                    _refundReview.value = _refundReview.value.copy(
+                        auditing = false,
+                        auditError = error.message ?: "自检失败，请重试",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
      * v0.13.4：一键识别无效交易。
      *
      * 放在「退款匹配」页是刻意的：只有**状态未成交且确实没有匹配到退款**的记录才算没花钱，

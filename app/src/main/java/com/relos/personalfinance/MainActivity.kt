@@ -324,6 +324,7 @@ private fun FinanceHubApp(
                         onSameRuleSelected = vm::setSameTransactionRule,
                         onRefundRuleSelected = vm::setRefundRule,
                         onDetectInvalid = vm::detectInvalidTransactions,
+                        onAuditRefundData = vm::auditRefundData,
                     )
                     }
                     FinanceTab.IMPORT -> ImportTab(

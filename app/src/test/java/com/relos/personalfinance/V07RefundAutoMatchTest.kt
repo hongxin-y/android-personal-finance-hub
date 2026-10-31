@@ -447,6 +447,58 @@ class V07RefundAutoMatchTest {
     }
 
     @Test
+    fun auditReportsRefundsThatOnlyNeedARefundMatchRun() = runBlocking {
+        // 「能对上原消费但没关联」= 只需要点一次自动匹配，不需要重导。
+        val payment = payment("pay-audit-1", "996.00", "上海携程国际旅行社有限公司", "2026-01-07 23:16:20")
+            .copy(nativeId = "2026010722001414281415680028")
+        val refund = refund("refund-audit-1", "996.00", "上海携程国际旅行社有限公司", "2026-01-21 17:54:27")
+            .copy(nativeId = "2026010722001414281415680028_20260121ALRP001847461805")
+        insert(payment, refund)
+
+        val before = reconciliation.auditRefundData()
+        assertEquals(1, before.refundRowCount)
+        assertEquals(0, before.linkedRefundCount)
+        assertEquals(1, before.matchableButUnlinked)
+        assertEquals(0, before.unknownDirectionCount)
+        assertFalse(before.isHealthy)
+        assertEquals("refund-audit-1", before.orphanRefundSamples.single().eventId)
+
+        reconciliation.autoMatchRefunds()
+
+        val after = reconciliation.auditRefundData()
+        assertEquals(1, after.linkedRefundCount)
+        assertEquals(0, after.matchableButUnlinked)
+        assertTrue(after.isHealthy)
+    }
+
+    @Test
+    fun auditFlagsRefundRowsWhoseDirectionWasWrittenAsUnknown() = runBlocking {
+        // 旧版本把退款行写成 UNKNOWN 的形态：它在收入/支出里都不可见，靠匹配也救不回来。
+        val payment = payment("pay-audit-2", "88.80", "演示商店（虚构）", "2026-01-05 10:00:00")
+        val brokenRefund = refund("refund-audit-2", "88.80", "演示商店（虚构）", "2026-01-06 10:00:00")
+            .copy(direction = "UNKNOWN", nativeId = "order-88-1")
+        insert(payment, brokenRefund)
+
+        val audit = reconciliation.auditRefundData()
+
+        assertEquals(1, audit.refundRowCount)
+        assertEquals(1, audit.unknownDirectionCount)
+        assertFalse(audit.isHealthy)
+        assertTrue(audit.summary().contains("方向未知"))
+    }
+
+    @Test
+    fun auditIsEmptyWhenThereAreNoRefunds() = runBlocking {
+        insert(payment("pay-audit-3", "10.00", "演示商店（虚构）", "2026-01-05 10:00:00"))
+
+        val audit = reconciliation.auditRefundData()
+
+        assertEquals(0, audit.refundRowCount)
+        assertTrue(audit.isHealthy)
+        assertEquals("账本里还没有退款记录。", audit.summary())
+    }
+
+    @Test
     fun excludingReconciledRefundsHidesPaymentAndRefundTogether() = runBlocking {
         val payment = payment("pay-pair", "80.00", "退款配对商店（虚构）", "2026-10-01 12:00:00")
         val refund = refund("refund-pair", "80.00", "退款配对商店（虚构）", "2026-10-02 12:00:00")

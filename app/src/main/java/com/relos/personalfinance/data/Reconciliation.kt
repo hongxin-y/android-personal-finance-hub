@@ -91,6 +91,56 @@ data class LinkedTransaction(
 )
 
 /**
+ * v0.13.5 只读自检：账本里的退款数据是否「本可匹配却没匹配」。
+ *
+ * 起因：用户在明细里找不到一笔真实存在的退款，怀疑是旧版本导入时把记录写坏了。
+ * 重导**不会**修复历史行（重复行直接跳过、不更新），所以必须能一眼看出问题出在
+ * 数据还是算法。这里只做统计与抽样，**不写任何数据**。
+ *
+ * - [refundRowCount]：库里识别为退款的记录总数；
+ * - [matchableButUnlinked]：订单根号能对上某笔原消费、但两行之间**没有**关联的数量
+ *   （> 0 说明只是还没跑自动匹配，点一次即可，不需要重导）；
+ * - [unknownDirectionCount]：方向仍是 UNKNOWN 的退款行 —— 这类行不会进收入/支出任何一栏，
+ *   在列表里等于「隐身」，是最典型的旧版本写坏形态；
+ * - [rootlessCount]：拿不到订单根号的退款行，只能靠店名/金额/日期，命中率天然低；
+ * - [orphanRefundSamples]：把原消费状态写成「交易关闭」却没找到退款的记录（抽样）。
+ */
+data class RefundDataAudit(
+    val refundRowCount: Int = 0,
+    val linkedRefundCount: Int = 0,
+    val matchableButUnlinked: Int = 0,
+    val unknownDirectionCount: Int = 0,
+    val rootlessCount: Int = 0,
+    val orphanRefundSamples: List<RefundAuditSample> = emptyList(),
+) {
+    /** 账本健康：没有可匹配未关联、也没有隐身退款。 */
+    val isHealthy: Boolean get() = matchableButUnlinked == 0 && unknownDirectionCount == 0
+
+    /** 给 UI 的一句话结论。 */
+    fun summary(): String = when {
+        refundRowCount == 0 -> "账本里还没有退款记录。"
+        isHealthy && rootlessCount == 0 -> "退款数据正常：${refundRowCount} 笔退款都已有去向。"
+        isHealthy -> "退款数据正常：${refundRowCount} 笔退款中 ${rootlessCount} 笔没有订单号，只能靠店名和金额匹配。"
+        else -> buildString {
+            append("发现 ${matchableButUnlinked + unknownDirectionCount} 笔退款可能需要处理：")
+            if (matchableButUnlinked > 0) append("${matchableButUnlinked} 笔能对上原消费但尚未关联；")
+            if (unknownDirectionCount > 0) append("${unknownDirectionCount} 笔方向未知（不会出现在收入/支出里）。")
+        }
+    }
+}
+
+/** 自检抽样行：只给定位问题需要的最少字段。 */
+data class RefundAuditSample(
+    val eventId: String,
+    val occurredAtText: String,
+    val amountDecimal: String,
+    val merchant: String,
+    val status: String,
+    val direction: String,
+    val nativeId: String?,
+)
+
+/**
  * 关联操作的**可理解错误**（中文），供 UI 直接展示。
  *
  * 触发场景：金额超额、币种不同、退款早于消费、状态不可信、记录已被占用、
@@ -1052,6 +1102,51 @@ class ReconciliationRepository(
             val refund = byId[suggestion.anchor.eventId] ?: return@mapNotNull null
             RefundSuggestion(payment, refund, suggestion.reasons)
         }
+    }
+
+    /**
+     * v0.13.5 只读自检：回答「我的退款数据是不是坏的」。
+     *
+     * 全部基于既有投影与 [buildRefundPlan]，**不写库**，也不会改变任何关联状态。
+     * 用于区分两种情况：
+     * - 能对上原消费但未关联 → 只是没跑自动匹配，点一次即可；
+     * - 方向未知 / 无订单号 → 数据形态问题，重导也不会修（重复行直接跳过）。
+     */
+    suspend fun auditRefundData(sampleLimit: Int = 20): RefundDataAudit = withContext(Dispatchers.IO) {
+        val dao = database.dao()
+        val compact = dao.compactRows(COMPACT_SCAN_LIMIT)
+        val links = dao.allEventLinks()
+        ensureActive()
+
+        val refundRows = compact.filter { RefundRecognition.isRefund(it) }
+        if (refundRows.isEmpty()) return@withContext RefundDataAudit()
+
+        val linkedRefundIds = links
+            .filter { it.kind == LinkKind.REFUND.name }
+            .map { it.secondaryEventId }
+            .toSet()
+        val plan = buildRefundPlan(dao, compact, links, maxAnchors = COMPACT_SCAN_LIMIT)
+        val unlinkedMatchable = plan.anchors.filter { anchor ->
+            anchor.eventId !in linkedRefundIds && plan.candidatesByAnchor[anchor.eventId].orEmpty().isNotEmpty()
+        }
+        RefundDataAudit(
+            refundRowCount = refundRows.size,
+            linkedRefundCount = refundRows.count { it.eventId in linkedRefundIds },
+            matchableButUnlinked = unlinkedMatchable.size,
+            unknownDirectionCount = refundRows.count { it.direction.equals("UNKNOWN", ignoreCase = true) },
+            rootlessCount = refundRows.count { ReconciliationRules.refundOrderRoot(it.nativeId).isEmpty() },
+            orphanRefundSamples = unlinkedMatchable.take(sampleLimit).map { anchor ->
+                RefundAuditSample(
+                    eventId = anchor.eventId,
+                    occurredAtText = anchor.occurredAtText,
+                    amountDecimal = anchor.amountDecimal,
+                    merchant = anchor.merchant,
+                    status = anchor.status,
+                    direction = anchor.direction,
+                    nativeId = anchor.nativeId,
+                )
+            },
+        )
     }
 
     private class RefundPlan(

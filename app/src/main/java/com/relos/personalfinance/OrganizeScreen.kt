@@ -103,6 +103,8 @@ internal fun OrganizeScreen(
     onRefundRuleSelected: (RefundAutoMatchRule) -> Unit = {},
     /** v0.13.4：退款匹配页的「一键识别无效交易」。 */
     onDetectInvalid: () -> Unit = {},
+    /** v0.13.5：退款数据只读自检。 */
+    onAuditRefundData: () -> Unit = {},
 ) {
     var mode by rememberSaveable { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
     Column(Modifier.fillMaxSize()) {
@@ -154,6 +156,7 @@ internal fun OrganizeScreen(
                 onConfirmAll = onConfirmAllRefunds,
                 onUnlinkMatch = onUnlinkRefund,
                 onDetectInvalid = onDetectInvalid,
+                onAudit = onAuditRefundData,
             )
         }
     }

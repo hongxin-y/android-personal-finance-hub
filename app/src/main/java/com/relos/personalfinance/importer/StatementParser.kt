@@ -274,7 +274,13 @@ object StatementParser {
         if (debitText.isNotBlank() && debit == null) return null
         if (creditText.isNotBlank() && credit == null) return null
         if (genericText.isNotBlank() && generic == null && debit == null && credit == null) return null
-        val usesDebitCredit = generic == null || generic.signum() == 0
+        // v0.13.13：只有**真的存在**借方/贷方列时才走相减分支。
+        // 之前把「金额列的值等于 0」也当成「该列不存在」，于是支付宝里真实的 0.00 行
+        // （退款 0 元、0 元下单）会在下面 `?: return null` 处被整条丢掉 ——
+        // 真实账单 2122 行只入库 1986 行，差的 136 行全是 0.00，用户看到的就是
+        // 「这份账单明明有这么多行，却只导进来 1986 条」。
+        val hasDebitCreditColumns = debitText.isNotBlank() || creditText.isNotBlank()
+        val usesDebitCredit = hasDebitCreditColumns && (genericText.isBlank() || (generic != null && generic.signum() == 0))
         val net: BigDecimal = when {
             !usesDebitCredit -> generic
             debit != null || credit != null ->

@@ -63,6 +63,24 @@ class StatementParserTest {
     }
 
     @Test
+    fun alipayZeroAmountRowIsKeptInsteadOfBeingDropped() {
+        // 真实账单里 0.00 行（0 元退款、0 元下单）一共 136 行，曾被当成「金额列不存在」
+        // 整条丢弃，导致 2122 行的账单只入库 1986 行。
+        val csv = """
+            支付宝交易明细
+            ----------------------
+            交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注,
+            2026-03-09 18:28:59,tb**7,演示商户（虚构）,abc***@demo.com,演示商品,支出,0.00,余额,交易关闭,2026030922001,20260309DEMO,,
+        """.trimIndent().toByteArray()
+
+        val result = StatementParser.parse(ProviderKey.ALIPAY, "alipay.csv", csv)
+
+        assertEquals(1, result.events.size)
+        assertEquals("0.00", result.events.single().amountDecimal)
+        assertEquals("交易关闭", result.events.single().status)
+    }
+
+    @Test
     fun cmbUsesDebitCreditAndKeepsDifferentRows() {
         val csv = """
             交易日期,摘要,交易对方,借方金额,贷方金额,流水号

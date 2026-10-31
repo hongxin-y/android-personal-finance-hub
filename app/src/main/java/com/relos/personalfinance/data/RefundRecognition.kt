@@ -120,6 +120,13 @@ object RefundRecognition {
     }
 
     /**
+     * 交易类型/账单分类是否是退款**整词**（v0.13.4 无效交易判定复用，避免第二套词表）。
+     *
+     * 与 [isRefund] 的第 2 条判定完全同源：只做整词匹配，不看包含关系。
+     */
+    fun isRefundTypeWording(text: String): Boolean = text.trim() in REFUND_TYPES
+
+    /**
      * 状态是否是「退款已完成」的明确措辞。
      *
      * 先逐字匹配退款完成白名单（这样「已部分退款」不会被通用矛盾词「部分」误拦），

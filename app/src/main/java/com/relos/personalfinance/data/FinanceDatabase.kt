@@ -315,6 +315,7 @@ interface FinanceDao {
         excludeSelfTransfers: Boolean,
         refundVisibility: Int,
         sort: String,
+        excludeInvalid: Int,
     ): Flow<List<EventWithProvenance>>
 
     /**
@@ -343,6 +344,7 @@ interface FinanceDao {
         selfTransferOnly: Boolean,
         excludeSelfTransfers: Boolean,
         refundVisibility: Int,
+        excludeInvalid: Int,
     ): Flow<Int>
 
     /**
@@ -395,6 +397,7 @@ interface FinanceDao {
         selfTransferOnly: Boolean,
         excludeSelfTransfers: Boolean,
         refundVisibility: Int,
+        excludeInvalid: Int,
     ): Flow<List<TransactionSummaryRow>>
 
     /**
@@ -425,6 +428,7 @@ interface FinanceDao {
         selfTransferOnly: Boolean,
         excludeSelfTransfers: Boolean,
         refundVisibility: Int,
+        excludeInvalid: Int,
     ): Flow<Int>
     @Query("SELECT COUNT(*) FROM normalized_events WHERE eventId = :eventId")
     suspend fun eventExists(eventId: String): Int
@@ -1010,6 +1014,69 @@ interface FinanceDao {
     )
     suspend fun splitCountByDocument(documentId: String): Int
 
+    // ------------------------------------------------ v0.13.4 无效交易（event_validity）
+
+    /** 写入/覆盖一条无效交易决定（用户决定优先于规则，重复执行幂等）。 */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEventValidity(row: EventValidityEntity)
+
+    @Query("SELECT * FROM event_validity WHERE eventId = :eventId")
+    suspend fun eventValidity(eventId: String): EventValidityEntity?
+
+    @Query("DELETE FROM event_validity WHERE eventId = :eventId")
+    suspend fun deleteEventValidity(eventId: String): Int
+
+    @Query("SELECT * FROM event_validity")
+    suspend fun allEventValidity(): List<EventValidityEntity>
+
+    /** 按决定统计条数（一键识别的状态行与维护记录用）。 */
+    @Query("SELECT COUNT(*) FROM event_validity WHERE decision = :decision")
+    suspend fun countEventValidity(decision: String): Int
+
+    /** 全库无效交易行（Flow：标/取消后列表与统计自动刷新）。 */
+    @Query("SELECT * FROM event_validity")
+    fun eventValidityFlow(): Flow<List<EventValidityEntity>>
+
+    /** 与这些事件 ID 相关的无效交易行，用于删除导入/事件时一并清理。 */
+    @Query("DELETE FROM event_validity WHERE eventId IN (:eventIds)")
+    suspend fun deleteEventValidityByEventIds(eventIds: List<String>): Int
+
+    /**
+     * 候选扫描：状态未成交的支出记录 + 是否已有退款关联。
+     *
+     * 只给出「可能无效」的原始事实（状态、金额、订单号、已退款额），判定全部由
+     * [com.relos.personalfinance.data.InvalidTransactionRules] 与调用方完成，
+     * 避免把规则写进 SQL 变成第二套口径。
+     */
+    @Query(
+        """
+        SELECT e.eventId AS eventId, e.providerId AS providerId, e.direction AS direction,
+               e.amountDecimal AS amountDecimal, e.currency AS currency, e.status AS status,
+               e.eventType AS eventType, e.quality AS quality, e.occurredAtText AS occurredAtText,
+               e.nativeId AS nativeId, COALESCE(e.documentId, r.documentId) AS documentId,
+               e.merchant AS merchant, e.product AS product, e.note AS note,
+               e.paymentMethod AS paymentMethod, t.decision AS selfTransferDecision,
+               e.transactionType AS transactionType, e.sourceCategory AS sourceCategory,
+               (
+                   SELECT COALESCE(SUM(CAST(ROUND(CAST(rs.amountDecimal AS REAL) * 100) AS INTEGER)), 0)
+                   FROM event_links rl
+                   JOIN normalized_events rs ON rs.eventId = rl.secondaryEventId
+                   WHERE rl.kind = 'REFUND' AND rl.primaryEventId = e.eventId
+               ) AS linkedRefundMinor
+        FROM normalized_events e
+        LEFT JOIN raw_records r ON r.rawId = e.rawId
+        LEFT JOIN event_transfers t ON t.eventId = e.eventId
+        WHERE e.direction = 'OUT'
+        ORDER BY e.occurredAtText DESC, e.eventId ASC
+        LIMIT :scanLimit
+        """,
+    )
+    suspend fun invalidCandidateRows(scanLimit: Int): List<InvalidCandidateRow>
+
+    /** 按 ID 删除一条导入记录审计行（[deleteAttempt] 的别名，历史命名兼容）。 */
+    @Query("DELETE FROM import_attempts WHERE attemptId = :attemptId")
+    suspend fun deleteAttemptRecord(attemptId: String): Int
+
     /** 按 ID 删除一条导入审计记录（用于删除未成功/无文档的导入记录）。 */
     @Query("DELETE FROM import_attempts WHERE attemptId = :attemptId")
     suspend fun deleteAttempt(attemptId: String): Int
@@ -1034,8 +1101,9 @@ interface FinanceDao {
         EventTransferEntity::class,
         EventAmountSplitEntity::class,
         EventLinkEntity::class,
+        EventValidityEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -1053,13 +1121,13 @@ abstract class FinanceDatabase : RoomDatabase() {
 
         fun open(context: Context, databaseName: String): FinanceDatabase =
             Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
 
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .allowMainThreadQueries()
                 .build()
     }
@@ -1257,6 +1325,25 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
         db.execSQL(
             "CREATE UNIQUE INDEX IF NOT EXISTS `index_event_amount_splits_eventId_position` " +
                 "ON `event_amount_splits` (`eventId`, `position`)",
+        )
+    }
+}
+
+/**
+ * 6 -> 7：纯加法迁移，只新建一张 `event_validity` 表（v0.13.4 无效交易）。
+ *
+ * - 不改写任何既有表、行、ID、金额、方向、状态、质量、指纹、关联或拆分；
+ * - 新表为空 = 没有任何记录被判为无效，升级后列表与统计口径与 v0.13.3 完全一致，
+ *   **不做任何回填**：哪些「交易关闭」该算无效由用户在整理页显式点「一键识别」决定；
+ * - 判定结果全部落在这一张表里，删除某一行即可回到「照常计入」，原始记录一条都不动。
+ */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `event_validity` (" +
+                "`eventId` TEXT NOT NULL, `decision` TEXT NOT NULL, " +
+                "`reason` TEXT NOT NULL DEFAULT '', `updatedAtEpochMs` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`eventId`))",
         )
     }
 }

@@ -1,0 +1,197 @@
+package com.relos.personalfinance.data
+
+import java.math.BigDecimal
+import java.util.Locale
+
+/**
+ * 用户对「无效交易」的决定。与 [SelfTransferDecision] 同构：没有行 = 未决定。
+ */
+enum class InvalidTransactionDecision {
+    /** 账单里没有成交、也没有匹配到退款，不计入收支。 */
+    INVALID,
+
+    /** 用户明确否认：这笔照常计入收支，且不会被下一次一键识别改回无效。 */
+    VALID,
+    ;
+
+    companion object {
+        fun fromIdOrNull(id: String?): InvalidTransactionDecision? =
+            entries.firstOrNull { it.name == id }
+    }
+}
+
+/**
+ * 一键识别无效交易的结果（供界面给出可核对的一句话结论）。
+ *
+ * - [markedCount]：本次新标为无效的条数；
+ * - [skippedValidCount]：已被用户显式标为「有效」而跳过的条数（用户决定优先）；
+ * - [linkedRefundCount]：状态未成交但**已匹配到退款**、因而不算无效的条数。
+ */
+data class InvalidDetectionResult(
+    val markedCount: Int = 0,
+    val skippedValidCount: Int = 0,
+    val linkedRefundCount: Int = 0,
+) {
+    val hasChange: Boolean get() = markedCount > 0
+
+    /** 给界面/维护记录共用的一句话结论。 */
+    fun summary(): String = when {
+        markedCount > 0 && skippedValidCount > 0 ->
+            "已标记 $markedCount 笔无效交易；另有 $skippedValidCount 笔你曾标为有效，已跳过。"
+        markedCount > 0 ->
+            "已标记 $markedCount 笔无效交易（状态未成交且没有匹配到退款）。"
+        skippedValidCount > 0 ->
+            "没有新的无效交易：$skippedValidCount 笔你曾标为有效，已跳过。"
+        linkedRefundCount > 0 ->
+            "没有新的无效交易：未成交的 $linkedRefundCount 笔都已匹配到退款，按净额抵扣处理。"
+        else -> "没有找到需要标记的无效交易。"
+    }
+}
+
+/**
+ * v0.13.4「无效交易」语义（用户反馈：交易关闭的单也被算进收支）。
+ *
+ * 为什么需要它：支付宝/微信把**已退款的原订单**导出成「交易关闭」，绝大多数这类记录不是
+ * 真实消费，而是「先扣款、后退款」的中间态。本应用历史上只在状态是明确的完成措辞时才
+ * 计入收支（`StatementFlowEligibility`），但两个缺口让「交易关闭」漏进统计：
+ *
+ * 1. 解析器把「交易关闭」原单的 eventType 直接留成 `TRANSACTION`（只有状态里带「退款」
+ *    字样的那行才是 `REFUND`），于是原单与退款行都算「可信流水」；
+ * 2. 真正把两者连起来依赖「已确认的退款关联」，而候选规则要求**同标准店名**——真实
+ *    账单里交易对方是脱敏的（`星冠**店`、`zo**9`），这个证据根本不存在，于是退款永远
+ *    配不上，原单就一直按支出计。
+ *
+ * 本文件提供纯函数判定，供「一键识别无效交易」与候选补强共用：
+ *
+ * - 只有 `status` 明确是**未完成/未成交**措辞（交易关闭、已关闭、交易取消、已撤销、
+ *   交易失败…）才可能是无效交易，`交易成功` / `支付成功` / `等待确认收货` 一律不碰；
+ * - 「退款匹配不到才算」由调用方保证：已被退款关联覆盖的记录不算无效，它们本来就已经
+ *   在净额口径里抵扣掉了，再标一次无效就会重复扣减。
+ */
+object InvalidTransactionRules {
+    /** 该决定串是否表示「已标为无效」（唯一的判定入口，UI 与仓库都走这里）。 */
+    fun isInvalid(decision: String?): Boolean =
+        decision == InvalidTransactionDecision.INVALID.name
+
+    /** 该决定串是否表示「用户明确否认无效」。 */
+    fun isValid(decision: String?): Boolean =
+        decision == InvalidTransactionDecision.VALID.name
+
+    /** 明确表示「这笔交易没有成交」的状态措辞（逐字/包含匹配，全部是原始账单用词）。 */
+    private val NOT_COMPLETED_STATUS = listOf(
+        "交易关闭", "已关闭", "关闭", "交易取消", "已取消", "取消",
+        "已撤销", "撤销", "交易失败", "支付失败", "已失效", "失效",
+    )
+
+    /** 明确表示「已经成交」的状态措辞：这些即使包含上面的词也优先视为有效。 */
+    private val COMPLETED_STATUS = listOf(
+        "交易成功", "支付成功", "退款成功", "已退款", "已收钱", "收款成功",
+        "转账成功", "充值成功", "提现成功", "代付成功", "还款成功", "已完成",
+        "等待确认收货", "已发货", "已收货", "已存入零钱", "已领取", "已到账",
+    )
+
+    /** 识别理由里用到的动作词：账单明确说是退款或转账时，关闭不等于「没花钱」。 */
+    private val MONEY_MOVEMENT_WORDS = listOf("退款", "退回", "转账", "还款", "赎回", "卖出", "转入", "转出")
+
+    /** 状态是否明确「未成交」。 */
+    fun isNotCompletedStatus(status: String): Boolean {
+        val text = status.trim()
+        if (text.isEmpty()) return false
+        // 先看完成措辞：`退款成功` 里没有任何关闭词，但 `交易关闭` 与 `关闭成功` 都可能出现，
+        // 这里让完成白名单优先，避免把「已关闭但退款成功」误判为无效。
+        if (COMPLETED_STATUS.any { text.contains(it) }) return false
+        return NOT_COMPLETED_STATUS.any { text.contains(it) }
+    }
+
+    /**
+     * 事件是否「候选无效」：状态未成交、方向是支出、且没有退款/转账语义。
+     *
+     * - 方向不是 `OUT` 的一律返回 false（退款入账、本金划转的关闭行由各自口径处理）；
+     * - 已经确认退款关联的记录由调用方排除（见 [isUnmatchedClosedPayment]）。
+     */
+    fun isCandidate(event: EventWithProvenance): Boolean = isCandidate(
+        direction = event.direction,
+        status = event.status,
+        eventType = event.eventType,
+        merchant = event.merchant,
+        product = event.product,
+        transactionType = event.transactionType,
+        sourceCategory = event.sourceCategory,
+    )
+
+    fun isCandidate(row: TransactionSummaryRow): Boolean = isCandidate(
+        direction = row.direction,
+        status = row.status,
+        eventType = row.eventType,
+        merchant = row.merchant,
+        product = row.product,
+        transactionType = row.transactionType,
+        sourceCategory = row.sourceCategory,
+    )
+
+    fun isCandidate(
+        direction: String,
+        status: String,
+        eventType: String = "",
+        merchant: String = "",
+        product: String = "",
+        transactionType: String = "",
+        sourceCategory: String = "",
+    ): Boolean {
+        if (direction != "OUT") return false
+        if (!isNotCompletedStatus(status)) return false
+        // 事件本身就是退款 / 交易类型或分类写着退款：这是退款流水，不是「没花钱的订单」。
+        if (eventType == RefundRecognition.REFUND_TYPE) return false
+        if (RefundRecognition.isRefundTypeWording(transactionType)) return false
+        if (RefundRecognition.isRefundTypeWording(sourceCategory)) return false
+        if (RefundRecognition.hasRefundLabel(merchant) || RefundRecognition.hasRefundLabel(product)) return false
+        return true
+    }
+
+    /**
+     * 「退款匹配不到」的判定：必须是候选，且**没有**被任何已确认退款关联覆盖。
+     *
+     * @param linkedRefundAmount 该笔记录作为原付款时已确认的退款合计（没有关联时为 0）。
+     */
+    fun isUnmatchedClosedPayment(candidate: Boolean, linkedRefundAmount: BigDecimal): Boolean =
+        candidate && linkedRefundAmount.signum() <= 0
+
+    /** 无需人工判断就能确定的指派理由（界面与审计日志共用同一句话）。 */
+    fun autoDetectReason(event: EventWithProvenance): String = "状态「${event.status.trim()}」且没有匹配到退款"
+
+    // ------------------------------------------------------- 候选补强：订单号证据
+
+    /**
+     * 订单号证据：退款与原付款共用同一订单号根（支付宝把退款流水写成
+     * `<原订单号>_<退款流水号>`），且金额一致。
+     *
+     * 为什么需要它：真实支付宝账单里交易对方永远是脱敏的 `星冠**店`，同店名匹配基本失效；
+     * 唯一稳定的证据是订单号 + 金额 + 时间。这条证据只作为**追加**候选来源，不替代
+     * 既有规则（同店名仍然可以匹配）。
+     */
+    fun sameOrderRoot(paymentNativeId: String?, refundNativeId: String?): Boolean {
+        val payment = orderRoot(paymentNativeId) ?: return false
+        val refund = orderRoot(refundNativeId) ?: return false
+        return payment == refund
+    }
+
+    /** 订单号根：去掉 `_退款流水号` 之后的部分；空号/占位符返回 null。 */
+    fun orderRoot(nativeId: String?): String? {
+        val text = nativeId?.trim()?.trimEnd('\t')?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        if (text in PLACEHOLDER_IDS) return null
+        val root = text.substringBefore('_').trim()
+        return root.ifEmpty { null }
+    }
+
+    /** 平台展示名：理由里要写清「同订单号」，不能让用户以为按金额猜出来的。 */
+    fun providerLabel(providerId: String): String = when (providerId) {
+        ProviderKey.CMB.name -> "招商银行"
+        ProviderKey.WECHAT.name -> "微信支付"
+        else -> "支付宝"
+    }
+
+    fun normalizeId(text: String?): String = text?.trim()?.trimEnd('\t')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+
+    private val PLACEHOLDER_IDS = setOf("-", "--", "—", "/", "无", "空", "0", "null", "N/A", "未知")
+}

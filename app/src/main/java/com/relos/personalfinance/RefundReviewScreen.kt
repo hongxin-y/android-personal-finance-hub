@@ -52,6 +52,10 @@ data class RefundReviewFeed(
     val matches: List<RefundMatch> = emptyList(),
     val unmatched: List<UnmatchedRefund> = emptyList(),
     val autoMatching: Boolean = false,
+    /** v0.13.4：当前库内已标为「无效交易」的笔数（用于「一键识别」卡片的状态行）。 */
+    val invalidCount: Int = 0,
+    /** v0.13.4：正在跑一键识别。 */
+    val detectingInvalid: Boolean = false,
 )
 
 @Composable
@@ -65,11 +69,27 @@ internal fun RefundReviewScreen(
     onUnlinkMatch: (String) -> Unit = {},
     initialRule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT,
     onRuleSelected: (RefundAutoMatchRule) -> Unit = {},
+    /** v0.13.4：一键识别无效交易（状态未成交且没匹配到退款）。 */
+    onDetectInvalid: () -> Unit = {},
 ) {
     var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
     var matchesExpanded by rememberSaveable { mutableStateOf(true) }
     var suggestionsExpanded by rememberSaveable { mutableStateOf(true) }
     var unmatchedExpanded by rememberSaveable { mutableStateOf(true) }
+    // v0.13.4（反馈之二）：已匹配退款列表的搜索与排序。
+    var query by rememberSaveable { mutableStateOf("") }
+    var sort by rememberSaveable { mutableStateOf(OrganizeSort.TIME_DESC) }
+    val matchedRefunds = remember(feed.matches, query, sort) {
+        val filtered = feed.matches.filter { match ->
+            OrganizeSearch.matches(query, OrganizeSearch.fieldsOf(match.payment, match.refund))
+        }
+        OrganizeSearch.sort(
+            filtered,
+            sort,
+            occurredAt = { match -> OrganizeSearch.newest(listOf(match.refund, match.payment))?.occurredAtText.orEmpty() },
+            amount = { match -> match.payment.amountDecimal.orEmpty() },
+        )
+    }
     var rule by remember(initialRule) { mutableStateOf(initialRule) }
     var ruleDialog by remember { mutableStateOf(false) }
     var confirmAllDialog by remember { mutableStateOf(false) }
@@ -112,10 +132,55 @@ internal fun RefundReviewScreen(
                 }
             }
         }
+        // v0.13.4：无效交易识别放在退款匹配里 —— 「交易关闭 / 取消 / 失败」的记录只有在
+        // **确实没有匹配到退款**时才算无效，所以它的正确位置是退款确认之后，而不是导入时一刀切。
+        item {
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("无效交易", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "账单里状态是「交易关闭 / 取消 / 失败」、但已经匹配到退款的记录按净额抵扣处理；" +
+                            "没有匹配到退款的才算没花钱，标为「无效交易」后不再计入收支。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (feed.invalidCount > 0) {
+                        Text(
+                            "当前有 ${feed.invalidCount} 笔已标为无效，可在账单页「无效交易」一行切换查看或排除。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("invalid-count"),
+                        )
+                    }
+                    PButtonSecondary(
+                        onClick = onDetectInvalid,
+                        enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null && !feed.detectingInvalid,
+                        modifier = Modifier.fillMaxWidth().testTag("invalid-detect"),
+                    ) {
+                        Text(if (feed.detectingInvalid) "正在识别…" else "一键识别无效交易")
+                    }
+                }
+            }
+        }
         if (feed.loading || feed.autoMatching) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         feed.error?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) } }
         feed.message?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) } }
         if (feed.matches.isNotEmpty()) {
+            item {
+                OrganizeSearchBar(
+                    query = query,
+                    onQuery = { query = it },
+                    sort = sort,
+                    onSort = { sort = it },
+                    placeholder = "搜索商户、商品、订单号或金额",
+                    tag = "refund-search",
+                    resultLabel = if (query.isBlank()) {
+                        "共 ${feed.matches.size} 组已匹配退款 · 按${sort.label}排列"
+                    } else {
+                        "匹配 「$query」 的 ${matchedRefunds.size} / ${feed.matches.size} 组"
+                    },
+                )
+            }
             item {
                 Row(
                     Modifier.fillMaxWidth().testTag("refund-matched-toggle")
@@ -127,9 +192,21 @@ internal fun RefundReviewScreen(
                     Text(if (matchesExpanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
                 }
             }
-            if (matchesExpanded) items(feed.matches, key = { it.linkId }) { match ->
+            if (matchesExpanded) {
+                if (matchedRefunds.isEmpty()) {
+                    item {
+                        Text(
+                            "没有匹配「$query」的已匹配退款。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("refund-search-empty"),
+                        )
+                    }
+                }
+                items(matchedRefunds, key = { it.linkId }) { match ->
                     RefundMatchCard(match, enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null, onUnlink = onUnlinkMatch)
                 }
+            }
         }
         if (feed.suggestions.isNotEmpty()) {
             item {

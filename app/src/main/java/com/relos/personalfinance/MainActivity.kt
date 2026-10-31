@@ -64,6 +64,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relos.personalfinance.data.EditResult
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.EventAmountSplitEntity
+import com.relos.personalfinance.data.InvalidTransactionDecision
+import com.relos.personalfinance.data.InvalidTransactionRules
 import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.importer.ImportPreview
@@ -321,6 +323,7 @@ private fun FinanceHubApp(
                         refundRule = refundRule,
                         onSameRuleSelected = vm::setSameTransactionRule,
                         onRefundRuleSelected = vm::setRefundRule,
+                        onDetectInvalid = vm::detectInvalidTransactions,
                     )
                     }
                     FinanceTab.IMPORT -> ImportTab(
@@ -362,6 +365,18 @@ private fun FinanceHubApp(
             customCategories = customCategories,
             existingSplits = splits,
             onEditSplit = { splitEdit = event },
+            // v0.13.4：有效性翻转 / 清除人工决定。结果走 transactionEdit，成功才提示。
+            onToggleInvalid = {
+                vm.setValidity(
+                    event.eventId,
+                    if (InvalidTransactionRules.isInvalid(event.validityDecision)) {
+                        InvalidTransactionDecision.VALID
+                    } else {
+                        InvalidTransactionDecision.INVALID
+                    },
+                )
+            },
+            onClearInvalid = { vm.setValidity(event.eventId, null) },
         )
     }
     categoryEdit?.let { original ->

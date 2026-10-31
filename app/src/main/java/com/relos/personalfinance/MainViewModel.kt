@@ -18,6 +18,9 @@ import com.relos.personalfinance.data.SelfTransferProjection
 import com.relos.personalfinance.data.TransactionSummary
 import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.LedgerViewOptions
+import com.relos.personalfinance.data.InvalidDetectionResult
+import com.relos.personalfinance.data.InvalidTransactionDecision
+import com.relos.personalfinance.data.VALIDITY_MODE_ALL
 import com.relos.personalfinance.data.RefundVisibility
 import com.relos.personalfinance.data.SelfTransferVisibility
 import com.relos.personalfinance.data.ReconciliationRepository
@@ -392,6 +395,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun viewSelfTransferKey(mode: Boolean) = if (mode) "view_self_transfer_demo" else "view_self_transfer_main"
     private fun viewRefundKey(mode: Boolean) = if (mode) "view_refund_demo" else "view_refund_main"
+    private fun viewValidityKey(mode: Boolean) = if (mode) "view_validity_demo" else "view_validity_main"
 
     /**
      * 读取显示规则偏好；旧的布尔键（`exclude_self_*` / `exclude_reconciled_refunds_*`）作为迁移来源，
@@ -402,12 +406,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refundId = summaryPreferences.getString(viewRefundKey(mode), null),
         legacyExcludeSelf = readSummaryExclusion(mode),
         legacyExcludeRefund = readReconciledRefundExclusion(mode),
+        validityId = summaryPreferences.getString(viewValidityKey(mode), null),
     )
 
     private fun saveViewOptions(mode: Boolean, options: LedgerViewOptions) {
         summaryPreferences.edit()
             .putString(viewSelfTransferKey(mode), options.selfTransfer.name)
             .putString(viewRefundKey(mode), options.refund.name)
+            .putString(viewValidityKey(mode), options.validity.name)
             // 继续写旧键：万一回退到旧版本，布尔偏好不会因为新键无效而跳回默认。
             .putBoolean(exclusionPreferenceKey(mode), options.excludeSelfTransfers)
             .putBoolean(refundExclusionPreferenceKey(mode), options.excludeReconciledRefunds)
@@ -584,6 +590,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 excludeSelfTransfers = options.excludeSelfTransfers,
                 excludeReconciledRefunds = options.excludeReconciledRefunds,
                 refundOnly = options.refundOnly,
+                excludeInvalid = options.excludeInvalid,
+                invalidOnly = options.invalidOnly,
                 sort = filter.sort.name,
             ),
             repository.observeMatchingCount(
@@ -593,6 +601,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 excludeSelfTransfers = options.excludeSelfTransfers,
                 excludeReconciledRefunds = options.excludeReconciledRefunds,
                 refundOnly = options.refundOnly,
+                excludeInvalid = options.excludeInvalid,
+                invalidOnly = options.invalidOnly,
             ),
             // 同一套基本筛选、但**不**套显示规则：用于「共 N 笔，当前显示 0 笔」的空态说明。
             repository.observeMatchingCount(
@@ -679,6 +689,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             dateFrom = filter.dateFrom, dateTo = filter.dateTo,
             excludeReconciledRefunds = options.excludeReconciledRefunds,
             refundOnly = options.refundOnly,
+            excludeInvalid = options.excludeInvalid,
+            invalidOnly = options.invalidOnly,
         )
             .map { request.copy(value = it, loading = false) }
             .onStart { emit(request) }
@@ -720,6 +732,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selfTransferOnly = options.selfTransferOnly,
             excludeReconciledRefunds = options.excludeReconciledRefunds,
             refundOnly = options.refundOnly,
+            excludeInvalid = options.excludeInvalid,
+            invalidOnly = options.invalidOnly,
         )
             .map { StatisticsFeed(demo, filters, dateRange, it, loading = false, rangeNotice = notice) }
             .onStart { emit(StatisticsFeed(demo, filters, dateRange, loading = true, rangeNotice = notice)) }
@@ -1097,6 +1111,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         filters.providerId, filters.categoryId, filters.month, filters.search.trim(),
                         filters.merchant, filters.direction, filters.dateFrom, filters.dateTo,
                         options.selfTransferOnly, exclude, options.refund.sqlMode,
+                        VALIDITY_MODE_ALL,
                     ),
                     dao.refundLinkRowsFlow(),
                 ) { rows, refunds -> FxLedgerInput(rows, refunds) }
@@ -1180,6 +1195,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         filters.merchant.trim().ifBlank { null },
                         filters.direction, dateRange?.from, dateRange?.to,
                         options.selfTransferOnly, options.excludeSelfTransfers, options.refund.sqlMode,
+                        VALIDITY_MODE_ALL,
                     ),
                     dao.refundLinkRowsFlow(),
                     dao.observeAllSplitsFlow(),
@@ -1319,6 +1335,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refundReviewJob = viewModelScope.launch {
             try {
                 val review = reconciliationFor(mode).refundReview()
+                val invalidCount = transactionsFor(mode).countInvalidTransactions()
                 if (demoMode.value == mode) {
                     _refundReview.value = RefundReviewFeed(
                         demoMode = mode,
@@ -1327,6 +1344,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         message = message,
                         matches = review.matches,
                         unmatched = review.unmatched,
+                        invalidCount = invalidCount,
                     )
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -1336,6 +1354,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         demoMode = mode,
                         loading = false,
                         error = error.message ?: "退款候选加载失败，请重试",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * v0.13.4：一键识别无效交易。
+     *
+     * 放在「退款匹配」页是刻意的：只有**状态未成交且确实没有匹配到退款**的记录才算没花钱，
+     * 所以必须让用户先跑完退款匹配（或至少确认当前没有可配对的退款），再做这一步。
+     *
+     * 用户显式标为 `VALID` 的记录永远跳过 —— 规则不能推翻用户的判断。
+     */
+    fun detectInvalidTransactions() {
+        val feed = _refundReview.value
+        val mode = demoMode.value
+        if (feed.loading || feed.autoMatching || feed.busyKey != null || feed.detectingInvalid) return
+        if (feed.demoMode != mode) return
+        _refundReview.value = feed.copy(detectingInvalid = true, error = null, message = null)
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    transactionsFor(mode).autoDetectInvalidTransactions()
+                }
+                if (demoMode.value == mode) {
+                    _refundReview.value = _refundReview.value.copy(
+                        detectingInvalid = false,
+                        message = result.summary(),
+                        invalidCount = transactionsFor(mode).countInvalidTransactions(),
+                    )
+                    recordMaintenance("无效交易", result.summary())
+                    // 列表/汇总/统计都吃 _viewOptions，不需要额外失效：只要数据变了，
+                    // Room 的 Flow 会自动重算（无效交易对「全部」模式也改变汇总口径）。
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (demoMode.value == mode) {
+                    _refundReview.value = _refundReview.value.copy(
+                        detectingInvalid = false,
+                        error = error.message ?: "识别无效交易失败，请重试",
                     )
                 }
             }
@@ -1823,6 +1882,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 编辑结果被 UI 消费后回到 idle，避免重复触发关闭/提示。 */
     fun clearTransactionEdit() {
         if (_transactionEdit.value !is EditResult.Loading) _transactionEdit.value = EditResult.Idle
+    }
+
+    /**
+     * v0.13.4：用户手工切换一笔交易的「无效交易」标记。
+     *
+     * 与一键识别共用同一条写入路径（`TransactionRepository.setValidity`），
+     * 结果经 [transactionEdit] 回给 UI（成功才关闭弹窗，失败保留原地 —— 审计 P0-07/D-12）。
+     */
+    fun setValidity(eventId: String, decision: InvalidTransactionDecision?) {
+        if (_transactionEdit.value is EditResult.Loading) return
+        val mode = demoMode.value
+        markEditLoading()
+        viewModelScope.launch {
+            try {
+                val repository = transactionsFor(mode)
+                withContext(Dispatchers.IO) { repository.setValidity(eventId, decision) }
+                markEditSuccess(
+                    when (decision) {
+                        InvalidTransactionDecision.INVALID -> "已标为无效交易，不再计入收支"
+                        InvalidTransactionDecision.VALID -> "已确认为有效交易，照常计入收支"
+                        null -> "已恢复为按账单状态计入"
+                    },
+                )
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                markEditError(error.message ?: "保存失败，请重试")
+            }
+        }
     }
 
     private fun markEditLoading() {

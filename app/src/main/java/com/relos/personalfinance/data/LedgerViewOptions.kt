@@ -69,14 +69,47 @@ enum class RefundVisibility(val label: String, val shortLabel: String) {
 }
 
 /**
+ * 「无效交易」在列表 / 笔数 / 汇总 / 统计里的可见性（v0.13.4）。
+ *
+ * 与「本人互转」「退款」同构的三态，而不是一个「隐藏无效」开关：
+ *
+ * - [SHOW_ALL]：全部显示（默认）。被标为无效的记录照常出现在列表里，只是带「无效」标签，
+ *   用户可以随时在详情里改回来 —— 默认隐藏等于让用户无法找回自己误标的东西；
+ * - [HIDE_INVALID]：隐藏无效交易：列表、笔数、汇总卡、统计同时生效；
+ * - [ONLY_INVALID]：只看无效交易（整理页核对用）。
+ */
+enum class ValidityVisibility(val label: String, val shortLabel: String) {
+    SHOW_ALL("显示全部交易", "全部"),
+    HIDE_INVALID("隐藏无效交易", "排除无效"),
+    ONLY_INVALID("只看无效交易", "仅无效"),
+    ;
+
+    /** 传给 SQL 的稳定整数，与 `LedgerSql.VALIDITY_MODE_*` 一一对应。 */
+    val sqlMode: Int
+        get() = when (this) {
+            SHOW_ALL -> 0
+            HIDE_INVALID -> 1
+            ONLY_INVALID -> 2
+        }
+
+    companion object {
+        fun fromIdOrNull(id: String?): ValidityVisibility? = entries.firstOrNull { it.name == id }
+
+        fun fromIdOrDefault(id: String?): ValidityVisibility = fromIdOrNull(id) ?: SHOW_ALL
+    }
+}
+
+/**
  * 交易显示规则的单源状态（审计 §9.1 `LedgerViewOptions`）。
  *
  * 一份实例同时驱动：交易列表、匹配笔数、收支汇总卡、统计页、图表。
- * UI 只能通过 [withSelfTransfer] / [withRefund] 生成新实例，不允许各页面各存一份布尔。
+ * UI 只能通过 [withSelfTransfer] / [withRefund] / [withValidity] 生成新实例，
+ * 不允许各页面各存一份布尔。
  */
 data class LedgerViewOptions(
     val selfTransfer: SelfTransferVisibility = SelfTransferVisibility.ALL,
     val refund: RefundVisibility = RefundVisibility.RAW_ALL,
+    val validity: ValidityVisibility = ValidityVisibility.SHOW_ALL,
 ) {
     /** 供既有 SQL / 汇总器使用的派生布尔（与 [selfTransfer] 永远一致）。 */
     val excludeSelfTransfers: Boolean get() = selfTransfer == SelfTransferVisibility.HIDE
@@ -90,6 +123,12 @@ data class LedgerViewOptions(
     /** 只看退款。 */
     val refundOnly: Boolean get() = refund == RefundVisibility.REFUND_ONLY
 
+    /** 是否隐藏无效交易（v0.13.4）。 */
+    val excludeInvalid: Boolean get() = validity == ValidityVisibility.HIDE_INVALID
+
+    /** 是否只看无效交易（v0.13.4）。 */
+    val invalidOnly: Boolean get() = validity == ValidityVisibility.ONLY_INVALID
+
     /** 是否有任何一条非默认规则（用于「一键重置」按钮的可用态）。 */
     val isDefault: Boolean get() = this == DEFAULT
 
@@ -98,12 +137,18 @@ data class LedgerViewOptions(
         append(selfTransfer.shortLabel)
         append(" · ")
         append(refund.shortLabel)
+        if (validity != ValidityVisibility.SHOW_ALL) {
+            append(" · ")
+            append(validity.shortLabel)
+        }
     }
 
     fun withSelfTransfer(value: SelfTransferVisibility): LedgerViewOptions =
         copy(selfTransfer = value)
 
     fun withRefund(value: RefundVisibility): LedgerViewOptions = copy(refund = value)
+
+    fun withValidity(value: ValidityVisibility): LedgerViewOptions = copy(validity = value)
 
     /**
      * 自适应切换：从 [HIDE] 再点一次互转 Chip 回到 [ALL]，[ONLY] 再点一次也回到 [ALL]。
@@ -115,6 +160,9 @@ data class LedgerViewOptions(
     fun toggleRefund(value: RefundVisibility): LedgerViewOptions =
         copy(refund = if (refund == value) RefundVisibility.RAW_ALL else value)
 
+    fun toggleValidity(value: ValidityVisibility): LedgerViewOptions =
+        copy(validity = if (validity == value) ValidityVisibility.SHOW_ALL else value)
+
     companion object {
         val DEFAULT = LedgerViewOptions()
 
@@ -124,6 +172,7 @@ data class LedgerViewOptions(
             refundId: String?,
             legacyExcludeSelf: Boolean? = null,
             legacyExcludeRefund: Boolean? = null,
+            validityId: String? = null,
         ): LedgerViewOptions {
             val self = SelfTransferVisibility.fromIdOrNull(selfTransferId)
                 ?: when (legacyExcludeSelf) {
@@ -137,7 +186,11 @@ data class LedgerViewOptions(
                     false -> RefundVisibility.RAW_ALL
                     null -> RefundVisibility.RAW_ALL
                 }
-            return LedgerViewOptions(self, refund)
+            return LedgerViewOptions(
+                selfTransfer = self,
+                refund = refund,
+                validity = ValidityVisibility.fromIdOrDefault(validityId),
+            )
         }
     }
 }

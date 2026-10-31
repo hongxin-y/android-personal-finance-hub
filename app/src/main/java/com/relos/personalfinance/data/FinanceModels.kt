@@ -178,6 +178,27 @@ data class EventTransferEntity(
 )
 
 /**
+ * v0.13.4 新增：用户对「无效交易」的手动决定（账单里没有成交、也没有匹配到退款的记录）。
+ *
+ * - 没有行 = 没有决定；系统只会在用户点「一键识别无效交易」时写入 `INVALID`；
+ * - [decision] 只存 [InvalidTransactionDecision.name]（`INVALID` / `VALID`）；
+ * - `VALID` 是显式否定：即使状态是「交易关闭」也照常计入收支，并且不会被下一次
+ *   一键识别重新标成无效（用户判断永远优先于规则）；
+ * - 与 `event_categories` / `event_transfers` 完全独立：标无效不改分类、不改互转标记，
+ *   取消无效也不会删除任何原始记录；
+ * - [reason] 只用于给用户看「为什么这条被判为无效」，不参与任何计算。
+ *
+ * 只有真实存在的事件才允许有这一行（由仓库校验）。
+ */
+@Entity(tableName = "event_validity")
+data class EventValidityEntity(
+    @PrimaryKey val eventId: String,
+    val decision: String,
+    val reason: String = "",
+    val updatedAtEpochMs: Long,
+)
+
+/**
  * 用户把一笔订单拆成多个用途/分类的金额项。
  * 原始事件金额永远保留在 normalized_events，拆分项只有在合计精确相等时才参与统计。
  */
@@ -326,7 +347,44 @@ data class EventWithProvenance(
     val netExpenseDecimal: String? = null,
     /** 已抵扣的退款才有：所属原消费的事件 ID；null = 未匹配退款（沿用当前入账统计）。 */
     val refundParentEventId: String? = null,
+    /**
+     * v0.13.4：用户对「无效交易」的决定，`INVALID` / `VALID`；null = 未决定。
+     *
+     * 只由用户操作写入（一键识别 / 详情切换），判定规则见
+     * `com.relos.personalfinance.data.InvalidTransactionRules`。
+     */
+    val validityDecision: String? = null,
 )
+
+/**
+ * v0.13.4 无效交易候选扫描行：只带判定与展示所需列（不读富投影，避免放大）。
+ */
+data class InvalidCandidateRow(
+    val eventId: String,
+    val providerId: String,
+    val direction: String,
+    val amountDecimal: String,
+    val currency: String,
+    val status: String,
+    val eventType: String,
+    val quality: String,
+    val occurredAtText: String,
+    val nativeId: String?,
+    val documentId: String?,
+    val merchant: String,
+    val product: String,
+    val note: String,
+    val paymentMethod: String,
+    val selfTransferDecision: String?,
+    val transactionType: String,
+    val sourceCategory: String,
+    /** 已确认退款关联的合计（整数分，避免 REAL 小数比较）。 */
+    val linkedRefundMinor: Long = 0L,
+) {
+    /** 已确认退款合计（元）。 */
+    val linkedRefundAmount: java.math.BigDecimal
+        get() = java.math.BigDecimal.valueOf(linkedRefundMinor).movePointLeft(2)
+}
 
 /** 同原生订单号已有事件的语义元组，用于升级前的兼容去重（v1 指纹只含订单号）。 */
 data class ExistingNativeEvent(

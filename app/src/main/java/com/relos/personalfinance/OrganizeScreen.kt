@@ -101,6 +101,8 @@ internal fun OrganizeScreen(
     refundRule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT,
     onSameRuleSelected: (SameTransactionAutoMatchRule) -> Unit = {},
     onRefundRuleSelected: (RefundAutoMatchRule) -> Unit = {},
+    /** v0.13.4：退款匹配页的「一键识别无效交易」。 */
+    onDetectInvalid: () -> Unit = {},
 ) {
     var mode by rememberSaveable { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
     Column(Modifier.fillMaxSize()) {
@@ -151,6 +153,7 @@ internal fun OrganizeScreen(
                 onRuleSelected = onRefundRuleSelected,
                 onConfirmAll = onConfirmAllRefunds,
                 onUnlinkMatch = onUnlinkRefund,
+                onDetectInvalid = onDetectInvalid,
             )
         }
     }
@@ -204,6 +207,23 @@ private fun SameTransactionReviewScreen(
     var confirmAllDialog by remember { mutableStateOf(false) }
     var resetRuleDialog by remember { mutableStateOf(false) }
     var rulesExpanded by rememberSaveable { mutableStateOf(false) }
+    // v0.13.4（反馈之二）：已匹配列表的搜索与排序。
+    var query by rememberSaveable { mutableStateOf("") }
+    var sort by rememberSaveable { mutableStateOf(OrganizeSort.TIME_DESC) }
+    val matchedPairs = remember(feed.pairs, query, sort) {
+        val filtered = feed.pairs.filter { pair ->
+            OrganizeSearch.matches(
+                query,
+                OrganizeSearch.fieldsOf(pair.wallet, pair.bank) + pair.reasons,
+            )
+        }
+        OrganizeSearch.sort(
+            filtered,
+            sort,
+            occurredAt = { pair -> OrganizeSearch.newest(listOf(pair.wallet, pair.bank))?.occurredAtText.orEmpty() },
+            amount = { pair -> OrganizeSearch.newest(listOf(pair.wallet, pair.bank))?.amountDecimal.orEmpty() },
+        )
+    }
     LazyColumn(
         Modifier.fillMaxSize().testTag("same-transaction-review"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
@@ -278,6 +298,21 @@ private fun SameTransactionReviewScreen(
         }
         if (feed.pairs.isNotEmpty()) {
             item {
+                OrganizeSearchBar(
+                    query = query,
+                    onQuery = { query = it },
+                    sort = sort,
+                    onSort = { sort = it },
+                    placeholder = "搜索商户、商品、订单号或金额",
+                    tag = "same-search",
+                    resultLabel = if (query.isBlank()) {
+                        "共 ${feed.pairs.size} 组已匹配 · 按${sort.label}排列"
+                    } else {
+                        "匹配 「$query」 的 ${matchedPairs.size} / ${feed.pairs.size} 组"
+                    },
+                )
+            }
+            item {
                 Row(
                     Modifier.fillMaxWidth().testTag("same-matched-toggle")
                         .clickable { matchedExpanded = !matchedExpanded }
@@ -289,7 +324,17 @@ private fun SameTransactionReviewScreen(
                 }
             }
             if (matchedExpanded) {
-                items(feed.pairs, key = { it.linkId }) { pair ->
+                if (matchedPairs.isEmpty()) {
+                    item {
+                        Text(
+                            "没有匹配「$query」的已匹配记录。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("same-search-empty"),
+                        )
+                    }
+                }
+                items(matchedPairs, key = { it.linkId }) { pair ->
                     MatchedPairCard(pair, enabled = !feed.busy, onUnlink = onUnlink)
                 }
             }

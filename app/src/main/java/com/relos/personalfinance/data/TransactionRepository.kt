@@ -282,6 +282,106 @@ class TransactionRepository(
     fun observeSplits(eventId: String): Flow<List<EventAmountSplitEntity>> =
         database.dao().observeSplitsFlow(eventId)
 
+    // ------------------------------------------- v0.13.4 无效交易（event_validity）
+
+    /** 无效交易判定结果的实时投影（标/取消后列表、笔数、汇总、统计同时刷新）。 */
+    fun observeValidity(): Flow<List<EventValidityEntity>> = database.dao().eventValidityFlow()
+
+    /**
+     * 用户显式设置一笔交易的有效性决定（`INVALID` / `VALID`；null = 清除，回到默认计入）。
+     *
+     * 只写 `event_validity` 一行：不改任何原始事件字段、不动分类、不动互转标记、不动关联。
+     */
+    suspend fun setValidity(
+        eventId: String,
+        decision: InvalidTransactionDecision?,
+        reason: String = "",
+    ): Unit = withContext(Dispatchers.IO) {
+        val dao = database.dao()
+        if (decision == null) {
+            dao.deleteEventValidity(eventId)
+            return@withContext
+        }
+        if (dao.eventExists(eventId) <= 0) {
+            throw ReconciliationException("找不到这笔交易，可能已被删除；请刷新列表后重试")
+        }
+        dao.upsertEventValidity(
+            EventValidityEntity(
+                eventId = eventId,
+                decision = decision.name,
+                reason = reason.take(120),
+                updatedAtEpochMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    /**
+     * 一键识别无效交易：找出「状态未成交 + 支出 + 没有匹配到退款」的记录并标记为无效。
+     *
+     * 用户口径（反馈原文）：**退款匹配不到的交易关闭才算无效**，所以这里：
+     * 1. 只处理 `InvalidTransactionRules.isCandidate` 为真的记录（未成交状态、非退款/转账语义）；
+     * 2. 跳过已确认退款关联覆盖的记录（它们已经在净额口径里抵扣掉了，再标无效会重复扣减）；
+     * 3. 永远不覆盖用户已有的决定：已经是 `INVALID` 的跳过，`VALID` 的绝不改写；
+     * 4. 不删任何记录、不复核原始字段，只是写一行 `event_validity`。
+     *
+     * @return 本次新标为无效的条数与跳过（已被用户否认为有效）的条数。
+     */
+    suspend fun autoDetectInvalidTransactions(): InvalidDetectionResult = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val dao = database.dao()
+            val decisions = dao.allEventValidity().associate { it.eventId to it.decision }
+            val candidates = dao.invalidCandidateRows(INVALID_SCAN_LIMIT)
+            var marked = 0
+            var skipped = 0
+            var linkedRefunds = 0
+            val now = System.currentTimeMillis()
+            for (row in candidates) {
+                val candidate = InvalidTransactionRules.isCandidate(
+                    direction = row.direction,
+                    status = row.status,
+                    eventType = row.eventType,
+                    merchant = row.merchant,
+                    product = row.product,
+                    transactionType = row.transactionType,
+                    sourceCategory = row.sourceCategory,
+                )
+                if (!candidate) continue
+                if (!InvalidTransactionRules.isUnmatchedClosedPayment(candidate, row.linkedRefundAmount)) {
+                    linkedRefunds++
+                    continue
+                }
+                when (InvalidTransactionDecision.fromIdOrNull(decisions[row.eventId])) {
+                    InvalidTransactionDecision.INVALID -> continue
+                    InvalidTransactionDecision.VALID -> { skipped++; continue }
+                    null -> Unit
+                }
+                dao.upsertEventValidity(
+                    EventValidityEntity(
+                        eventId = row.eventId,
+                        decision = InvalidTransactionDecision.INVALID.name,
+                        reason = "状态「${row.status.trim()}」且没有匹配到退款",
+                        updatedAtEpochMs = now,
+                    ),
+                )
+                marked++
+            }
+            InvalidDetectionResult(
+                markedCount = marked,
+                skippedValidCount = skipped,
+                linkedRefundCount = linkedRefunds,
+            )
+        }
+    }
+
+    /**
+     * v0.13.4：当前库内已标为「无效交易」的笔数（界面状态行与维护记录共用）。
+     *
+     * 只数 `event_validity.decision = 'INVALID'` 的行，统计「用户显式否认」的那部分不算进来。
+     */
+    suspend fun countInvalidTransactions(): Int = withContext(Dispatchers.IO) {
+        database.dao().countEventValidity(InvalidTransactionDecision.INVALID.name)
+    }
+
     /**
      * 修复旧版本已经落库、但支付宝把明确语义写成 UNKNOWN + NEEDS_REVIEW 的记录。
      * 只使用当前事件已有的结构化字段，不改金额、时间、订单号或用户标签。
@@ -466,6 +566,10 @@ class TransactionRepository(
         excludeReconciledRefunds: Boolean = false,
         /** 审计 §9.1：只看已匹配退款（与 [excludeReconciledRefunds] 互斥，断言在 SQL 谓词里）。 */
         refundOnly: Boolean = false,
+        /** v0.13.4：`false` = 无效交易也计入（默认）；`true` = 排除被标为无效的交易。 */
+        excludeInvalid: Boolean = false,
+        /** v0.13.4：只看被标为无效的交易（与 [excludeInvalid] 互斥，后者优先为 false）。 */
+        invalidOnly: Boolean = false,
     ): Flow<TransactionSummary> {
         val dao = database.dao()
         val trimmed = search.trim()
@@ -475,6 +579,7 @@ class TransactionRepository(
             excludeReconciledRefunds -> RefundVisibility.NET_FOLD.sqlMode
             else -> RefundVisibility.RAW_ALL.sqlMode
         }
+        val validityMode = validityModeOf(excludeInvalid, invalidOnly)
         // 商户筛选统一在这里归一化：空白一律视为「不筛选」，避免 `'   '` 变成匹配不到任何记录的条件。
         val merchantFilter = merchant?.trim()?.takeUnless { it.isEmpty() }
         val dateFilter = dateFrom?.trim()?.takeUnless { it.isEmpty() }
@@ -484,13 +589,13 @@ class TransactionRepository(
             dao.reconciledSummaryRowsFlow(
                 providerId, categoryId, month, trimmed,
                 merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
-                false, refundVisibility,
+                false, refundVisibility, validityMode,
             ),
             dao.refundLinkRowsFlow(),
             dao.reconciledSourceCountFlow(
                 providerId, categoryId, month, trimmed,
                 merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
-                false, refundVisibility,
+                false, refundVisibility, validityMode,
             ),
         ) { rows, refunds, deduplicatedSources -> SummaryInput(rows, refunds, deduplicatedSources) }
             .map { input ->
@@ -544,6 +649,10 @@ class TransactionRepository(
         selfTransferOnly: Boolean = false,
         excludeReconciledRefunds: Boolean = false,
         refundOnly: Boolean = false,
+        /** v0.13.4：`false` = 无效交易也计入（默认）；`true` = 排除被标为无效的交易。 */
+        excludeInvalid: Boolean = false,
+        /** v0.13.4：只看被标为无效的交易。 */
+        invalidOnly: Boolean = false,
     ): Flow<StatisticsSnapshot> {
         val dao = database.dao()
         val refundVisibility = when {
@@ -560,6 +669,7 @@ class TransactionRepository(
                 // 排除逻辑统一由 StatisticsCalculator 按同一个口径执行。
                 false,
                 refundVisibility,
+                validityModeOf(excludeInvalid, invalidOnly),
             ),
             dao.refundLinkRowsFlow(),
             dao.observeAllSplitsFlow(),
@@ -604,6 +714,10 @@ class TransactionRepository(
         sort: String = "TIME_DESC",
         /** 审计 §9.1：只看已匹配退款（与 [excludeReconciledRefunds] 互斥）。 */
         refundOnly: Boolean = false,
+        /** v0.13.4：`false` = 无效交易也显示（默认）；`true` = 排除被标为无效的交易。 */
+        excludeInvalid: Boolean = false,
+        /** v0.13.4：只看被标为无效的交易。 */
+        invalidOnly: Boolean = false,
     ): Flow<List<EventWithProvenance>> =
         database.dao()
             .reconciledTransactionsFlow(
@@ -616,6 +730,7 @@ class TransactionRepository(
                 excludeSelfTransfers,
                 refundVisibilityOf(excludeReconciledRefunds, refundOnly),
                 sort,
+                validityModeOf(excludeInvalid, invalidOnly),
             )
             .map { rows -> withRefundProjection(rows) }
             .flowOn(Dispatchers.IO)
@@ -634,6 +749,10 @@ class TransactionRepository(
         excludeSelfTransfers: Boolean = false,
         excludeReconciledRefunds: Boolean = false,
         refundOnly: Boolean = false,
+        /** v0.13.4：`false` = 无效交易也计入（默认）；`true` = 排除被标为无效的交易。 */
+        excludeInvalid: Boolean = false,
+        /** v0.13.4：只看被标为无效的交易。 */
+        invalidOnly: Boolean = false,
     ): Flow<Int> =
         database.dao()
             .reconciledMatchingCountFlow(
@@ -645,6 +764,7 @@ class TransactionRepository(
                 selfTransferOnly,
                 excludeSelfTransfers,
                 refundVisibilityOf(excludeReconciledRefunds, refundOnly),
+                validityModeOf(excludeInvalid, invalidOnly),
             )
             .flowOn(Dispatchers.IO)
 
@@ -657,6 +777,17 @@ class TransactionRepository(
         refundOnly -> RefundVisibility.REFUND_ONLY.sqlMode
         foldRefunds -> RefundVisibility.NET_FOLD.sqlMode
         else -> RefundVisibility.RAW_ALL.sqlMode
+    }
+
+    /**
+     * v0.13.4：无效交易可见性 → SQL 稳定整数（0 全部 / 1 排除无效 / 2 只看无效）。
+     *
+     * 「只看无效」优先：它本身就是「排除有效」的另一面，同时传两个布尔时按更具体的那个走。
+     */
+    private fun validityModeOf(excludeInvalid: Boolean, invalidOnly: Boolean): Int = when {
+        invalidOnly -> VALIDITY_MODE_ONLY_INVALID
+        excludeInvalid -> VALIDITY_MODE_EXCLUDE_INVALID
+        else -> VALIDITY_MODE_ALL
     }
 
     /**
@@ -901,5 +1032,10 @@ class TransactionRepository(
          * 2000 条展示上限也不会触发 `too many SQL variables`。
          */
         const val REFUND_LOOKUP_BATCH = 400
+
+        /**
+         * v0.13.4：无效交易一键识别扫描上限（与整理页其它候选扫描保持一致）。
+         */
+        const val INVALID_SCAN_LIMIT = 5_000
     }
 }

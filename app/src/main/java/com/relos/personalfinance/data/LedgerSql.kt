@@ -10,7 +10,8 @@ package com.relos.personalfinance.data
  * - 别名约定：外层事件必须写作 `e`；
  * - 参数约定：`providerId` / `categoryId` / `month` / `search` / `merchant` /
  *   `direction` / `dateFrom` / `dateTo` / `refundVisibility`（Int，见
- *   [RefundVisibility.sqlMode]）/ `selfTransferOnly` / `excludeSelfTransfers`。
+ *   [RefundVisibility.sqlMode]）/ `selfTransferOnly` / `excludeSelfTransfers` /
+ *   `excludeInvalid`（Int 0/1，见 [VALIDITY_MODES]）。
  *
  * **禁止**在 Kotlin 展示层再叠加一层过滤：`LIMIT` 之后过滤会让「前 200 笔全被隐藏」
  * 时无法继续加载（P0-10）。
@@ -22,7 +23,19 @@ internal const val LEDGER_EVENT_JOINS: String = """
         LEFT JOIN event_transfers t ON t.eventId = e.eventId
         LEFT JOIN event_links sl ON sl.kind = 'SAME_TRANSACTION' AND sl.primaryEventId = e.eventId
         LEFT JOIN normalized_events fp ON fp.eventId = sl.secondaryEventId
+        LEFT JOIN event_validity iv ON iv.eventId = e.eventId
 """
+
+/**
+ * 无效交易可见性（v0.13.4）。
+ *
+ * `excludeInvalid = 0`：全部显示（默认，含被标为无效的记录，让用户找回）；
+ * `excludeInvalid = 1`：只显示有效记录；
+ * `excludeInvalid = 2`：只看被标为无效的记录（配合「退款匹配」页的核对）。
+ */
+internal const val VALIDITY_MODE_ALL: Int = 0
+internal const val VALIDITY_MODE_EXCLUDE_INVALID: Int = 1
+internal const val VALIDITY_MODE_ONLY_INVALID: Int = 2
 
 /**
  * 本人互转识别（手动决定优先，未决定时才看摘要语义）。
@@ -138,6 +151,11 @@ internal const val LEDGER_EVENT_FILTER: String = """
           AND (
                :excludeSelfTransfers = 0 OR NOT ($LEDGER_SELF_TRANSFER_MATCH)
           )
+          AND (
+               :excludeInvalid = 0
+               OR (:excludeInvalid = 1 AND COALESCE(iv.decision, '') <> 'INVALID')
+               OR (:excludeInvalid = 2 AND COALESCE(iv.decision, '') = 'INVALID')
+          )
           AND (:excludeSelfTransfers = 0 OR NOT (
                COALESCE(t.decision, '') = '' AND
                instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '基金') > 0 AND
@@ -179,7 +197,8 @@ internal const val LEDGER_LIST_SELECT: String = """
                fp.providerId AS fundingProviderId, fp.eventId AS fundingEventId,
                sl.linkId AS sameTransactionLinkId,
                '0.00' AS refundTotalDecimal, NULL AS netExpenseDecimal,
-               NULL AS refundParentEventId
+               NULL AS refundParentEventId,
+               iv.decision AS validityDecision
 """
 
 /** 汇总投影（紧凑字段，避免把富文本全部读进内存）。 */
@@ -192,7 +211,8 @@ internal const val LEDGER_SUMMARY_SELECT: String = """
                e.merchant AS merchant, e.product AS product, e.note AS note,
                e.transactionType AS transactionType, e.sourceCategory AS sourceCategory,
                e.paymentMethod AS paymentMethod,
-               COALESCE(m.categoryId, e.suggestedCategory) AS effectiveCategory
+               COALESCE(m.categoryId, e.suggestedCategory) AS effectiveCategory,
+               iv.decision AS validityDecision
 """
 
 /** 「同一笔交易」的银行影子不进入常规列表/统计，只进独立参考计数。 */

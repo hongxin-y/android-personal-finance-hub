@@ -115,7 +115,9 @@ class AppNavigationTest {
     @Test
     fun selfTransferMarkPersistsAndCheckboxExcludesOnlyTheMarkedFlow() {
         val vm = enterDemo()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("演示商户F（虚构）", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        // 列表按时间倒序，演示商户F（2026-10-06）是第一行；Robolectric 窗口很矮，需要先让
+        // LazyColumn 完成首次测量再断言，否则行节点还没组合出来。
+        compose.onNodeWithTag("transaction-list").performScrollToNode(hasText("演示商户F（虚构）", substring = true))
         val visibleBefore = vm.transactions.value.matchingCount
         compose.onNodeWithContentDescription("修改本人互转标记：演示商户F（虚构）").performScrollTo().performClick()
         compose.onNodeWithText("确认为本人账户互转").performClick()

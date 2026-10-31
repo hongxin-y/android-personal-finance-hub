@@ -97,6 +97,9 @@ import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.LedgerViewOptions
 import com.relos.personalfinance.data.RefundVisibility
 import com.relos.personalfinance.data.SelfTransferVisibility
+import com.relos.personalfinance.data.ValidityVisibility
+import com.relos.personalfinance.data.InvalidTransactionRules
+import com.relos.personalfinance.data.InvalidTransactionDecision
 import com.relos.personalfinance.data.TransactionSummary
 import com.relos.personalfinance.data.SelfTransferProjection
 import com.relos.personalfinance.data.SelfTransferRules
@@ -445,6 +448,10 @@ internal fun TransactionsScreen(
             options = displayedOptions,
             onSelfTransfer = ::applySelfTransfer,
             onRefund = ::applyRefundVisibility,
+            onValidity = { next ->
+                // 与上面两行同源：只写单源状态，不再回调任何旧布尔。
+                onViewOptions(displayedOptions.withValidity(next))
+            },
             modifier = Modifier.padding(horizontal = 20.dp),
         )
         // ── 段 4：所有跳转/筛选条件都在明细页显式显示；尤其是从统计页点分类进入后，
@@ -863,6 +870,7 @@ internal fun VisibilityRulesRow(
     options: LedgerViewOptions,
     onSelfTransfer: (SelfTransferVisibility) -> Unit,
     onRefund: (RefundVisibility) -> Unit,
+    onValidity: (ValidityVisibility) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -918,6 +926,32 @@ internal fun VisibilityRulesRow(
                 selected = options.refund == RefundVisibility.REFUND_ONLY,
                 testTag = "view-refund-only",
                 onClick = { onRefund(RefundVisibility.REFUND_ONLY) },
+            )
+        }
+        // v0.13.4：无效交易（状态未成交且没匹配到退款）的可见性。
+        // 与上面两行同构的单选三态；默认「全部」—— 用户自己标错时还能在列表里找回来改。
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            RuleLabel("无效交易")
+            RuleChip(
+                label = "全部",
+                selected = options.validity == ValidityVisibility.SHOW_ALL,
+                testTag = "view-validity-all",
+                onClick = { onValidity(ValidityVisibility.SHOW_ALL) },
+            )
+            RuleChip(
+                label = "排除",
+                selected = options.validity == ValidityVisibility.HIDE_INVALID,
+                testTag = "view-validity-hide",
+                contentDescription = "统计排除无效交易",
+                toggle = true,
+                onClick = { onValidity(ValidityVisibility.HIDE_INVALID) },
+            )
+            RuleChip(
+                label = "仅看",
+                selected = options.validity == ValidityVisibility.ONLY_INVALID,
+                testTag = "view-validity-only",
+                contentDescription = "只看被标为无效的交易",
+                onClick = { onValidity(ValidityVisibility.ONLY_INVALID) },
             )
         }
     }
@@ -1076,6 +1110,20 @@ private fun TransactionRow(
                         }
                         Text(reviewLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
                     }
+                    // v0.13.4：被一键识别（或用户手工）标为无效的交易必须在列表里看得见，
+                    // 否则「排除无效」打开后用户无从核对到底排除了什么。
+                    if (InvalidTransactionRules.isInvalid(event.validityDecision)) {
+                        Text(
+                            "无效交易",
+                            Modifier
+                                .testTag("row-invalid-badge:${event.eventId}")
+                                .background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(7.dp))
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                                .semantics { contentDescription = "这笔交易被标为无效，不计入收支" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
                     Text(TransactionPresentation.sourceLabel(event), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -1157,6 +1205,10 @@ internal fun TransactionDetailsSheet(
     existingSplits: List<EventAmountSplitEntity> = emptyList(),
     /** v0.6 打开分类拆分编辑（为空时只在存在拆分项时提示、不提供入口）。 */
     onEditSplit: (() -> Unit)? = null,
+    /** v0.13.4：把「无效交易」标记翻转（有效 ⇄ 无效），用户判断优先于自动规则。 */
+    onToggleInvalid: () -> Unit = {},
+    /** v0.13.4：清除人工决定，回到「按账单状态计入」。 */
+    onClearInvalid: () -> Unit = {},
 ) {
     ProtoSheet(
         scope = ProtoSheetScope(onDismiss = onDismiss),
@@ -1215,6 +1267,36 @@ internal fun TransactionDetailsSheet(
         if (event.sourceCategory.isNotBlank()) DetailLine("账单分类", event.sourceCategory)
         if (event.quality == DataQuality.NEEDS_REVIEW.name) {
             Text("原始复核标记保留。若为退款，可先确认退款与付款关系；修改用途分类不会改变原始收支或自动删除记录。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        // v0.13.4：无效交易。只有"状态未成交"的记录才会被一键识别命中；这里同时给出
+        // 手工改回的入口，用户判断永远优先于规则。
+        DetailLine(
+            "有效性",
+            when (event.validityDecision) {
+                InvalidTransactionDecision.INVALID.name -> "已标为无效 · 不计入收支"
+                InvalidTransactionDecision.VALID.name -> "已确认为有效 · 照常计入"
+                else -> if (InvalidTransactionRules.isNotCompletedStatus(event.status)) {
+                    "账单状态「${event.status.trim()}」，未匹配退款时会判为无效"
+                } else {
+                    "按账单状态计入收支"
+                }
+            },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            PButtonSecondary(
+                onClick = onToggleInvalid,
+                modifier = Modifier.weight(1f).testTag("detail-toggle-invalid"),
+            ) {
+                Text(
+                    if (InvalidTransactionRules.isInvalid(event.validityDecision)) "改回有效交易" else "标为无效交易",
+                )
+            }
+            if (event.validityDecision != null) {
+                PButtonQuiet(onClick = onClearInvalid, modifier = Modifier.testTag("detail-clear-invalid")) {
+                    Text("恢复自动")
+                }
+            }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text("编辑这笔交易", style = MaterialTheme.typography.titleSmall)

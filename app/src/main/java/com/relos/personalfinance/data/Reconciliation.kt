@@ -618,6 +618,22 @@ object ReconciliationRules {
     fun mentionsRefund(row: TransactionSummaryRow): Boolean =
         row.status.contains("退款") || row.eventType == RefundRecognition.REFUND_TYPE ||
             row.direction == "IN" && row.status.contains("退")
+
+    /**
+     * v0.13.5：支付宝订单根号 —— 原单号即根号，退款流水是 `根号_退款流水号`。
+     *
+     * 个别导出形如 `根号_流水_advance` 或 `根号_refund-UUID`，因此只取第一段。
+     * 空号返回空串（调用方据此跳过索引，绝不把「双方都没有单号」当成同一笔）。
+     */
+    fun refundOrderRoot(nativeId: String?): String =
+        nativeId?.trim()?.takeIf { it.isNotEmpty() }?.substringBefore('_')?.trim().orEmpty()
+
+    /** 两笔记录的订单根号是否相同（双方都必须有单号）。 */
+    fun isExactRefundOrderPair(payment: LinkCandidateRow, refund: LinkCandidateRow): Boolean {
+        val paymentRoot = refundOrderRoot(payment.nativeId)
+        val refundRoot = refundOrderRoot(refund.nativeId)
+        return paymentRoot.isNotEmpty() && paymentRoot == refundRoot
+    }
 }
 
 /**
@@ -1078,6 +1094,12 @@ class ReconciliationRepository(
 
         if (anchors.isEmpty()) return RefundPlan(emptyList(), emptyMap(), refundedByParent)
 
+        // v0.13.5 修复「支付宝退款漏配」的根因：
+        // 支付宝导出把卖家名永久脱敏成 `zo**9` / `tb**2`，而 normalizedMerchant 会大小写折叠，
+        // 于是不同店铺的脱敏名会撞成同一个字符串。修复前只有「标准店名命中」才会往下走，
+        // 脱敏名之间对不上时，真正的强证据（订单号根号 + 金额 + 时间）根本没有机会被检查，
+        // 结果就是 2026-04-26 ¥11.80 这类「交易关闭 + 全额退款」永远停在待匹配。
+        // 现在额外建一份「订单根号 → 原消费」索引，并用 OR 语义的精确订单判定兜底。
         val payments = compact
             .asSequence()
             .filter { it.direction == "OUT" }
@@ -1087,12 +1109,28 @@ class ReconciliationRepository(
                 ReconciliationRules.refundParentAmount(ReconciliationRules.rowOf(it), allowNeedsReview = true) != null
                     || (it.direction == "OUT" && it.status.contains("关闭") && !it.nativeId.isNullOrBlank())
             }
+            .toList()
+
+        val paymentsByKey = payments
             .mapNotNull { row ->
                 val store = RefundRecognition.normalizedMerchant(row)
                 if (store.isEmpty()) {
                     null
                 } else {
                     PaymentKey(row.providerId, row.currency.trim().uppercase(Locale.ROOT), store) to row
+                }
+            }
+            .groupBy({ it.first }, { it.second })
+
+        // 订单根号索引：支付宝原单号是基础号，退款流水在其后追加 `_退款流水号`。
+        // 这是唯一不受商户名脱敏影响的硬证据，因此单独成一张表、与店名命中互为补充。
+        val paymentsByOrderRoot = payments
+            .mapNotNull { row ->
+                val root = ReconciliationRules.refundOrderRoot(row.nativeId)
+                if (root.isEmpty()) {
+                    null
+                } else {
+                    OrderKey(row.providerId, row.currency.trim().uppercase(Locale.ROOT), root) to row
                 }
             }
             .groupBy({ it.first }, { it.second })
@@ -1105,12 +1143,29 @@ class ReconciliationRepository(
                 ?: continue
             val anchorInstant = ReconciliationRules.instant(anchor.occurredAtText) ?: continue
             val anchorStore = RefundRecognition.normalizedMerchant(anchor)
-            if (anchorStore.isEmpty()) continue
-            val key = PaymentKey(anchor.providerId, anchor.currency.trim().uppercase(Locale.ROOT), anchorStore)
-            val candidates = payments[key] ?: continue
+            // 两条独立路径取并集：同店名（原有规则）+ 同订单根号（v0.13.5 新增）。
+            // 任一路径都可能为空，不能因为店名为空或原名查不到就直接放弃这笔退款。
+            val orderRoot = ReconciliationRules.refundOrderRoot(anchor.nativeId)
+            val storeCandidates = if (anchorStore.isEmpty()) {
+                emptyList()
+            } else {
+                paymentsByKey[
+                    PaymentKey(anchor.providerId, anchor.currency.trim().uppercase(Locale.ROOT), anchorStore),
+                ].orEmpty()
+            }
+            val orderCandidates = if (orderRoot.isEmpty()) {
+                emptyList()
+            } else {
+                paymentsByOrderRoot[
+                    OrderKey(anchor.providerId, anchor.currency.trim().uppercase(Locale.ROOT), orderRoot),
+                ].orEmpty()
+            }
+            val candidates = (storeCandidates + orderCandidates).distinctBy { it.eventId }
+            if (candidates.isEmpty()) continue
             val perAnchor = ArrayList<ScoredSuggestion>()
             for (payment in candidates) {
                 if (payment.eventId == anchor.eventId) continue
+                val exactOrder = ReconciliationRules.isExactRefundOrderPair(payment, anchor)
                 val paymentAmount = ReconciliationRules.refundParentAmount(
                     ReconciliationRules.rowOf(payment),
                     allowNeedsReview = true,
@@ -1127,10 +1182,17 @@ class ReconciliationRepository(
                 if (anchorAmount.compareTo(paymentAmount) == 0) score += 100
                 if (anchorInstant.date == paymentInstant.date) score += 20
                 if (RefundRecognition.isRefund(anchor)) score += 5
+                // 同订单根号是最硬的证据：商户名脱敏、日期跨天都不影响，优先级高于同店名。
+                if (exactOrder) score += 1000
                 perAnchor += ScoredSuggestion(
                     payment = payment,
                     anchor = anchor,
-                    reasons = reasons,
+                    reasons = if (exactOrder) {
+                        listOf("订单号同一笔：${ReconciliationRules.refundOrderRoot(payment.nativeId)}（退款流水号另加）") +
+                            reasons
+                    } else {
+                        reasons
+                    },
                     score = score,
                     anchorInstant = anchorInstant,
                     paymentInstant = paymentInstant,
@@ -1150,6 +1212,13 @@ class ReconciliationRepository(
 
     private fun refundTimeDistance(suggestion: ScoredSuggestion): Long =
         abs(suggestion.anchorInstant.epochMillis - suggestion.paymentInstant.epochMillis)
+
+    /**
+     * v0.13.5：按订单根号索引原消费时的键。
+     *
+     * 与 [PaymentKey] 的区别在于「商户」→「订单根号」，是**不受商户名脱敏影响**的硬证据。
+     */
+    private data class OrderKey(val providerId: String, val currency: String, val orderRoot: String)
 
     /** 全局建议的理由：只复述真实存在的线索（标准店名/金额/日期/状态/复核提示）。 */
     private fun suggestionReasons(

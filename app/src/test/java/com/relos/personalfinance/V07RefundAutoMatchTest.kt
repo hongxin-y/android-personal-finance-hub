@@ -9,6 +9,7 @@ import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.NormalizedEventEntity
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.ReconciliationRepository
+import com.relos.personalfinance.data.ReconciliationRules
 import com.relos.personalfinance.data.RefundAutoRanking
 import com.relos.personalfinance.data.RefundCandidateRank
 import com.relos.personalfinance.data.TransactionCategory
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -268,6 +270,68 @@ class V07RefundAutoMatchTest {
         assertEquals(0, result.skippedConflicts)
         assertEquals(payment.eventId, db.dao().allEventLinks().single().primaryEventId)
         assertEquals(refund.eventId, db.dao().allEventLinks().single().secondaryEventId)
+    }
+
+    @Test
+    fun maskedMerchantNameStillMatchesByOrderRoot() = runBlocking {
+        // v0.13.5 真实案例（2026-04-26 ¥11.80）：支付宝导出里商户名被永久脱敏成 `zo**9`，
+        // 商品名也不同（退款行带「退款-」前缀 + 长标题），同店名/同金额候选本来对不上；
+        // 唯一稳定证据是订单根号。修复前这类退款会一直停在「待匹配」。
+        val payment = payment(
+            "pay-masked",
+            "11.80",
+            "zo**9",
+            "2026-04-26 23:24:40",
+        ).copy(
+            status = "交易关闭",
+            nativeId = "2026042623001114281447164202",
+            product = "114184新品玫瑰珠帘点丝线水溶花刺绣花立体花洋装Lolita配饰辅料",
+        )
+        val refund = refund(
+            "refund-masked",
+            "11.80",
+            "zo**9",
+            "2026-04-26 23:27:08",
+        ).copy(
+            nativeId = "2026042623001114281447164202_5112584569294006805",
+            product = "退款-114184新品玫瑰珠帘点丝线水溶花刺绣花立体花洋装Lolita配饰辅料",
+        )
+        insert(payment, refund)
+
+        val result = reconciliation.autoMatchRefunds()
+
+        assertEquals(1, result.matchedPairs)
+        assertEquals(payment.eventId, db.dao().allEventLinks().single().primaryEventId)
+        assertEquals(refund.eventId, db.dao().allEventLinks().single().secondaryEventId)
+        // 匹配之后这两笔都不该再被「一键识别无效」当成没花钱的订单。
+        val detection = transactions.autoDetectInvalidTransactions()
+        assertEquals(0, detection.markedCount)
+        assertEquals(0, transactions.countInvalidTransactions())
+    }
+
+    @Test
+    fun refundWithDifferentOrderRootIsNotMatchedToClosedPayment() = runBlocking {
+        // 订单根号是硬证据：根号不同、只有店名和金额相同，不能判定为同一笔。
+        // 原来「同店名 + 同金额」会把它配上去，这里确认脱敏名相等但订单号不同时仍然不配。
+        val payment = payment("pay-root-a", "11.80", "zo**9", "2026-04-26 23:24:40").copy(
+            status = "交易关闭",
+            nativeId = "2026042623001114281447164202",
+        )
+        val other = refund("refund-root-b", "11.80", "zo**9", "2026-04-26 23:27:08").copy(
+            nativeId = "2026042623001114281499999999_5112584569294006805",
+        )
+        insert(payment, other)
+
+        reconciliation.autoMatchRefunds()
+
+        // 同店名同金额仍可按既有规则成为候选（保持原行为），但绝不能被判定为「订单号同一笔」。
+        val rows = db.dao().compactRows(10)
+        assertFalse(
+            ReconciliationRules.isExactRefundOrderPair(
+                rows.first { it.eventId == payment.eventId },
+                rows.first { it.eventId == other.eventId },
+            ),
+        )
     }
 
     @Test

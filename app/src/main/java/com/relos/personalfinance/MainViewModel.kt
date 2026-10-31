@@ -1552,6 +1552,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * v0.13.13：重建退款关联 —— 先清掉已有退款关联，再按当前规则重配，然后清理无效订单。
+     *
+     * 与 [autoMatchRefunds] 的区别：那个只处理「还没关联」的退款；如果旧版本把某笔退款
+     * 配到了错误的原消费，它永远不会再被处理（用户看到的就是「点了还是没匹配到」）。
+     */
+    fun rebuildRefundLinks(rule: RefundAutoMatchRule = _refundRule.value) {
+        val feed = _refundReview.value
+        val mode = demoMode.value
+        if (feed.loading || feed.autoMatching || feed.busyKey != null || feed.demoMode != mode) return
+        _refundReview.value = feed.copy(autoMatching = true, error = null, message = null)
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    reconciliationFor(mode).rebuildRefundLinks(rule)
+                }
+                val invalid = withContext(Dispatchers.IO) {
+                    val detected = transactionsFor(mode).autoDetectInvalidTransactions()
+                    detected to transactionsFor(mode).countInvalidTransactions()
+                }
+                if (demoMode.value == mode) {
+                    val message = buildString {
+                        append("已清掉 ${result.removedLinks} 条旧退款关联，重新匹配上 ${result.matched.matchedPairs} 组")
+                        if (result.matched.ambiguousRefunds > 0) append("；${result.matched.ambiguousRefunds} 笔候选不唯一/金额不同/额度冲突，保留待核对")
+                        if (result.matched.unmatchedRefunds > 0) append("；${result.matched.unmatchedRefunds} 笔没有可匹配付款")
+                        if (invalid.first.markedCount > 0) {
+                            append("。同时把 ${invalid.first.markedCount} 笔未成交且没有匹配到退款的记录标为无效交易")
+                        }
+                    }
+                    _refundReview.value = _refundReview.value.copy(
+                        autoMatching = false,
+                        invalidCount = invalid.second,
+                    )
+                    refreshRefundSuggestions(message)
+                    refreshSameTransactions()
+                    recordMaintenance("重建退款关联", message)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (demoMode.value == mode) {
+                    _refundReview.value = _refundReview.value.copy(
+                        autoMatching = false,
+                        error = error.message ?: "重建退款关联失败，请重试",
+                    )
+                }
+            }
+        }
+    }
+
     /** 一键确认退款整理页中已经有明确候选的待核对项；每项独立校验，失败不影响其他项。 */
     fun confirmAllRefundSuggestions() {
         val feed = _refundReview.value

@@ -88,6 +88,8 @@ internal fun RefundReviewScreen(
     /** v0.13.6：账本概况（只读），用来先确认「这笔到底导进来了没有」。 */
     overview: LedgerOverview? = null,
     onLoadOverview: () -> Unit = {},
+    /** v0.13.13：清空已有退款关联后按当前规则重配。 */
+    onRebuildLinks: () -> Unit = {},
 ) {
     var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
     var matchesExpanded by rememberSaveable { mutableStateOf(true) }
@@ -96,6 +98,7 @@ internal fun RefundReviewScreen(
     // v0.13.4（反馈之二）：已匹配退款列表的搜索与排序。
     var query by rememberSaveable { mutableStateOf("") }
     var diagnosisQuery by rememberSaveable { mutableStateOf("") }
+    var rebuildDialog by rememberSaveable { mutableStateOf(false) }
     var sort by rememberSaveable { mutableStateOf(OrganizeSort.TIME_DESC) }
     val matchedRefunds = remember(feed.matches, query, sort) {
         val filtered = feed.matches.filter { match ->
@@ -165,6 +168,15 @@ internal fun RefundReviewScreen(
                         modifier = Modifier.fillMaxWidth().testTag("refund-auto-match"),
                     ) {
                         Text(if (feed.autoMatching) "正在匹配并清理…" else "自动匹配退款并清理无效订单")
+                    }
+                    // v0.13.13：自动匹配只处理「还没被关联」的退款。旧版本若把它配给了错误的
+                    // 原消费，点多少次都不会再看它 —— 这个入口先清空退款关联再重配。
+                    TextButton(
+                        onClick = { rebuildDialog = true },
+                        enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null,
+                        modifier = Modifier.fillMaxWidth().testTag("refund-rebuild-links"),
+                    ) {
+                        Text("重建退款关联（清空后重配）")
                     }
                 }
             }
@@ -357,6 +369,13 @@ internal fun RefundReviewScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
+                                if (row.sameRootRows.isNotEmpty()) {
+                                    Text(
+                                        "同订单号的行：" + row.sameRootRows.joinToString("；"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                             }
                         }
                     }
@@ -509,6 +528,35 @@ internal fun RefundReviewScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { ruleDialog = false }) { Text("关闭") } },
+        )
+    }
+    if (rebuildDialog) {
+        AlertDialog(
+            onDismissRequest = { rebuildDialog = false },
+            title = { Text("重建退款关联？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("会先清空当前 ${feed.matches.size} 条已确认的退款抵扣，再按当前规则重新配一遍。")
+                    Text(
+                        "为什么需要它：自动匹配只处理「还没被关联」的退款。如果旧版本把某笔退款配给了错误的原消费，" +
+                            "之后点多少次「自动匹配」都不会再看它。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "只删退款关联：交易、分类、标签、拆分、汇率、跨平台同笔关联都不动，随时可以重跑。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    rebuildDialog = false
+                    onRebuildLinks()
+                }) { Text("清空并重配", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { rebuildDialog = false }) { Text("取消") } },
         )
     }
     if (resetRuleDialog) {

@@ -681,6 +681,14 @@ interface FinanceDao {
     @Query("DELETE FROM event_links WHERE linkId = :linkId")
     suspend fun deleteEventLink(linkId: String): Int
 
+    /**
+     * 清空某一类关联（v0.13.13：「重建退款关联」用）。
+     *
+     * 只按 kind 删，不碰 SAME_TRANSACTION，也不碰任何交易本身。
+     */
+    @Query("DELETE FROM event_links WHERE kind = :kind")
+    suspend fun deleteEventLinksOfKind(kind: String): Int
+
     @Query("SELECT * FROM event_links WHERE linkId = :linkId")
     suspend fun eventLink(linkId: String): EventLinkEntity?
 
@@ -866,7 +874,9 @@ interface FinanceDao {
           AND (:providerId = '' OR e.providerId = :providerId)
           AND (:excludeProviderId = '' OR e.providerId <> :excludeProviderId)
           AND (:search = '' OR instr(
-                   lower(e.merchant || ' ' || e.product || ' ' || e.note || ' ' || e.paymentMethod),
+                   lower(e.merchant || ' ' || e.product || ' ' || e.note || ' ' || e.paymentMethod
+                         || ' ' || e.amountDecimal || ' ' || e.status || ' ' || e.eventType
+                         || ' ' || COALESCE(e.nativeId, '')),
                    lower(:search)) > 0)
         ORDER BY e.occurredAtText DESC, e.eventId ASC
         LIMIT :scanLimit

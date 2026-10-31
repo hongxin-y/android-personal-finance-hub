@@ -820,6 +820,76 @@ class V07RefundAutoMatchTest {
         assertTrue(reconciliation.diagnoseRows("996").isEmpty())
     }
 
+    @Test
+    fun diagnoseListsOtherRowsSharingTheSameOrderRoot() = runBlocking {
+        // 订单号根号相同 = 同一笔：原单 `R996`，退款流水 `R996_20260121ALRP...`。
+        insert(
+            event(
+                id = "pay-ctrip",
+                direction = "OUT",
+                amount = "996.00",
+                status = "交易关闭",
+                eventType = "TRANSACTION",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-07 23:16:20",
+                nativeId = "R996",
+            ),
+            event(
+                id = "refund-ctrip",
+                direction = "IN",
+                amount = "996.00",
+                status = "退款成功",
+                eventType = "REFUND",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-21 17:54:27",
+                nativeId = "R996_20260121ALRP001847461805",
+            ),
+        )
+
+        val refundRow = reconciliation.diagnoseRows("996").first { it.eventType == "REFUND" }
+
+        assertEquals("R996", refundRow.orderRoot)
+        // 诊断必须直接指出「同订单号的那一行是谁」，否则用户只能看到「没匹配上」这种无信息量的结论。
+        assertEquals(1, refundRow.sameRootRows.size)
+        assertTrue(refundRow.sameRootRows.single().contains("pay-ctrip"))
+    }
+
+    @Test
+    fun rebuildClearsStaleRefundLinksAndMatchesThemAgain() = runBlocking {
+        insert(
+            event(
+                id = "pay-ctrip",
+                direction = "OUT",
+                amount = "996.00",
+                status = "交易关闭",
+                eventType = "TRANSACTION",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-07 23:16:20",
+                nativeId = "R996",
+            ),
+            event(
+                id = "refund-ctrip",
+                direction = "IN",
+                amount = "996.00",
+                status = "退款成功",
+                eventType = "REFUND",
+                merchant = "演示旅行社（虚构）",
+                occurredAt = "2026-01-21 17:54:27",
+                nativeId = "R996_20260121ALRP001847461805",
+            ),
+        )
+
+        assertEquals(1, reconciliation.autoMatchRefunds().matchedPairs)
+        // 已经关联过的退款不会再次进入候选，所以「重建」必须先真的清空旧关联。
+        assertEquals(0, reconciliation.autoMatchRefunds().matchedPairs)
+
+        val rebuilt = reconciliation.rebuildRefundLinks()
+
+        assertEquals(1, rebuilt.removedLinks)
+        assertEquals(1, rebuilt.matched.matchedPairs)
+        assertEquals(1, db.dao().allEventLinks().count { it.kind == "REFUND" })
+    }
+
     // ------------------------------------------------------------- helpers
 
     private fun payment(
@@ -863,11 +933,12 @@ class V07RefundAutoMatchTest {
         currency: String = "CNY",
         quality: DataQuality = DataQuality.AUTHORITATIVE_UNRECONCILED,
         provider: ProviderKey = ProviderKey.ALIPAY,
+        nativeId: String? = null,
     ) = NormalizedEventEntity(
         eventId = id,
         providerId = provider.name,
         accountId = "default-${provider.name.lowercase()}",
-        nativeId = null,
+        nativeId = nativeId,
         eventFingerprint = "FP|$id",
         eventType = eventType,
         direction = direction,

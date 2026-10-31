@@ -236,6 +236,18 @@ data class RefundRowDiagnosis(
     val linkedParentEventId: String?,
     /** 以它为原消费、已抵扣的退款笔数。 */
     val linkedChildCount: Int,
+    /**
+     * 同一订单根号的其它行（不含自己），格式「eventId · 方向 · 金额 · 状态」。
+     *
+     * 空列表有两种完全不同的含义，必须分开说：要么这笔没订单号，
+     * 要么**原消费的订单号和它不一致**（旧版本导入时截断/带制表符/写空）。
+     */
+    val sameRootRows: List<String> = emptyList(),
+    /**
+     * 它能否成为自动匹配的「退款锚点」。非 null 表示被某条硬条件挡住，
+     * 文案里直接给出挡住它的那一条，不再是「没匹配上」这种无信息量的话。
+     */
+    val anchorBlockReason: String? = null,
 ) {
     /** 一句话说明它为什么没被自动匹配。 */
     fun verdict(): String = when {
@@ -245,10 +257,15 @@ data class RefundRowDiagnosis(
             "被识别为退款，但方向不是「收入」（当前 $direction），算不出可抵扣金额，所以进不了候选。"
         recognizedAsRefund && linkedParentEventId != null ->
             "已经关联到原消费 $linkedParentEventId。"
+        recognizedAsRefund && anchorBlockReason != null ->
+            "是未关联的退款，但它进不了自动匹配：$anchorBlockReason"
         recognizedAsRefund && orderRoot.isEmpty() ->
             "是未关联的退款，且没有订单号：只能靠店名 + 金额 + 日期找原消费，命中率低。"
+        recognizedAsRefund && sameRootRows.isEmpty() ->
+            "是未关联的退款，订单根号 $orderRoot；但库里**没有第二行**用这个订单号 —— " +
+                "原消费那一行要么没订单号、要么订单号和它不一致，所以只能靠店名匹配。"
         recognizedAsRefund ->
-            "是未关联的退款，订单根号 $orderRoot；原消费若存在却没有同号记录，就只能靠店名匹配。"
+            "是未关联的退款，订单根号 $orderRoot；库里同号的行见下方「同订单号的行」。"
         parentAmountUsable -> "作为原消费可参与匹配，已抵扣 $linkedChildCount 笔退款。"
         direction == "OUT" && status.contains("关闭") ->
             "是「交易关闭」的支出，既没关联退款、也不被当作可抵扣原消费（关闭单只认同店同额的全额退款）：" +
@@ -360,6 +377,17 @@ data class RefundAutoMatchResult(
     val ambiguousRefunds: Int = 0,
     val unmatchedRefunds: Int = 0,
     val skippedConflicts: Int = 0,
+)
+
+/**
+ * v0.13.13「重建退款关联」的结果。
+ *
+ * [removedLinks] 是清掉的旧关联笔数 —— 它就是「为什么之前点自动匹配没反应」的答案：
+ * 旧关联存在时，这笔退款根本不会进入候选。
+ */
+data class RefundRebuildResult(
+    val removedLinks: Int = 0,
+    val matched: RefundAutoMatchResult = RefundAutoMatchResult(),
 )
 
 /** 退款自动匹配的排序键：与原消费的时间距离 + 付款 eventId。 */
@@ -1190,6 +1218,25 @@ class ReconciliationRepository(
      *
      * 写入仍走 [insertLinkLocked] 的完整校验；任何一笔失败只跳过该笔，不部分覆盖其他关系。
      */
+    /**
+     * v0.13.13：重建退款关联 —— 先清空已有的退款关联，再按当前规则重新配一遍。
+     *
+     * 为什么需要：自动匹配只处理「还没被关联」的退款（见 [buildRefundPlan] 里对
+     * `refundSecondaryIds` 的排除）。如果旧版本曾经把它配给了一个错误的原消费，
+     * 之后无论点多少次「自动匹配」都不会再看它一眼 —— 用户看到的就是
+     * 「点了那笔还是没匹配到」。这个动作把这类陈旧关联清掉重来。
+     *
+     * 只删 `kind = REFUND` 的关联：不删任何交易、不删跨平台同笔关联、
+     * 不动分类/标签/拆分/汇率，所以随时可以重跑。
+     */
+    suspend fun rebuildRefundLinks(rule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT): RefundRebuildResult =
+        withContext(Dispatchers.IO) {
+            val removed = database.withTransaction {
+                database.dao().deleteEventLinksOfKind(LinkKind.REFUND.name)
+            }
+            RefundRebuildResult(removedLinks = removed, matched = autoMatchRefunds(rule))
+        }
+
     suspend fun autoMatchRefunds(rule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT): RefundAutoMatchResult = withContext(Dispatchers.IO) {
         database.withTransaction {
             val dao = database.dao()
@@ -1420,6 +1467,13 @@ class ReconciliationRepository(
                 .filter { it.kind == LinkKind.REFUND.name }
                 .groupingBy { it.primaryEventId }
                 .eachCount()
+            val shadowIds = links.filter { it.kind == LinkKind.SAME_TRANSACTION.name }
+                .map { it.secondaryEventId }
+                .toSet()
+            val refundSecondaryIds = parentOfRefund.keys
+            val rowsByRoot = compact
+                .filter { ReconciliationRules.refundOrderRoot(it.nativeId).isNotEmpty() }
+                .groupBy { ReconciliationRules.refundOrderRoot(it.nativeId) }
             compact
                 .asSequence()
                 .filter { row ->
@@ -1434,6 +1488,27 @@ class ReconciliationRepository(
                 }
                 .take(limit)
                 .map { row ->
+                    val root = ReconciliationRules.refundOrderRoot(row.nativeId)
+                    val siblings = rowsByRoot[root].orEmpty()
+                        .filter { it.eventId != row.eventId }
+                        .map { "${it.eventId} · ${it.direction} · ${it.amountDecimal} · ${it.status}" }
+                    val isRefund = RefundRecognition.isRefund(row)
+                    val blockReason = when {
+                        !isRefund -> null
+                        row.direction != "IN" && row.direction != "UNKNOWN" ->
+                            "方向是 ${row.direction}，而退款锚点只取「收入」或「方向未知」。"
+                        row.eventId in shadowIds ->
+                            "它被标记为另一笔交易的银行影子行（同一笔的跨平台副本），不参与匹配。"
+                        row.eventId in refundSecondaryIds ->
+                            "它已经作为退款关联到别的原消费了。"
+                        SelfTransferDecision.fromIdOrNull(row.selfTransferDecision) == SelfTransferDecision.SELF ->
+                            "它被本人手动标记为「本人账户互转」，不参与退款匹配。"
+                        ReconciliationRules.refundSecondaryAmount(
+                            ReconciliationRules.rowOf(row),
+                            allowReviewException = true,
+                        ) == null -> "算不出可抵扣金额（状态「${row.status}」不是已完成的退款）。"
+                        else -> null
+                    }
                     RefundRowDiagnosis(
                         eventId = row.eventId,
                         providerId = row.providerId,
@@ -1447,14 +1522,16 @@ class ReconciliationRepository(
                         merchant = row.merchant,
                         product = row.product,
                         nativeId = row.nativeId,
-                        orderRoot = ReconciliationRules.refundOrderRoot(row.nativeId),
-                        recognizedAsRefund = RefundRecognition.isRefund(row),
+                        orderRoot = root,
+                        recognizedAsRefund = isRefund,
                         refundAmountUsable = ReconciliationRules
                             .refundSecondaryAmount(ReconciliationRules.rowOf(row), allowReviewException = true) != null,
                         parentAmountUsable = ReconciliationRules
                             .refundParentAmount(ReconciliationRules.rowOf(row), allowNeedsReview = true) != null,
                         linkedParentEventId = parentOfRefund[row.eventId],
                         linkedChildCount = childrenByParent[row.eventId] ?: 0,
+                        sameRootRows = siblings,
+                        anchorBlockReason = blockReason,
                     )
                 }
                 .toList()
@@ -2582,8 +2659,16 @@ class ReconciliationRepository(
         /** v0.6 全局退款建议的紧凑投影扫描上限（一次查询，不做 N×5000 富投影）。 */
         const val COMPACT_SCAN_LIMIT = 5_000
 
-        /** v0.6 全局退款建议最多分析多少个退款锚点。 */
-        const val MAX_REFUND_ANCHORS = 50
+        /**
+         * v0.6 全局退款建议最多分析多少个退款锚点。
+         *
+         * v0.13.13 修正：原来写死 50，只按时间倒序看**最近 50 笔**退款。
+         * 真实账本有 160 笔退款时，2026-01-21 那笔 996 早就落在窗口外，
+         * 于是「全部自动匹配退款」对老退款根本不起作用 —— 这正是用户反复
+         * 「点了还是没匹配上」的原因。锚点数量现在跟随紧凑扫描上限（覆盖全库），
+         * 每个锚点仍靠订单号/店名索引做 O(1) 查找，不会变慢。
+         */
+        const val MAX_REFUND_ANCHORS = COMPACT_SCAN_LIMIT
 
         /** v0.6 每个退款锚点最多展示几个付款候选（同店同额可能有多笔，只展示不确认）。 */
         const val SUGGESTIONS_PER_ANCHOR = 3

@@ -329,6 +329,7 @@ private fun FinanceHubApp(
                         onAuditRefundData = vm::auditRefundData,
                         refundDiagnosis = refundDiagnosis,
                         onDiagnoseRefund = vm::diagnoseRefundRows,
+                        onRebuildRefundLinks = { vm.rebuildRefundLinks() },
                         ledgerOverview = ledgerOverview,
                         onLoadLedgerOverview = vm::refreshLedgerOverview,
                     )

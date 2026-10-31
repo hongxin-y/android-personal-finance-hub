@@ -110,6 +110,8 @@ internal fun OrganizeScreen(
     /** v0.13.6：单笔诊断结果与查询入口。 */
     refundDiagnosis: List<RefundRowDiagnosis> = emptyList(),
     onDiagnoseRefund: (String) -> Unit = {},
+    /** v0.13.13：清空退款关联后重配。 */
+    onRebuildRefundLinks: () -> Unit = {},
     /** v0.13.6：账本概况（只读）。 */
     ledgerOverview: LedgerOverview? = null,
     onLoadLedgerOverview: () -> Unit = {},
@@ -169,6 +171,7 @@ internal fun OrganizeScreen(
                 onDiagnose = onDiagnoseRefund,
                 overview = ledgerOverview,
                 onLoadOverview = onLoadLedgerOverview,
+                onRebuildLinks = onRebuildRefundLinks,
             )
         }
     }

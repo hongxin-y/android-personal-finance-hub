@@ -182,6 +182,16 @@ private fun FinanceHubApp(
             vm.prepareBulkImport(bulkPickerProvider ?: ProviderKey.ALIPAY, uris)
         }
     }
+    // v0.13.24：选「一个文件夹」—— 把目录里的账单文件一次摊出来勾选，
+    // 不用在系统选择器里一个个点文件名。
+    var folderPickerProvider by rememberSaveable { mutableStateOf<ProviderKey?>(null) }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        if (treeUri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            vm.scanFolder(folderPickerProvider ?: ProviderKey.ALIPAY, treeUri)
+        }
+    }
+    val folderPick by vm.folderPick.collectAsStateWithLifecycle()
     val bulkImport by vm.bulkImport.collectAsStateWithLifecycle()
     LaunchedEffect(state.demoMode, statistics.filters, statistics.snapshot.currencies) {
         // 混合币种的图表不能按各币种各自归一化。仅为图表请求历史汇率，
@@ -346,6 +356,7 @@ private fun FinanceHubApp(
                         counts = visibleSnapshot.counts,
                         vm = vm,
                         bulk = bulkImport,
+                        folderPick = folderPick,
                         onPickFile = { provider ->
                             pickerProvider = provider
                             picker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
@@ -353,6 +364,10 @@ private fun FinanceHubApp(
                         onPickFiles = { provider ->
                             bulkPickerProvider = provider
                             bulkPicker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                        },
+                        onPickFolder = { provider ->
+                            folderPickerProvider = provider
+                            folderPicker.launch(null)
                         },
                     )
                     FinanceTab.HISTORY -> HistoryTab(
@@ -593,8 +608,10 @@ private fun ImportTab(
     counts: DatabaseCounts,
     vm: MainViewModel,
     bulk: BulkImportSession? = null,
+    folderPick: FolderPickState? = null,
     onPickFile: (ProviderKey) -> Unit,
     onPickFiles: (ProviderKey) -> Unit = {},
+    onPickFolder: (ProviderKey) -> Unit = {},
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -618,21 +635,28 @@ private fun ImportTab(
                 onClick = { onPickFile(state.provider) }, modifier = Modifier.fillMaxWidth(),
                 enabled = !state.busy && state.preview == null && !state.demoMode,
             ) { Text(if (state.demoMode) "退出演示后可导入个人账单" else "选择 ${state.provider.label} 账单文件") }
-            // v0.13.23 批量导入：一次选多个文件，先逐份解析成预览，再由你决定导哪几份。
+            // v0.13.24 选整个文件夹：系统选择器里点一次目录，回来把里面的账单全摊出来勾选。
+            // 这是用户要的「不用一个个点文件名」的那条路。
             if (!state.demoMode && bulk == null) {
+                PButtonPrimary(
+                    onClick = { onPickFolder(state.provider) },
+                    modifier = Modifier.fillMaxWidth().testTag("import-folder-pick"),
+                    enabled = !state.busy && state.preview == null,
+                ) { Text("选择一个文件夹批量导入") }
                 PButtonSecondary(
                     onClick = { onPickFiles(state.provider) },
                     modifier = Modifier.fillMaxWidth().testTag("import-bulk-pick"),
                     enabled = !state.busy && state.preview == null,
-                ) { Text("批量选择多个账单文件") }
+                ) { Text("手动多选文件") }
                 Text(
-                    "一次选多份，会先逐份解析成预览（不会直接写入），确认后再导入。",
+                    "推荐用「选择一个文件夹」：账单放在同一个目录时，进目录全选只需一次确认，不用一个个点文件名。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Text(state.statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        folderPick?.let { FolderPickPanel(it, vm) }
         bulk?.let { BulkImportPanel(it, vm) }
         state.preview?.let { PreviewCard(it, state.busy, vm) }
         ContentCard {
@@ -643,6 +667,87 @@ private fun ImportTab(
         // v0.13.18：外观 / 数据维护与诊断 / 支持与说明 / 演示模式已全部移出导入页 ——
         // 前三个搬进「设置」，演示模式直接删除。
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+/**
+ * v0.13.24 文件夹勾选面板：扫描出的账单文件默认全选，用户取消不想要的那几份。
+ *
+ * 这是「不想一个个点文件名」的答案 —— 系统选择器里只点一次目录，回来自动全选。
+ */
+@Composable
+private fun FolderPickPanel(pick: FolderPickState, vm: MainViewModel) {
+    ContentCard {
+        Text("选择要导入的文件", style = MaterialTheme.typography.titleMedium)
+        Text(
+            pick.folderName,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("folder-pick-name"),
+        )
+        when {
+            pick.error != null -> Text(
+                pick.error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("folder-pick-error"),
+            )
+            pick.files.isEmpty() && pick.folderName == "正在扫描…" ->
+                Text("正在扫描文件夹…", style = MaterialTheme.typography.bodySmall)
+            pick.files.isEmpty() -> Text(
+                "这个文件夹里没有找到 .csv / .pdf / .xlsx 账单文件。换一个文件夹，或直接「手动多选文件」。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            else -> {
+                Text(
+                    "找到 ${pick.files.size} 份账单文件，已选 ${pick.selectedCount} 份",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("folder-pick-summary"),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = { vm.selectAllFolderFiles(!pick.allSelected) },
+                        modifier = Modifier.testTag("folder-pick-toggle-all"),
+                    ) { Text(if (pick.allSelected) "全不选" else "全选") }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                pick.files.forEach { file ->
+                    val checked = file.uri.toString() in pick.selected
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { vm.toggleFolderFile(file.uri.toString()) }
+                            .testTag("folder-pick-row:${file.name}"),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = { vm.toggleFolderFile(file.uri.toString()) })
+                        Column(Modifier.weight(1f)) {
+                            Text(file.relativePath, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val size = FolderScanner.sizeLabel(file.sizeBytes)
+                            if (size.isNotEmpty()) {
+                                Text(size, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                if (pick.truncated) {
+                    Text(
+                        "目录里文件较多，只列出前 ${FolderScanner.MAX_SCAN} 份；其余请换一个更具体的子目录。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                PButtonPrimary(
+                    onClick = { vm.importSelectedFolderFiles() },
+                    modifier = Modifier.fillMaxWidth().testTag("folder-pick-import"),
+                    enabled = pick.selectedCount > 0,
+                ) { Text("导入选中的 ${pick.selectedCount} 份") }
+            }
+        }
+        TextButton(onClick = { vm.dismissFolderPick() }, modifier = Modifier.fillMaxWidth()) { Text("取消") }
     }
 }
 

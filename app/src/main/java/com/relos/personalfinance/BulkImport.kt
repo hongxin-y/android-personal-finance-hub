@@ -70,3 +70,28 @@ data class BulkImportSession(
         if (failedCount > 0) append("，$failedCount 份未导入")
     }
 }
+
+/**
+ * v0.13.24：选目录后摊出来的文件清单，等用户勾选要导入哪几份。
+ *
+ * 与 [BulkImportSession] 分开：这一步还没开始解析，只是「挑文件」。
+ * 用户勾完点「导入选中的 N 份」才转成 [BulkImportSession]。
+ */
+internal data class FolderPickState(
+    val folderName: String = "",
+    val files: List<FolderScanner.ScannedFile> = emptyList(),
+    /** 被用户勾中的 uri（默认全选，账单目录通常都要导）。 */
+    val selected: Set<String> = emptySet(),
+    /** 是否已到扫描上限（提示用户还有更多没列出来）。 */
+    val truncated: Boolean = false,
+    val error: String? = null,
+) {
+    val selectedCount: Int get() = files.count { it.uri.toString() in selected }
+    val allSelected: Boolean get() = files.isNotEmpty() && selectedCount == files.size
+
+    fun toggle(uri: String): FolderPickState =
+        copy(selected = if (uri in selected) selected - uri else selected + uri)
+
+    fun selectAll(select: Boolean): FolderPickState =
+        copy(selected = if (select) files.map { it.uri.toString() }.toSet() else emptySet())
+}

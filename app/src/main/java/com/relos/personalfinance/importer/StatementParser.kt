@@ -115,14 +115,18 @@ object StatementParser {
             )
         }
         val extension = lower.substringAfterLast('.', "")
-        if (extension !in TEXT_EXTENSIONS && extension != XLSX_EXTENSION) {
+        // v0.13.24：有些系统/网盘 provider 不返回文件名，或返回的文件名没有后缀
+        // （`OpenMultipleDocuments` 在某些机型上就是这样）。这时按**字节内容**判断类型，
+        // 而不是把一份能读的账单直接判死 —— 「选了 1 份却显示 0 份待确认」多半就是这个原因。
+        val resolvedExtension = if (extension.isBlank()) sniffExtension(bytes) else extension
+        if (resolvedExtension !in TEXT_EXTENSIONS && resolvedExtension != XLSX_EXTENSION) {
             throw StatementParseException(
                 "无法识别文件类型「$fileName」（后缀：${extension.ifBlank { "无" }}）。" +
                     "请选择 .csv/.tsv/.txt/.xlsx 官方账单文件；原始文件已保存，不会写入账本。",
             )
         }
 
-        val isXlsx = extension == XLSX_EXTENSION
+        val isXlsx = resolvedExtension == XLSX_EXTENSION
         val table: List<TableRow>
         val encoding: String
         val delimiterLabel: String
@@ -691,6 +695,32 @@ object StatementParser {
     private val EXCEL_EPOCH: LocalDate = LocalDate.of(1899, 12, 30)
     private val GB18030: Charset = Charset.forName("GB18030")
     private val TEXT_EXTENSIONS = setOf("csv", "tsv", "txt")
+
+    /**
+     * v0.13.24：文件名没有后缀时按内容猜类型。
+     *
+     * 只区分「XLSX（ZIP 容器，头 4 字节是 PK\x03\x04）」和「文本」两类：
+     * XLSX 之外的文本账单（CSV/TSV/微信支付宝导出）都交给同一个表格解析路径，
+     * 用哪套分隔符由现有逻辑自己判断，所以这里不需要精确到 csv/tsv。
+     *
+     * PDF 不在这里处理 —— 它在上面的 `lower.endsWith(".pdf")` 分支里，
+     * 没后缀的 PDF 没法可靠地自动识别成招行对账单，仍然要求文件名正确。
+     */
+    private fun sniffExtension(bytes: ByteArray): String {
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+            bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
+        ) {
+            return XLSX_EXTENSION
+        }
+        if (bytes.size >= 5 &&
+            bytes[0] == 0x25.toByte() && bytes[1] == 0x50.toByte() && // %P
+            bytes[2] == 0x44.toByte() && bytes[3] == 0x46.toByte() // DF
+        ) {
+            return "pdf"
+        }
+        return "csv"
+    }
     private val TIME_HEADERS = setOf("交易时间", "交易日期", "记账日期", "发生时间", "入账时间")
     private val AMOUNT_HEADERS = setOf("金额", "金额(元)", "交易金额", "发生额", "借方金额", "贷方金额")
     private val NATIVE_ID_HEADERS = arrayOf(

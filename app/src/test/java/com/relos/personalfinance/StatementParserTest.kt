@@ -16,6 +16,38 @@ import java.nio.charset.Charset
 /** 全部样本均为虚构数据，不含任何真实账单。 */
 class StatementParserTest {
     @Test
+    fun fileNameWithoutExtensionIsSniffedInsteadOfBeingRejected() {
+        // v0.13.24：某些 provider 不返回 DISPLAY_NAME，文件名会退化成占位名、后缀为空。
+        // 以前这会直接报「无法识别文件类型」，用户看到的就是「选了 1 份却 0 份待确认」。
+        val csv = """
+            交易时间,交易分类,交易对方,金额,收/支,交易状态,交易订单号
+            2026-09-01 10:00:00,餐饮,示例商户,12.50,支出,交易成功,S-1
+        """.trimIndent()
+        val result = StatementParser.parse(ProviderKey.ALIPAY, "（未命名文件）", csv.toByteArray())
+        assertEquals(1, result.events.size)
+        assertEquals("12.50", result.events.single().amountDecimal)
+    }
+
+    @Test
+    fun xlsxBytesWithoutExtensionAreSniffedAsXlsx() {
+        // XLSX 是 ZIP 容器（PK\x03\x04）。没有后缀时必须认出它，而不是当文本解析。
+        val zipHeader = byteArrayOf(0x50, 0x4B, 0x03, 0x04) + ByteArray(64)
+        val error = assertThrows(StatementParseException::class.java) {
+            StatementParser.parse(ProviderKey.ALIPAY, "export", zipHeader)
+        }
+        // 认出是 xlsx 后走 XlsxTableReader，坏包报解析错误（而不是「无法识别文件类型」）。
+        assertFalse(error.message.orEmpty().contains("无法识别文件类型"))
+    }
+
+    @Test
+    fun unknownExtensionStillGetsAClearRejection() {
+        val error = assertThrows(StatementParseException::class.java) {
+            StatementParser.parse(ProviderKey.ALIPAY, "bill.png", byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+        }
+        assertTrue(error.message.orEmpty().contains("无法识别文件类型"))
+    }
+
+    @Test
     fun alipayHeaderAfterPreambleAndDuplicateIdsAreParsed() {
         val csv = """
             支付宝账单说明

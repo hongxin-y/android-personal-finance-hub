@@ -2,6 +2,7 @@ package com.relos.personalfinance
 
 import android.app.Application
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.relos.personalfinance.data.EventWithProvenance
@@ -265,6 +266,8 @@ data class LedgerSnapshot(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
+    /** 目录扫描要用 ContentResolver；[AndroidViewModel.getApplication] 是 private，这里存一份。 */
+    private val appContext: Application = application
     private val mainDatabase: FinanceDatabase = FinanceDatabase.get(application)
     private val mainRepository = ImportRepository(
         database = mainDatabase,
@@ -345,6 +348,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     private val _bulkImport = MutableStateFlow<BulkImportSession?>(null)
     val bulkImport: StateFlow<BulkImportSession?> = _bulkImport.asStateFlow()
+
+    /**
+     * v0.13.24 选目录后待勾选的文件清单；null = 没有正在挑文件。
+     *
+     * 顺序是「选目录 → 摊出文件 → 勾选 → 解析 → 确认写入」，勾选这一步解决
+     * 「批量选择仍要一个个点文件名」的问题：目录里一次全摊出来，默认全选。
+     */
+    private val _folderPick = MutableStateFlow<FolderPickState?>(null)
+    internal val folderPick: StateFlow<FolderPickState?> = _folderPick.asStateFlow()
+
+    /** 记住这次挑文件用哪个平台，勾完直接开解析。 */
+    private var folderPickProvider: ProviderKey = ProviderKey.ALIPAY
 
     private val demoMode = MutableStateFlow(false)
     private val _filters = MutableStateFlow(TransactionFilters())
@@ -2316,6 +2331,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------- v0.13.23 批量导入
 
     /**
+     * v0.13.24：扫一个目录，把里面的账单文件摊出来给用户勾选。
+     *
+     * 用户原话「还是得一个个选」——`OpenMultipleDocuments` 仍要逐一点文件名。
+     * 选目录后这里一次性列出全部候选（默认全选），用户只需取消不想要的那几份。
+     */
+    fun scanFolder(provider: ProviderKey, treeUri: Uri) {
+        if (demoMode.value) return
+        if (_state.value.busy || _state.value.preview != null) {
+            _state.value = _state.value.copy(statusMessage = "请先确认或取消当前预览，再批量导入文件夹")
+            return
+        }
+        folderPickProvider = provider
+        _folderPick.value = FolderPickState(folderName = "正在扫描…")
+        viewModelScope.launch {
+            val result = FolderScanner.scan(appContext.contentResolver, treeUri)
+            val files = result.getOrNull()
+            if (files == null) {
+                _folderPick.value = FolderPickState(
+                    folderName = "",
+                    error = result.exceptionOrNull()?.message ?: "无法读取这个文件夹，请换一个目录试试",
+                )
+                return@launch
+            }
+            val folderName = runCatching {
+                DocumentsContract.getTreeDocumentId(treeUri).substringAfterLast(':').substringAfterLast('/')
+            }.getOrNull().orEmpty().ifBlank { "所选文件夹" }
+            _folderPick.value = FolderPickState(
+                folderName = folderName,
+                files = files,
+                // 默认全选：账单目录里的 csv/pdf 基本都是要导的。
+                selected = files.map { it.uri.toString() }.toSet(),
+                truncated = files.size >= FolderScanner.MAX_SCAN,
+            )
+        }
+    }
+
+    fun toggleFolderFile(uri: String) {
+        _folderPick.value = _folderPick.value?.toggle(uri)
+    }
+
+    fun selectAllFolderFiles(select: Boolean) {
+        _folderPick.value = _folderPick.value?.selectAll(select)
+    }
+
+    fun dismissFolderPick() {
+        _folderPick.value = null
+    }
+
+    /** 勾完点「导入选中的 N 份」：关掉勾选面板，转入常规批量解析流程。 */
+    fun importSelectedFolderFiles() {
+        val pick = _folderPick.value ?: return
+        val uris = pick.files.filter { it.uri.toString() in pick.selected }.map { it.uri }
+        if (uris.isEmpty()) return
+        _folderPick.value = null
+        prepareBulkImport(folderPickProvider, uris)
+    }
+
+    /**
      * 批量导入：一次选中多个文件，逐个解析成预览，等用户确认后再写入。
      *
      * 为什么不是「选完直接全导」：审计 §10 的「同一文件重复导入」与
@@ -2547,16 +2620,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun readSafOrRecordFailure(
         uri: Uri,
+        knownName: String? = null,
         onFailure: (fileName: String, reason: String) -> Unit,
     ): StatementInput? = try {
-        withContext(Dispatchers.IO) { safReader.read(uri) }
+        // v0.13.24：把「已知文件名」传下去。文件夹扫描出来的名字比 provider 可靠 ——
+        // 有些 provider 不返回 DISPLAY_NAME，文件会被误判成「无法确定文件类型」。
+        withContext(Dispatchers.IO) { safReader.read(uri, knownName) }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (readError: StatementReadException) {
-        onFailure(readError.fileName ?: "（无法读取文件名）", readError.message ?: "读取文件失败")
+        onFailure(readError.fileName ?: knownName ?: "（无法读取文件名）", readError.message ?: "读取文件失败")
         null
     } catch (error: Throwable) {
-        onFailure("（无法读取文件名）", error.message ?: "无法读取所选文件")
+        onFailure(knownName ?: "（无法读取文件名）", error.message ?: "无法读取所选文件")
         null
     }
 

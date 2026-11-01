@@ -17,8 +17,15 @@ import java.io.InputStream
  * 而不是只显示一条瞬时提示。
  */
 class SafStatementReader(private val resolver: ContentResolver) {
-    suspend fun read(uri: Uri): StatementInput = withContext(Dispatchers.IO) {
+    /**
+     * @param knownName 调用方已经知道的文件名（例如批量导入时文件夹扫描出来的名字）。
+     *   部分 provider 不返回 `DISPLAY_NAME`（某些网盘、下载管理器、`file://` URI 都是），
+     *   这时用这个兜底，而不是把一份明明能读的文件判成「无法确定文件类型」。
+     */
+    suspend fun read(uri: Uri, knownName: String? = null): StatementInput = withContext(Dispatchers.IO) {
         val displayName = queryDisplayName(uri)
+            ?: knownName?.trim()?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() }
         val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
         val bytes = try {
             resolver.openInputStream(uri)?.use { stream -> readBounded(stream, displayName) }

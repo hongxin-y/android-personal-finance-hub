@@ -1155,6 +1155,21 @@ abstract class FinanceDatabase : RoomDatabase() {
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
 
+        /**
+         * 仅供测试：把单例换成指定的库（通常是内存库），并返回原来的实例。
+         *
+         * 为什么要这个口子：Robolectric 同一个 sandbox 共享 `filesDir`，多个用例会先后
+         * 打开同一个文件库，`get()` 的单例又会在用例之间残留，于是「空账本」用例可能
+         * 读到上一个用例写进去的数据。让需要确定初始状态的用例显式换成内存库，比在
+         * 文件系统层面删文件更可靠。
+         */
+        @androidx.annotation.VisibleForTesting
+        fun swapInstanceForTest(replacement: FinanceDatabase?): FinanceDatabase? {
+            val previous = instance
+            instance = replacement
+            return previous
+        }
+
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)

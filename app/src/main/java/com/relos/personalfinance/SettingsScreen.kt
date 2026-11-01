@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.relos.personalfinance.data.DefaultLedgerRules
 import com.relos.personalfinance.data.LedgerOverview
 import com.relos.personalfinance.data.RefundDataAudit
 import com.relos.personalfinance.data.RefundRowDiagnosis
@@ -84,6 +85,28 @@ internal fun SettingsScreen(
             }
             Text(
                 "只影响界面配色，不改动任何账本数据。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        SettingsCard {
+            Text("账本口径", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "外部系统的消费都算支出；花呗这类额度消费在支付宝里已经记过一次支出，" +
+                    "之后的还款不再算支出。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            DefaultLedgerRules.summaryLines.forEach { line ->
+                Text(
+                    line,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("settings-rule-line"),
+                )
+            }
+            Text(
+                "这些是默认值，不是硬编码 —— 在「自动分类规则」里可以逐条改、关、加，或一键恢复默认。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

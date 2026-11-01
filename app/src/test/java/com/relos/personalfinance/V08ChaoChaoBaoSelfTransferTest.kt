@@ -89,11 +89,25 @@ class V08ChaoChaoBaoSelfTransferTest {
 
     @Test
     fun ordinaryTransfersAreNeverGuessedAsSelfTransfers() {
-        listOf("转账", "转账给张三", "零钱提现", "余额宝转入", "信用卡还款").forEach { text ->
+        // 普通「转账」「零钱提现」仍然只是动词，不能凭一个词推断账户归属。
+        listOf("转账", "转账给张也", "零钱提现").forEach { text ->
             assertFalse("不应误判：$text", SelfTransferProjection.of(text, "", null).isSelf)
         }
         assertFalse(SelfTransferProjection.of("", "", null).isSelf)
         assertNull(SelfTransferProjection.of("", "", null).label)
+    }
+
+    @Test
+    fun repaymentAndYuebaoTransfersAreSelfTransfersUnderTheDefaultRules() {
+        // v0.13.19 口径变更（用户标准：「花呗的记录会在支付宝里出现，所以不算」）：
+        //
+        // 消费在下单时已经记过一次支出，之后的「信用卡还款 / 花呗还款 / 余额宝转入」
+        // 都是把钱还回或搬进另一个账户，属于账户之间的移动，默认按本人互转排除。
+        // 这些规则都能在「设置 → 自动分类规则」里关掉或改回支出。
+        listOf("余额宝转入", "余额宝转出", "信用卡还款", "花呗还款", "美团月付还款", "借呗还款")
+            .forEach { text ->
+                assertTrue("默认应按本人互转处理：$text", SelfTransferProjection.of(text, "", null).isSelf)
+            }
     }
 
     @Test

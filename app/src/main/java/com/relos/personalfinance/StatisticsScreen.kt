@@ -597,7 +597,13 @@ private fun SampleRangeCard(
             }
             if (snapshot.isEmpty) {
                 Text(
-                    "这个筛选范围还没有记录：可以放宽时间段、清空商户或换个来源。",
+                    // v0.13.19：汇总中的「空」是暂定状态，不能直接说成「没有记录」——
+                    // 数据落下来之后这句会消失，用户会以为界面在闪。
+                    if (loading) {
+                        "正在读取这个范围的记录…"
+                    } else {
+                        "这个筛选范围还没有记录：可以放宽时间段、清空商户或换个来源。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

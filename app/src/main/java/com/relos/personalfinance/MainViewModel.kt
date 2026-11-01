@@ -38,6 +38,7 @@ import com.relos.personalfinance.data.AutoRuleDefaults
 import com.relos.personalfinance.data.AutoRuleField
 import com.relos.personalfinance.data.AutoRuleMatchType
 import com.relos.personalfinance.data.AutoRuleDirection
+import com.relos.personalfinance.data.DefaultLedgerRules
 import com.relos.personalfinance.data.AutoRuleRegistry
 import com.relos.personalfinance.data.StatisticsDateRange
 import com.relos.personalfinance.data.StatisticsFilters
@@ -797,7 +798,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val raw = autoRulePreferences.getString("rules", null) ?: return AutoRuleDefaults.rules
         return runCatching {
             val array = org.json.JSONArray(raw)
-            (0 until array.length()).mapNotNull { index ->
+            val parsed = (0 until array.length()).mapNotNull { index ->
                 val item = array.optJSONObject(index) ?: return@mapNotNull null
                 val id = item.optString("id")
                 val action = AutoRuleAction.entries.firstOrNull { it.name == item.optString("action") } ?: AutoRuleAction.SELF_TRANSFER
@@ -831,6 +832,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     description = item.optString("description"),
                 )
             }.filter { it.id.isNotBlank() && it.pattern.isNotBlank() }
+            // v0.13.19：老用户手机里存的是旧默认表（6 条），新默认规则必须合并进去，
+            // 否则「花呗还款 / 美团还款 / 借呗还款 = 本人互转」对他们永远不生效。
+            DefaultLedgerRules.merge(parsed)
         }.getOrElse { AutoRuleDefaults.rules }
     }
 

@@ -2,11 +2,13 @@ package com.relos.personalfinance
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.semantics.getOrNull
 import com.relos.personalfinance.data.FinanceDatabase
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -38,13 +40,14 @@ class V08StatisticsNavigationTest {
     @get:Rule val rules: TestRule = RuleChain.outerRule(databaseIsolation).around(compose)
 
     private fun reset() {
-        val field = FinanceDatabase::class.java.getDeclaredField("instance").apply { isAccessible = true }
-        (field.get(null) as? FinanceDatabase)?.close()
-        field.set(null, null)
-        // v0.13.18：演示库已删除，用例数据现在写进主库文件；Robolectric 在同一个 sandbox
-        // 里共享 filesDir，必须把库文件也删掉，否则前一个用例的数据会漏进这个「空账本」用例。
+        // v0.13.19：让这个「空账本」用例真的从空库开始。
+        //
+        // 之前试过「关单例 + 删库文件」，仍然会读到上一个用例的 27 笔数据 —— Robolectric
+        // 同一 sandbox 里 MainActivity/ViewModel 可能已经持有旧库连接，删文件只能影响
+        // 下一次 open。改成把 `get()` 的单例换成内存库：不管谁先创建、谁后创建，
+        // 这个用例读到的都必然是空库。
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        context.deleteDatabase(FinanceDatabase.MAIN_DATABASE_NAME)
+        FinanceDatabase.swapInstanceForTest(FinanceDatabase.inMemory(context))?.close()
     }
 
     @Test
@@ -67,23 +70,46 @@ class V08StatisticsNavigationTest {
             compose.onAllNodes(hasTestTag("statistics-screen")).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag("statistics-screen").assertIsDisplayed()
-        // 空账本也要可读：样本为 0 笔并给出下一步建议。
-        // v0.13.18：统计流是 WhileSubscribed + IO 取值，首帧可能还在「正在汇总…」，
-        // 硬断言会随机失败；这里等真正汇总完再断言文案。
-        val deadline = System.currentTimeMillis() + 20_000
-        var emptyTextShown = false
-        while (System.currentTimeMillis() < deadline) {
-            emptyTextShown = compose.onAllNodesWithText(
-                "这个筛选范围还没有记录：可以放宽时间段、清空商户或换个来源。",
-            ).fetchSemanticsNodes().isNotEmpty()
-            if (emptyTextShown) break
-            compose.waitForIdle()
-        }
-        assertTrue(
-            "空账本应显示空态提示；实际可见文本=" +
-                compose.onAllNodes(androidx.compose.ui.test.isRoot()).fetchSemanticsNodes().size,
-            emptyTextShown,
-        )
         compose.onNodeWithTag("statistics-sample-range").assertIsDisplayed()
+
+        // 空账本也要可读。统计流是 WhileSubscribed + IO 取值，等待必须自己推进 Robolectric
+        // 主线程队列（compose.waitUntil 只调用 waitForIdle，不会 idle 主 Looper，
+        // 协程就永远停在 Dispatchers.Main 上）—— 用本仓库既有的 awaitMain。
+        assertTrue(
+            "空账本也要能读到「还没有记录」的提示；实际样本行=「" +
+                sampleLineText() + "」",
+            awaitMain {
+                compose.onAllNodes(hasText(emptyHint, substring = true))
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            },
+        )
+    }
+
+    /** 逐帧推进 Robolectric 主 Looper 的等待；超时返回最后结果，由调用方断言。 */
+    private fun awaitMain(timeoutMs: Long = 30_000, condition: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            compose.waitForIdle()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (condition()) return true
+            Thread.sleep(20)
+        }
+        return condition()
+    }
+
+    private fun sampleLineText(): String =
+        compose.onAllNodes(hasTestTag("statistics-sample-range"))
+            .fetchSemanticsNodes()
+            .joinToString(" | ") { node ->
+                val texts = mutableListOf<String>()
+                for (key in node.config) {
+                    if (key.key.name == "Text") texts += key.value.toString()
+                }
+                texts.joinToString("")
+            }
+
+    private companion object {
+        const val emptyHint = "还没有记录"
     }
 }

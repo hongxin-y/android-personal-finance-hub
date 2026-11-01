@@ -1,0 +1,215 @@
+package com.relos.personalfinance.data
+
+/**
+ * 默认账本口径（v0.13.19）。
+ *
+ * 用户给的标准只有一句：
+ *
+ * > **理论上所有的外部系统都是要算支出的；花呗的记录会在支付宝里出现，所以不算。**
+ *
+ * 把它展开成四条可以写进代码、可以用测试钉死的规则：
+ *
+ * 1. **外部系统的消费 = 支出。** 只要钱是从你的账户付给外部（商户/平台/服务商），
+ *    就计入支出，不因为账单状态写成「交易关闭」「未知」而消失。
+ *    —— 状态未知（银行账单没有状态列）不是「没成交」，见 [StatementFlowEligibility]。
+ *
+ * 2. **同一笔钱只算一次。** 一笔花呗/月付消费，下单时支付宝里已经记过支出；
+ *    之后的「还款」是把钱还进那个系统，属于自己账户之间的移动，**不再算支出**。
+ *    所以「还款」类记录默认按 [AutoRuleAction.SELF_TRANSFER]（本人互转）处理，
+ *    不进消费收支，但你随时可以在规则页把它改回支出。
+ *
+ * 3. **账户之间搬钱不算收支。** 朝朝宝转入/转出、基金申购赎回、余额宝转入/转出、
+ *    信用卡还款、还自己的另一张卡 —— 都是本金在账户之间移动。
+ *
+ * 4. **收益是收入。** 余额宝/基金/理财的收益、分红、利息 —— 这是真的多出来的钱。
+ *
+ * 这张表是**默认值**，不是硬编码：所有规则都能在「设置 → 自动分类规则」里改、删、加，
+ * 也可以一键恢复成这份默认。
+ */
+object DefaultLedgerRules {
+    /**
+     * 第 1 条：外部系统的消费算支出。
+     *
+     * 这条不靠规则实现 —— 默认所有 `OUT` 方向的真实消费都是支出。
+     * 这里列出的只是**平台名**，用于识别「这笔钱是付给外部系统的」，
+     * 以及给消费记录一个可读的分类建议。
+     */
+    val externalSystemKeywords: List<String> = listOf(
+        "支付宝", "微信", "美团", "京东", "拼多多", "淘宝", "天猫", "抖音", "快手",
+        "携程", "饿了么", "滴滴", "12306", "中国移动", "中国联通", "中国电信",
+    )
+
+    /**
+     * 界面上直接展示的口径列表（设置 → 账本口径）。
+     *
+     * 保留在代码里是为了让「界面说的」和「代码做的」出自同一处，
+     * 不会出现文档说一套、程序做另一套。
+     */
+    val summaryLines: List<String> = listOf(
+        "1. 付给外部系统的钱（外卖、打车、网购、话费…）都算支出。",
+        "2. 花呗 / 美团月付 / 京东白条 / 借呗的还款不算支出 —— 下单时已经算过一次。",
+        "3. 自己账户之间搬钱（信用卡还款、余额宝转入转出、基金申购赎回、朝朝宝）不算收支。",
+        "4. 收益、分红、利息算收入。",
+        "5. 状态是「交易关闭」但确实付过款的记录仍然保留，只有匹配到全额退款才折成净额。",
+    )
+
+    /**
+     * 第 2、3 条：还款 / 账户之间搬钱 —— 默认按本人互转，不计收支。
+     *
+     * 每条都能在规则页单独关掉。关掉之后这些记录会按原始方向计入：
+     * 「还款」变回支出，「转入」变回收入 —— 也就是「花呗还款也算一笔支出」那种口径。
+     */
+    val selfTransferRules: List<AutoRule> = listOf(
+        // —— 信用账还款：消费时已经记过支出，还款只是还债 ——
+        AutoRule(
+            id = "self-huabei-repay",
+            pattern = "花呗.{0,16}还款|还款.{0,16}花呗|hb.{0,8}repay",
+            matchType = AutoRuleMatchType.REGEX,
+            action = AutoRuleAction.SELF_TRANSFER,
+            description = "花呗还款：额度消费时已记支出，还款不再算支出",
+        ),
+        AutoRule(
+            id = "self-meituan-repay",
+            pattern = "美团.{0,16}(还款|月付)|(还款|月付).{0,16}美团|美团月付",
+            matchType = AutoRuleMatchType.REGEX,
+            action = AutoRuleAction.SELF_TRANSFER,
+            description = "美团月付还款：月付消费已记支出，还款不再算支出",
+        ),
+        AutoRule(
+            id = "self-credit-card-repay",
+            pattern = "信用卡.{0,16}还款|还款.{0,16}信用卡|还信用卡|信用借还|信用卡还款",
+            matchType = AutoRuleMatchType.REGEX,
+            action = AutoRuleAction.SELF_TRANSFER,
+            description = "信用卡还款：账户之间搬钱，不是新支出",
+        ),
+        AutoRule(
+            id = "self-jd-baitiao-repay",
+            pattern = "白条.{0,16}还款|还款.{0,16}白条|京东.{0,8}白条",
+            matchType = AutoRuleMatchType.REGEX,
+            action = AutoRuleAction.SELF_TRANSFER,
+            description = "京东白条还款：白条消费已记支出，还款不再算支出",
+        ),
+        AutoRule(
+            id = "self-douyin-monthly-repay",
+            pattern = "抖音.{0,8}(月付|放心借).{0,8}还款|还款.{0,8}(月付|放心借)",
+            matchType = AutoRuleMatchType.REGEX,
+            action = AutoRuleAction.SELF_TRANSFER,
+            description = "抖音月付/放心借还款：消费已记支出，还款不再算支出",
+        ),
+        AutoRule(
+            id = "self-jiebei-repay",
+            pattern = "借呗.{0,16}还款|还款.{0,16}借呗",
+            matchType = AutoRuleMatchType.REGEX,
+            action = AutoRuleAction.SELF_TRANSFER,
+            description = "借呗还款：借来的钱不是收入，还回去也不是支出",
+        ),
+
+        // —— 账户之间搬钱 ——
+        AutoRule(
+            id = "self-chaochao",
+            pattern = "(朝朝宝.*(转入|转出)|(转入|转出).*朝朝宝)(?!.*(手续费|收益|利息))",
+            matchType = AutoRuleMatchType.REGEX,
+            action = AutoRuleAction.SELF_TRANSFER,
+            description = "朝朝宝转入/转出：自己的钱在自己账户之间移动",
+        ),
+        AutoRule(
+            id = "self-yuebao-transfer",
+            pattern = "(余额宝.{0,8}(转入|转出|充值|提现)|(转入|转出|充值|提现).{0,8}余额宝)(?!.*(收益|利息|分红))",
+            matchType = AutoRuleMatchType.REGEX,
+            action = AutoRuleAction.SELF_TRANSFER,
+            description = "余额宝转入/转出：自己的钱在自己账户之间移动",
+        ),
+        AutoRule(
+            id = "self-fund-action",
+            pattern = "基金",
+            matchType = AutoRuleMatchType.CONTAINS,
+            field = AutoRuleField.ANY,
+            action = AutoRuleAction.SELF_TRANSFER,
+            description = "基金本金动作由本地识别器进一步判断（申购/赎回是搬钱，收益是收入）",
+        ),
+    )
+
+    /**
+     * 第 4 条：收益 / 分红 / 利息是收入。
+     *
+     * 方向设为「全部收支」：平台经常把收益导出成 OUT 或 UNKNOWN，
+     * 收益语义本身足够明确，可以纠正方向。
+     */
+    val incomeRules: List<AutoRule> = listOf(
+        AutoRule(
+            id = "income-yuebao",
+            pattern = "余额宝.{0,32}(收益发放|收益到账|收益入账|收益派发|收益|利息)",
+            matchType = AutoRuleMatchType.REGEX,
+            action = AutoRuleAction.INCOME,
+            direction = AutoRuleDirection.ANY,
+            description = "余额宝收益发放/到账：始终记为收入，可纠正账单错误方向",
+        ),
+        AutoRule(
+            id = "income-fund",
+            pattern = "(分红|派息|收益发放|收益到账|收益入账|理财收益|利息发放|利息到账)",
+            matchType = AutoRuleMatchType.REGEX,
+            action = AutoRuleAction.INCOME,
+            direction = AutoRuleDirection.ANY,
+            description = "基金/理财收益与本金划转分开：收益是收入，本金是搬钱",
+        ),
+    )
+
+    /**
+     * 完整默认规则表（顺序即匹配优先级）。
+     *
+     * 先判收入（收益必须能纠正方向），再判本人互转，最后才是普通支出。
+     */
+    val all: List<AutoRule> = incomeRules + selfTransferRules
+
+    /**
+     * 已经被 [all] 取代、但老版本存进手机里的规则 id。
+     *
+     * `expense-meituan-repay` 曾经把「美团月付还款」强制记成**支出**；按第 2 条口径
+     * 它和花呗一样属于还款，应改成本人互转。合并老配置时直接丢掉这一条。
+     */
+    val retiredRuleIds: Set<String> = setOf("expense-meituan-repay")
+
+    /**
+     * 把老版本存下来的规则表与当前默认表合并（v0.13.19）。
+     *
+     * 用户手机上已经存着一份旧规则（老版本只有 6 条），如果不合并，新加的
+     * 「花呗还款 / 美团还款 / 借呗还款」这些默认规则对老用户**永远不会生效**。
+     *
+     * 合并规则：
+     * - 与默认表同 id 的 → 保留用户的那份（他可能改过模式或表达式），只把开关状态沿用；
+     * - 默认表里有、用户表里没有的 → 追加（这就是本次口径升级要补进来的规则）；
+     * - 用户自己新建的（id 不在默认表里）→ 原样保留，追加在后面；
+     * - [retiredRuleIds] 里的旧默认规则 → 丢弃（用户自己改过的不丢，见下）。
+     *
+     * 判断「用户自己改过」用 id 命中且内容与默认值一致；不一致就视为用户自定义并保留。
+     */
+    fun merge(stored: List<AutoRule>): List<AutoRule> {
+        val defaults = all.associateBy { it.id }
+        val kept = mutableListOf<AutoRule>()
+        stored.forEach { rule ->
+            val default = defaults[rule.id]
+            when {
+                // 用户改过的退休规则：仍尊重用户，原样保留。
+                default == null && rule.id in retiredRuleIds && rule != retiredTemplate(rule.id) -> kept += rule
+                // 没改过的退休规则：属于旧口径，丢掉。
+                default == null && rule.id in retiredRuleIds -> Unit
+                else -> kept += rule
+            }
+        }
+        val storedIds = kept.map { it.id }.toSet()
+        val missingDefaults = all.filter { it.id !in storedIds }
+        return kept + missingDefaults
+    }
+
+    /** 退休规则在旧版本里的默认形态；存的就是这个说明它没被用户改过。 */
+    private fun retiredTemplate(id: String): AutoRule? = when (id) {
+        "expense-meituan-repay" -> AutoRule(
+            id = "expense-meituan-repay",
+            pattern = "美团.{0,8}(还款|月付)",
+            matchType = AutoRuleMatchType.REGEX,
+            action = AutoRuleAction.EXPENSE,
+            description = "美团月付还款按支出计入",
+        )
+        else -> null
+    }
+}

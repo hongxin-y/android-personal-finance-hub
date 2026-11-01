@@ -236,14 +236,24 @@ class ImportRepository(
 
     // ---------------------------------------------------------------- prepare
 
-    private suspend fun prepareLocked(provider: ProviderKey, input: StatementInput): PrepareOutcome {
+    private suspend fun prepareLocked(declaredProvider: ProviderKey, input: StatementInput): PrepareOutcome {
         val dao = database.dao()
         val now = clock()
         val attemptId = UUID.randomUUID().toString()
-        val accountId = defaultAccountId(provider)
         val resolvedName = resolveFileName(input)
         val sha = StatementParser.sha256(input.bytes)
         val format = resolvedName?.let(::safeExtension) ?: "bin"
+
+        // v0.13.27：文件自己的版式说了算，界面上的「来源」只是 CSV/XLSX 无法自证时的默认值。
+        //
+        // 以前这里全程用界面传入的 provider。批量导入时那个值整批共用一个（默认支付宝），
+        // 于是招行信用卡对账单被写进库里的 providerId 是 ALIPAY，连带两个后果：
+        //   1. 招行「未知」状态的行只对 providerId == CMB 放宽，被写错后整批不计入收支；
+        //   2. 跨来源同笔要求两侧 provider 不同，被写成同一个平台就永远配不上。
+        // PDF 的解析结果自带 provider（招行 PDF 恒为 CMB），这里以它为准。
+        val detectedProvider = StatementParser.detectProvider(declaredProvider, resolvedName, input.bytes)
+        val provider = detectedProvider ?: declaredProvider
+        val accountId = defaultAccountId(provider)
 
         if (input.bytes.size > StatementParser.MAX_FILE_BYTES) {
             // 超限文件不落盘，但仍留下失败审计。

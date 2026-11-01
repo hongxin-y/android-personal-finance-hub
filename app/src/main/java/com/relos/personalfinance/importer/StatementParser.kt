@@ -239,6 +239,23 @@ object StatementParser {
         .digest(bytes)
         .joinToString("") { "%02x".format(it) }
 
+    /**
+     * v0.13.27：这份文件**自己**声明的平台；返回 null 表示无法自证，应沿用界面选择。
+     *
+     * 只有 PDF 能自证（招行版式带明确标题，读取器返回的 [ParseResult.provider] 恒为 CMB）。
+     * CSV/XLSX 没有可靠的平台标识，仍以界面选择为准 —— 一旦猜错，跨来源同笔会全部错位。
+     */
+    fun detectProvider(declared: ProviderKey, fileName: String?, bytes: ByteArray): ProviderKey? {
+        val lower = fileName?.lowercase(Locale.ROOT).orEmpty()
+        if (!lower.endsWith(".pdf")) return null
+        return try {
+            CmbPdfRouter.read(bytes, declaredProvider = declared).provider
+        } catch (_: Exception) {
+            // 让后续真正的解析抛出准确的错误，这里只负责「如果能看出来」。
+            null
+        }
+    }
+
     private data class TableRow(val lineNumber: Int, val cells: List<String>)
 
     private data class ChosenTable(val rows: List<TableRow>, val label: String)

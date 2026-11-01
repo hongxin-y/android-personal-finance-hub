@@ -416,15 +416,19 @@ object StatementParser {
         ) {
             return "OUT"
         }
-        // v0.13.18：**还款类动作不再在这里推断成支出。**
+        // v0.13.20：**美团月付还款必须推成支出。**
         //
-        // 支付宝把「美团月付/花呗还款」导出成「不计收支」是准确的 —— 信用借还的消费在
-        // 下单那一刻就已经记过一次支出，还款只是还债，再算一次就是重复扣减。
-        // 旧实现把「主动还款」「自动还款」「信用卡还款」一律推成 OUT，于是
-        // `美团金融 -2596.52 交易关闭` 变成「支出 + 交易关闭」，被「无效交易」一键
-        // 识别抓成无效（用户报的误判），而用户其实希望它由**可配置规则**决定：
-        // 花呗算本人转账、美团算支出。方向交由 `AutoRuleAction.SELF_TRANSFER / EXPENSE`
-        // 规则（见 AutoRuleDefaults.REPAYMENT_*）在解析后统一裁决，这里保持 UNKNOWN 即可。
+        // 支付宝把「美团订单-【美团月付】主动还款」导出成「不计收支」，于是这条记录
+        // 方向是 UNKNOWN、金额 2596.52、状态「交易关闭」。但美团的消费明细**不在支付宝
+        // 账单里** —— 这笔记账里出现的第一条相关记录就是它，如果它不算支出，这笔钱就
+        // 彻底从账本上消失了。用户明确纠正过：「美团月付还款就是支出啊，美团又不在我们系统里。」
+        //
+        // 花呗/借呗/白条/抖音月付则不在这里推方向：它们的消费明细本身就在账单里，
+        // 下单时已经算过一次支出，方向交给本人互转规则裁决（见 [DefaultLedgerRules]）。
+        // 先判还款语义，再判具体是哪家：`isMeituanRepayment` 只认美团。
+        if (isMeituanRepayment(text)) return "OUT"
+        // 其余还款类动作不在这里推断支出：花呗等额度账户的消费已经在账单里算过，
+        // 还款再算一次就是重复扣减。
         if (isRepaymentWording(text)) return null
         return null
     }
@@ -432,6 +436,16 @@ object StatementParser {
     /** 还款语义（信用借还）：方向不在此处猜测，交给用户可配置规则。 */
     fun isRepaymentWording(text: String): Boolean =
         REPAYMENT_WORDS.any { text.contains(it) }
+
+    /**
+     * 美团月付/月付账单的还款语义。
+     *
+     * 单独拎出来是因为它是**唯一**一个「还款即支出」的额度账户：美团的消费明细
+     * 不在支付宝账单里，还款是这笔钱在账本上唯一能出现的位置。
+     */
+    fun isMeituanRepayment(text: String): Boolean =
+        text.contains("美团") &&
+            (REPAYMENT_WORDS.any { text.contains(it) } || text.contains("月付"))
 
     private val REPAYMENT_WORDS = listOf("还款", "还清", "代还", "还本期账单")
 

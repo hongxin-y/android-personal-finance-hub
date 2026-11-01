@@ -6,10 +6,12 @@ import com.relos.personalfinance.data.AutoRuleDefaults
 import com.relos.personalfinance.data.AutoRuleRegistry
 import com.relos.personalfinance.data.DefaultLedgerRules
 import com.relos.personalfinance.data.InvalidTransactionRules
+import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.RuleFields
 import com.relos.personalfinance.data.SelfTransferDecision
 import com.relos.personalfinance.data.SelfTransferProjection
 import com.relos.personalfinance.data.SelfTransferSource
+import com.relos.personalfinance.importer.StatementParser
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,11 +43,12 @@ class V08DefaultLedgerRulesTest {
 
     @Test
     fun repaymentsDoNotCountAsSpending() {
-        // 花呗/月付/白条/借呗：下单时已经记过支出，还款只是还债。
+        // 花呗/白条/借呗：消费明细本身就在账单里，下单时已经记过支出，还款只是还债。
+        // 注意这里**不含美团月付** —— 美团的消费明细不在支付宝账单里，还款就是那笔
+        // 消费唯一的出口，必须是支出（见 meituanMonthlyPaymentRepaymentCountsAsSpending）。
         listOf(
             "花呗还款" to "花呗",
             "花呗自动还款-2026年10月账单" to "支付宝",
-            "美团月付还款" to "美团金融",
             "白条还款" to "京东",
             "借呗还款" to "借呗",
         ).forEach { (text, merchant) ->
@@ -59,6 +62,43 @@ class V08DefaultLedgerRulesTest {
             // 朝朝宝识别之间怎么排版是实现细节，用户看到的是账单页上的标记。
             assertTrue("「$text」默认应按本人互转处理，不计支出", status.isSelf)
         }
+    }
+
+    @Test
+    fun meituanMonthlyPaymentRepaymentCountsAsSpending() {
+        // 用户原话：「美团月付还款就是支出啊，美团又不在我们系统里。」
+        // 美团的消费明细不在支付宝账单里，所以还款后没有别的地方能记这笔钱。
+        val status = SelfTransferProjection.of(
+            transactionType = "美团订单-【美团月付】主动还款2026年5月账单",
+            product = "",
+            manualDecision = null,
+            merchant = "美团金融",
+        )
+        assertFalse("美团月付还款必须是支出，不能被本人互转规则吃掉", status.isSelf)
+    }
+
+    @Test
+    fun meituanRepaymentIsParsedAsAnExpenseAndSurvivesTheInvalidCleanup() {
+        // 端到端：解析 → 无效交易判定。
+        val csv = """
+            交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注,
+            2026-05-01 13:10:32,信用借还,美团金融,meituan***@meituan.com,美团订单-【美团月付】主动还款2026年5月账单,不计收支,2596.52,招商银行信用卡(4995),交易关闭,2026050123001414281412066349,,,
+        """.trimIndent()
+        val parsed = StatementParser.parse(ProviderKey.ALIPAY, "alipay-meituan.csv", csv.toByteArray())
+        val row = parsed.events.single()
+        assertEquals("美团月付还款要解析成支出", "OUT", row.direction)
+        assertFalse(
+            "解析成支出后，它不能再被一键识别当成无效交易清掉",
+            InvalidTransactionRules.isCandidate(
+                direction = row.direction,
+                status = row.status,
+                eventType = row.eventType,
+                merchant = row.merchant,
+                product = row.product,
+                transactionType = row.transactionType,
+                sourceCategory = row.sourceCategory,
+            ),
+        )
     }
 
     @Test
@@ -207,6 +247,14 @@ class V08DefaultLedgerRulesTest {
                 description = "美团月付还款按支出计入",
             ),
             AutoRule(
+                // v0.13.19 曾经把美团还款错记成本人互转，v0.13.20 纠正后这条要一并清掉。
+                id = "self-meituan-repay",
+                pattern = "美团.{0,16}(还款|月付)|(还款|月付).{0,16}美团|美团月付",
+                matchType = com.relos.personalfinance.data.AutoRuleMatchType.REGEX,
+                action = AutoRuleAction.SELF_TRANSFER,
+                description = "美团月付还款：月付消费已记支出，还款不再算支出",
+            ),
+            AutoRule(
                 id = "my-own-rule",
                 pattern = "星巴克",
                 action = AutoRuleAction.SELF_TRANSFER,
@@ -218,7 +266,9 @@ class V08DefaultLedgerRulesTest {
 
         assertTrue("用户自己写的规则必须保留", "my-own-rule" in ids)
         assertTrue("旧口径的美团还款规则要被丢掉", "expense-meituan-repay" !in ids)
+        assertTrue("v0.13.19 错记成互转的美团规则也要被丢掉", "self-meituan-repay" !in ids)
         assertTrue("新的花呗还款规则要被补进来", "self-huabei-repay" in ids)
+        assertTrue("美团还款不能再被任何默认规则自动排除", DefaultLedgerRules.all.none { it.id.contains("meituan") })
         DefaultLedgerRules.all.forEach { rule ->
             assertTrue("默认规则 ${rule.id} 合并后应该存在", rule.id in ids)
         }

@@ -396,10 +396,10 @@ class StatementParserTest {
         val result = StatementParser.parse(ProviderKey.ALIPAY, "alipay.csv", csv.toByteArray())
 
         assertEquals(listOf("IN", "OUT", "IN", "UNKNOWN", "UNKNOWN"), result.events.map { it.direction })
-        // v0.13.18：还款方向不再由解析器猜 —— 支付宝把「已全额退回」和「真的没成交」都写成
-        // 「不计收支 + 交易关闭」，一律推 OUT 会把美团/花呗还款误判成无效交易。
-        // 现在方向留给可配置规则（默认：花呗还款 → 本人转账，美团还款 → 支出），
-        // 因此「花呗还款」这一行方向未知、进待复核；「交易关闭」那行是终止型未完成状态，不算待复核。
+        // v0.13.20：还款方向只对**美团**由解析器推成支出 —— 美团的消费明细不在支付宝
+        // 账单里，还款是那笔消费唯一能出现的位置。花呗/征信类还款仍交给可配置规则
+        // （默认 → 本人转账），因此「花呗还款」这一行方向未知、进待复核；
+        // 「交易关闭」那行是终止型未完成状态，不算待复核。
         assertEquals(
             listOf(
                 DataQuality.AUTHORITATIVE_UNRECONCILED,
@@ -412,6 +412,24 @@ class StatementParserTest {
         )
         assertTrue(StatementParser.isRepaymentWording("花呗自动还款-2026年10月账单"))
         assertFalse(StatementParser.isRepaymentWording("退款-订单A"))
+        assertTrue(StatementParser.isMeituanRepayment("美团订单-【美团月付】主动还款2026年5月账单"))
+        assertFalse(StatementParser.isMeituanRepayment("花呗自动还款-2026年10月账单"))
+    }
+
+    @Test
+    fun meituanMonthlyRepaymentRowBecomesAnExpense() {
+        // 真实行：`不计收支` + `交易关闭`。不推成支出的话，这笔 2596.52 在账本里
+        // 既不是收支、又会被「无效交易」清掉，等于凭空消失。
+        val csv = "交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注\n" +
+            "2026-05-01 13:10:32,信用借还,美团金融,meituan***@meituan.com," +
+            "美团订单-【美团月付】主动还款2026年5月账单,不计收支,2596.52," +
+            "招商银行信用卡(4995),交易关闭,2026050123001414281412066349,,\n"
+
+        val result = StatementParser.parse(ProviderKey.ALIPAY, "alipay-meituan.csv", csv.toByteArray())
+
+        val row = result.events.single()
+        assertEquals("OUT", row.direction)
+        assertEquals("2596.52", row.amountDecimal)
     }
 
     @Test

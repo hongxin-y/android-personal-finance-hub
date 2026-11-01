@@ -402,6 +402,7 @@ private fun FinanceHubApp(
                         // v0.13.18：诊断类入口（自检 / 账本概况 / 查单笔）已整体搬到设置页，
                         // 整理页只保留「实际操作」（自动匹配、重建关联、识别无效）。
                         onRebuildRefundLinks = { vm.rebuildRefundLinks() },
+                        onRebuildSameLinks = { vm.rebuildSameTransactionLinks() },
                     )
                     }
                     FinanceTab.IMPORT -> ImportTab(

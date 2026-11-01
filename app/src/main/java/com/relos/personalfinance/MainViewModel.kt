@@ -1777,6 +1777,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 整理页的显式「自动匹配」：只写入双向唯一、支付语义可核对的配对；
      * 候选不唯一的记录保持未匹配，等待用户手动核对。
      */
+    /**
+     * v0.13.30：重建跨来源关联（清空 SAME_TRANSACTION 后重配）。
+     *
+     * 与「重建退款关联」对称：只删跨来源关联，不动交易/退款关联/分类/拆分。
+     */
+    fun rebuildSameTransactionLinks(rule: SameTransactionAutoMatchRule = _sameTransactionRule.value) {
+        val feed = _sameTransactions.value
+        val mode = demoMode.value
+        if (feed.loading || feed.busy || feed.demoMode != mode) return
+        _sameTransactions.value = feed.copy(busy = true, error = null, message = null)
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    reconciliationFor(mode).rebuildSameTransactionLinks(rule = rule)
+                }
+                if (demoMode.value == mode) {
+                    val message = buildString {
+                        append("已清掉 ${result.removedLinks} 条旧跨来源关联，重新匹配 ${result.matched.matchedPairs} 组")
+                        if (result.matched.ambiguousWallets > 0) {
+                            append("；${result.matched.ambiguousWallets} 组候选不唯一，保留未匹配")
+                        }
+                        if (result.matched.unmatchedWallets > 0) {
+                            append("；${result.matched.unmatchedWallets} 笔没有可核对的招行候选")
+                        }
+                    }
+                    _sameTransactions.value = _sameTransactions.value.copy(busy = false)
+                    refreshSameTransactions(message)
+                    refreshRefundSuggestions()
+                    recordMaintenance("重建跨来源关联", message)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (demoMode.value == mode) {
+                    _sameTransactions.value = _sameTransactions.value.copy(
+                        busy = false,
+                        error = error.message ?: "重建跨来源关联失败，请重试",
+                    )
+                }
+            }
+        }
+    }
+
     fun autoMatchSameTransactions(rule: SameTransactionAutoMatchRule = _sameTransactionRule.value) {
         val feed = _sameTransactions.value
         val mode = demoMode.value

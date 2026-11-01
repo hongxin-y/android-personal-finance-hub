@@ -107,6 +107,8 @@ internal fun OrganizeScreen(
     onDetectInvalid: () -> Unit = {},
     /** v0.13.13：清空退款关联后重配。 */
     onRebuildRefundLinks: () -> Unit = {},
+    /** v0.13.30：清空跨来源关联后重配。 */
+    onRebuildSameLinks: () -> Unit = {},
     // v0.13.18：自检 / 账本概况 / 查单笔记录已移到「设置」页，整理页不再接收这些参数。
 ) {
     var mode by rememberSaveable { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
@@ -146,6 +148,7 @@ internal fun OrganizeScreen(
                 onUnlink = onUnlinkSameTransaction,
                 onManual = onManualSameTransaction,
                 onConfirmAll = onConfirmAllSamePending,
+                onRebuildLinks = onRebuildSameLinks,
             )
 
             OrganizeMode.REFUND -> RefundReviewScreen(
@@ -203,9 +206,11 @@ private fun SameTransactionReviewScreen(
     onUnlink: (String) -> Unit,
     onManual: (EventWithProvenance) -> Unit,
     onConfirmAll: () -> Unit,
+    onRebuildLinks: () -> Unit = {},
 ) {
     var ruleDialog by remember { mutableStateOf(false) }
     var rule by remember(initialRule) { mutableStateOf(initialRule) }
+    var rebuildDialog by rememberSaveable { mutableStateOf(false) }
     var matchedExpanded by rememberSaveable { mutableStateOf(true) }
     var pendingExpanded by rememberSaveable { mutableStateOf(true) }
     var ambiguousExpanded by rememberSaveable { mutableStateOf(true) }
@@ -277,6 +282,12 @@ private fun SameTransactionReviewScreen(
                     ) {
                         Text(if (feed.busy) "正在匹配…" else "全部自动匹配跨商户")
                     }
+                    // v0.13.30：与退款侧对称的重建入口。
+                    TextButton(
+                        onClick = { rebuildDialog = true },
+                        enabled = !feed.loading && !feed.busy,
+                        modifier = Modifier.fillMaxWidth().testTag("same-rebuild-links"),
+                    ) { Text("重建跨来源关联（清空后重配）") }
                 }
             }
         }
@@ -472,6 +483,35 @@ private fun SameTransactionReviewScreen(
                 }) { Text("恢复默认", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { resetRuleDialog = false }) { Text("保留当前规则") } },
+        )
+    }
+    if (rebuildDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!feed.busy) rebuildDialog = false },
+            title = { Text("重建跨来源关联") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("会先清掉当前 ${feed.pairs.size} 条跨来源（钱包 ↔ 招商银行）关联，再按当前规则重新匹配一遍。")
+                    Text(
+                        "只删关联关系：不会删除任何交易，也不会动退款关联、分类、拆分项和汇率折算。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "为什么需要它：已经参与过关联的记录不会再次进入候选，所以一条错配的关联会让那一对永远配不上。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { rebuildDialog = false; onRebuildLinks() },
+                    enabled = !feed.busy,
+                    modifier = Modifier.testTag("same-rebuild-confirm"),
+                ) { Text("清空并重配") }
+            },
+            dismissButton = { TextButton(onClick = { rebuildDialog = false }) { Text("取消") } },
         )
     }
     if (confirmAllDialog) {

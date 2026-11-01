@@ -499,6 +499,19 @@ data class RefundRebuildResult(
     val matched: RefundAutoMatchResult = RefundAutoMatchResult(),
 )
 
+/**
+ * v0.13.30「重建跨来源关联」的结果。
+ *
+ * 为什么需要它：`buildSameTransactionPlan` 会把**已参与跨来源关联**的记录整对排除
+ * （`sameParticipants`）。所以只要那条关联是错的、或原配对的另一半后来被删了，
+ * 这一对就再也进不了候选 —— 点多少次「自动匹配」都不会重看它们。
+ * 与退款侧完全同一个坑，只是之前只补了退款那一侧。
+ */
+data class SameTransactionRebuildResult(
+    val removedLinks: Int = 0,
+    val matched: SameTransactionAutoMatchResult = SameTransactionAutoMatchResult(),
+)
+
 /** 退款自动匹配的排序键：与原消费的时间距离 + 付款 eventId。 */
 internal data class RefundCandidateRank(
     val timeDistanceMillis: Long,
@@ -1395,6 +1408,27 @@ class ReconciliationRepository(
             }
             RefundRebuildResult(removedLinks = removed, matched = autoMatchRefunds(rule))
         }
+
+    /**
+     * v0.13.30：重建跨来源（钱包 ↔ 招行）关联 —— 先清空已有 SAME_TRANSACTION 关联，再重配一遍。
+     *
+     * 与 [rebuildRefundLinks] 同一个道理：`buildSameTransactionPlan` 会把已参与关联的记录
+     * 整对排除（`sameParticipants`），所以错配过一次的那一对永远不会被重新考虑。
+     *
+     * 只删 `kind = SAME_TRANSACTION` 的关联：不动交易、不动退款关联、不动分类/拆分/汇率。
+     */
+    suspend fun rebuildSameTransactionLinks(
+        documentId: String? = null,
+        rule: SameTransactionAutoMatchRule = SameTransactionAutoMatchRules.DEFAULT,
+    ): SameTransactionRebuildResult = withContext(Dispatchers.IO) {
+        val removed = database.withTransaction {
+            database.dao().deleteEventLinksOfKind(LinkKind.SAME_TRANSACTION.name)
+        }
+        SameTransactionRebuildResult(
+            removedLinks = removed,
+            matched = autoMatchSameTransactions(documentId = documentId, rule = rule),
+        )
+    }
 
     suspend fun autoMatchRefunds(rule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT): RefundAutoMatchResult = withContext(Dispatchers.IO) {
         database.withTransaction {

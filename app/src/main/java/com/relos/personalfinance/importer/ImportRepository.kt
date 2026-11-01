@@ -526,6 +526,17 @@ class ImportRepository(
                         },
                 )
                 val insertedCount = inserted.count { it != -1L }
+                // v0.13.21：插入阶段被 IGNORE 掉的行（指纹/主键冲突）必须如实报出来。
+                // 旧版只统计 plan.duplicatesExisting，于是「122 行待导入 → 实际只进 51 行」
+                // 这类丢数据会被界面说成「0 条重复」，用户毫不知情。
+                val ignoredOnInsert = inserted.size - insertedCount
+                if (ignoredOnInsert > 0) {
+                    throw IllegalStateException(
+                        "写入时 $ignoredOnInsert 条记录与已有记录的身份指纹冲突（解析 ${plan.planned.size} 条、" +
+                            "实际写入 $insertedCount 条）。这通常意味着解析器给出的行号在文件内重复；" +
+                            "本次导入已整体回滚，没有写入任何数据",
+                    )
+                }
                 if (plan.existingToReview.isNotEmpty()) {
                     dao.updateEventQuality(plan.existingToReview.toList(), DataQuality.NEEDS_REVIEW.name)
                 }

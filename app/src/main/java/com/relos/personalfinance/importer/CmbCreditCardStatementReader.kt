@@ -52,6 +52,12 @@ internal object CmbCreditCardStatementReader {
                 var zeroAmountNonTransactionRows = 0
                 var statementPeriod: YearMonth? = null
                 var pageColumnX: List<Float>? = null
+                // v0.13.21 修复丢行：行号必须是**全文件**累计，不能按页从 1 重来。
+                // 旧实现在每页循环内 `var rowOrdinal = 0`，于是多页对账单每页都产出
+                // 1..N 的行号，`EventIdentity.rawFingerprint` 只含文件 sha256 + 行号，
+                // 同一文件内不同页的同号行撞键，插入时被 OnConflictStrategy.IGNORE
+                // 静默丢弃 —— 真实账单 122 行只进 51 行，且界面提示「0 条重复」。
+                var rowOrdinal = 0
                 for (pageIndex in 0 until document.numberOfPages) {
                     if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("PDF 解析已取消")
                     extractor.startPage = pageIndex + 1
@@ -83,7 +89,7 @@ internal object CmbCreditCardStatementReader {
                             .trim()
 
                     var section: String? = null
-                    var rowOrdinal = 0
+                    val pageFirstOrdinal = rowOrdinal
                     // 表体：表头行之后，直到分节/数据行结束；数据行都是“人民币金额”列为数字的行。
                     lines.filter { it.y > (header?.y ?: 0f) }.forEach { line ->
                         val amountCell = cellOf(line, 3).replace(" ", "").replace('−', '-')
@@ -96,6 +102,7 @@ internal object CmbCreditCardStatementReader {
                         if (!numberPattern.matches(amountCell)) return@forEach
                         val selected = section
                         rowOrdinal++
+                        val pageRow = rowOrdinal - pageFirstOrdinal + 1
                         val dayTrans = cellOf(line, 0).replace(" ", "")
                         val dayPost = cellOf(line, 1).replace(" ", "")
                         val summary = cellOf(line, 2)
@@ -107,7 +114,7 @@ internal object CmbCreditCardStatementReader {
                             else -> "OUT" to "TRANSACTION" // 消费/还款同为 OUT；还款额外标资本措辞
                         }
                         if (!dayPattern.matches(dayMmDd) || !numberPattern.matches(amountCell)) {
-                            fail("第 ${pageIndex + 1} 页第 ${rowOrdinal} 笔的日期或人民币金额无法完整确认，未导入任何交易")
+                            fail("第 ${pageIndex + 1} 页第 $pageRow 笔的日期或人民币金额无法完整确认，未导入任何交易")
                         }
                         val amount = BigDecimal(amountCell.replace(",", "")).abs()
                         // 正负号校验：消费应为正；退款/还款应为负。仅记录不一致、标记复核，不改方向（方向由分节决定）。
@@ -127,9 +134,10 @@ internal object CmbCreditCardStatementReader {
                         )
                         // PDF 中可能有金额为 0 的费用说明行。行号必须按 PDF 数据行递增，
                         // 不能使用 events.size，否则跳过说明行后 raw_records 会出现行号冲突。
+                        // v0.13.21：rowOrdinal 已提到页循环外，跨页连续递增（见上方注释）。
                         val ordinal = rowOrdinal
                         val day = inferOccurredDate(dayMmDd, statementPeriod ?: fail("账单年月缺失，无法确认交易年份"))
-                        val raw = listOf("PDF page=${pageIndex + 1} row=$rowOrdinal", day, summary, amountCell, card, original).joinToString("\t")
+                        val raw = listOf("PDF page=${pageIndex + 1} row=$pageRow", day, summary, amountCell, card, original).joinToString("\t")
                         // 招行有时把“费用”标题与它的 0 元免年费明细分在不同的文字行，
                         // 坐标聚合后 section 可能仍保留上一节（例如“还款”）。摘要本身
                         // 命中费用/免年费时也按非交易说明行处理，避免误记成还款。
@@ -142,13 +150,24 @@ internal object CmbCreditCardStatementReader {
                             return@forEach
                         }
                         if (amount.signum() == 0) {
-                            fail("第 ${pageIndex + 1} 页第 ${rowOrdinal} 笔金额为 0，未导入任何交易")
+                            fail("第 ${pageIndex + 1} 页第 $pageRow 笔金额为 0，未导入任何交易")
                         }
                         events += ParsedEvent(
                             null, type, direction, amount.setScale(2).toPlainString(), "CNY", day, "未知", raw, ordinal,
                             quality = if (rowMismatch) DataQuality.NEEDS_REVIEW else DataQuality.AUTHORITATIVE_UNRECONCILED,
                             merchant = summary, product = summary, note = original,
-                            paymentMethod = summary.substringBefore('-').takeIf { it != summary } ?: "",
+                            // v0.13.21：把「卡号末四位」并入 paymentMethod。支付宝侧记录的是
+                            // 「招商银行信用卡(4995)」，招行侧只有独立的「卡号末四位」列；
+                            // 两侧卡号对齐后，同时同额的多笔候选可以靠卡号唯一定位
+                            // （见 SourceSemantics.cardTails），不再一律判成「候选不唯一」。
+                            paymentMethod = buildString {
+                                val channel = summary.substringBefore('-').takeIf { it != summary }
+                                if (!channel.isNullOrBlank()) append(channel)
+                                if (card.isNotBlank() && card.all { it.isDigit() }) {
+                                    if (isNotEmpty()) append(' ')
+                                    append("卡号").append(card)
+                                }
+                            },
                             transactionType = repaymentKeyword,
                             suggestedCategory = category.categoryId, categoryOrigin = category.origin,
                         )

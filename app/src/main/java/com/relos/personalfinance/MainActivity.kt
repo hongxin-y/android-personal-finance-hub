@@ -1,5 +1,6 @@
 package com.relos.personalfinance
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -90,6 +91,34 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** 账单文件的可选 MIME：文本账单、PDF、XLSX/XLS。 */
+private val BILL_MIME_TYPES = arrayOf(
+    "text/*",
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel",
+)
+
+/**
+ * v0.13.25 构造「多选账单文件」的 Intent。
+ *
+ * 不用 `ActivityResultContracts.OpenMultipleDocuments()` 的原因：它在部分文件
+ * 提供方上会退回单选（用户反映「还是得一个个选」）。自己拼 Intent 可以把
+ * `EXTRA_ALLOW_MULTIPLE`、持久化授权、`CATEGORY_OPENABLE` 都带上，
+ * 并且在提供方不支持多选时仍然能拿到单选结果，不会白点一次。
+ */
+private fun bulkPickIntent(mimeTypes: Array<String>): Intent =
+    Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+        putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
+        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+        )
+    }
+
 @Composable
 private fun FinanceHubApp(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -169,17 +198,36 @@ private fun FinanceHubApp(
             vm.prepareImport(pickerProvider ?: ProviderKey.ALIPAY, uri)
         }
     }
-    // v0.13.23 批量导入：OpenMultipleDocuments 继承 OpenDocument 的既定 MIME 过滤，
-    // 一次返回 OrderedSet<Uri>；仍逐份走「解析 → 预览 → 确认」，不绕过预览。
+    // v0.13.25 多选账单文件。
+    //
+    // v0.13.23 用的是 ActivityResultContracts.OpenMultipleDocuments()，它在部分文件
+    // 提供方（厂商自带的「我的文件」、部分国产 ROM 的文件管理器）上会退回单选：
+    // 用户反映「还是得一个个选」。这里自己构造 Intent，把标准标志补全：
+    //   - EXTRA_ALLOW_MULTIPLE = true       让选择器进入多选模式
+    //   - FLAG_GRANT_PERSISTABLE_URI_PERMISSION  允许 takePersistableUriPermission
+    //   - CATEGORY_OPENABLE                 只让能读的文件可勾
+    // 并且同时接受单选结果（Uri）与多选结果（ClipData），保证任何提供方都不白点一次。
     var bulkPickerProvider by rememberSaveable { mutableStateOf<ProviderKey?>(null) }
-    val bulkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) {
-            runCatching {
-                uris.forEach { uri ->
-                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val bulkPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val picked = buildList {
+                data?.clipData?.let { clip ->
+                    for (index in 0 until clip.itemCount) {
+                        clip.getItemAt(index)?.uri?.let { add(it) }
+                    }
                 }
+                // 单选结果（data.data）与 ClipData 可能同时存在，按顺序去重后都收下。
+                data?.data?.let { if (it !in this) add(it) }
+            }.distinct()
+            if (picked.isNotEmpty()) {
+                runCatching {
+                    picked.forEach { uri ->
+                        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+                vm.prepareBulkImport(bulkPickerProvider ?: ProviderKey.ALIPAY, picked)
             }
-            vm.prepareBulkImport(bulkPickerProvider ?: ProviderKey.ALIPAY, uris)
         }
     }
     // v0.13.24：选「一个文件夹」—— 把目录里的账单文件一次摊出来勾选，
@@ -363,7 +411,7 @@ private fun FinanceHubApp(
                         },
                         onPickFiles = { provider ->
                             bulkPickerProvider = provider
-                            bulkPicker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                            bulkPicker.launch(bulkPickIntent(BILL_MIME_TYPES))
                         },
                         onPickFolder = { provider ->
                             folderPickerProvider = provider
@@ -635,25 +683,35 @@ private fun ImportTab(
                 onClick = { onPickFile(state.provider) }, modifier = Modifier.fillMaxWidth(),
                 enabled = !state.busy && state.preview == null && !state.demoMode,
             ) { Text(if (state.demoMode) "退出演示后可导入个人账单" else "选择 ${state.provider.label} 账单文件") }
-            // v0.13.24 选整个文件夹：系统选择器里点一次目录，回来把里面的账单全摊出来勾选。
-            // 这是用户要的「不用一个个点文件名」的那条路。
-            if (!state.demoMode && bulk == null) {
-                PButtonPrimary(
-                    onClick = { onPickFolder(state.provider) },
-                    modifier = Modifier.fillMaxWidth().testTag("import-folder-pick"),
-                    enabled = !state.busy && state.preview == null,
-                ) { Text("选择一个文件夹批量导入") }
-                PButtonSecondary(
-                    onClick = { onPickFiles(state.provider) },
-                    modifier = Modifier.fillMaxWidth().testTag("import-bulk-pick"),
-                    enabled = !state.busy && state.preview == null,
-                ) { Text("手动多选文件") }
+            // v0.13.25：多选账单文件。
+            //
+            // 有些 ROM 的文件选择器根本不给多选（长按进了多选、点第二个第一个就跳掉），
+            // 所以这里同时提供两条路，并且「手动多选」支持**反复追加**：
+            // 选一个回来会加到队列末尾，再点一次入口又能加一个，凑齐为止。
+            PButtonPrimary(
+                onClick = { onPickFiles(state.provider) },
+                modifier = Modifier.fillMaxWidth().testTag("import-bulk-pick"),
+                enabled = !state.busy && state.preview == null,
+            ) {
                 Text(
-                    "推荐用「选择一个文件夹」：账单放在同一个目录时，进目录全选只需一次确认，不用一个个点文件名。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (bulk == null) "选择账单文件（可多选）"
+                    else "继续添加账单文件（已选 ${bulk.total} 份）",
                 )
             }
+            PButtonSecondary(
+                onClick = { onPickFolder(state.provider) },
+                modifier = Modifier.fillMaxWidth().testTag("import-folder-pick"),
+                enabled = !state.busy && state.preview == null,
+            ) { Text("选择一个文件夹批量导入") }
+            Text(
+                if (bulk == null) {
+                    "多选后每份都会先解析成预览，确认后才写入。若系统选择器只能点一个，就每次选一份、再点这个按钮继续添加。"
+                } else {
+                    "还可以继续点上面的按钮添加更多文件；每份都会先解析成预览，确认后才写入。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Text(state.statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         folderPick?.let { FolderPickPanel(it, vm) }

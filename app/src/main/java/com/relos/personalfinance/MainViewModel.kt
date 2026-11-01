@@ -2406,14 +2406,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val mode = demoMode.value
-        val queued = uris.mapIndexed { index, _ ->
-            BulkImportItem(queueId = "bulk-$index-${uris.size}", fileName = "", provider = provider)
+        // v0.13.25：追加语义。部分 ROM 的文件选择器根本不支持多选（长按进了多选、
+        // 点第二个第一个就跳掉），所以「选一个 → 回来 → 再点一次入口 → 再加一个」
+        // 必须能累加，而不是把上一份冲掉。已在队列里的同一文件按文件名 + 大小去重。
+        val existing = _bulkImport.value?.items.orEmpty()
+        val existingNames = existing.map { it.fileName }.toSet()
+        val startIndex = existing.size
+        val queued = existing + uris.mapIndexed { index, _ ->
+            BulkImportItem(queueId = "bulk-${startIndex + index}-${startIndex + uris.size}", fileName = "", provider = provider)
         }
-        _bulkImport.value = BulkImportSession(items = queued, parsing = true, parsedCount = 0)
+        _bulkImport.value = BulkImportSession(items = queued, parsing = true, parsedCount = startIndex)
         viewModelScope.launch {
             val repository = repositoryFor(mode)
             val items = queued.toMutableList()
-            uris.forEachIndexed { index, uri ->
+            uris.forEachIndexed { offset, uri ->
+                val index = startIndex + offset
                 // 逐份推进进度，用户能看到「第几份 / 共几份」。
                 _bulkImport.value = _bulkImport.value?.copy(
                     items = items.toList(),
@@ -2433,6 +2440,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } ?: return@forEachIndexed
 
                 val fileName = input.fileName ?: "（未命名文件）"
+                // 同一份文件被追加两次时直接说明，不重复解析、也不静默覆盖。
+                if (fileName in existingNames) {
+                    items[index] = items[index].copy(
+                        fileName = fileName,
+                        state = BulkImportState.FAILED,
+                        message = "这份文件已经在队列里了，不会重复导入",
+                    )
+                    return@forEachIndexed
+                }
                 when (val outcome = repository.prepare(provider, input)) {
                     is PrepareOutcome.Ready -> items[index] = items[index].copy(
                         fileName = fileName,

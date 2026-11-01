@@ -1,13 +1,18 @@
 package com.relos.personalfinance
 
 import android.app.Application
+import android.net.Uri
 import com.relos.personalfinance.data.FinanceDatabase
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.importer.ConfirmOutcome
 import com.relos.personalfinance.importer.ImportRepository
 import com.relos.personalfinance.importer.PrepareOutcome
 import com.relos.personalfinance.importer.StatementInput
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -41,10 +46,14 @@ class BulkImportTest {
         context = RuntimeEnvironment.getApplication()
         previous = FinanceDatabase.swapInstanceForTest(FinanceDatabase.inMemory(context))
         db = FinanceDatabase.get(context)
+        // viewModelScope 走 Dispatchers.Main；Robolectric 的 Main 需要主 Looper 在跑，
+        // 这里换成 Unconfined，让批量导入的协程在当前线程直接跑完。
+        Dispatchers.setMain(UnconfinedTestDispatcher())
     }
 
     @After
     fun tearDown() {
+        Dispatchers.resetMain()
         FinanceDatabase.swapInstanceForTest(previous)?.let { runCatching { it.close() } }
         runCatching { db.close() }
     }
@@ -94,6 +103,63 @@ class BulkImportTest {
         assertTrue(!committing.finished)
         // 写入中的条目既不是「待确认」也不是「待解析」——不会重复提交。
         assertTrue(!committing.hasWorkLeft)
+    }
+
+    @Test
+    fun addingMoreFilesKeepsTheOnesAlreadyQueued() = runBlocking {
+        // v0.13.25：有些 ROM 的文件选择器只给单选，用户只能「选一个 → 再点入口 → 再加一个」。
+        // 第二次调用必须**追加**，不能把第一份冲掉。
+        val vm = MainViewModel(context)
+        vm.prepareBulkImport(ProviderKey.ALIPAY, listOf(fileUri("first.csv", MERCHANT_A)))
+        awaitBulkParsed(vm)
+        assertEquals(1, checkNotNull(vm.bulkImport.value).total)
+
+        vm.prepareBulkImport(ProviderKey.ALIPAY, listOf(fileUri("second.csv", MERCHANT_B)))
+        awaitBulkParsed(vm)
+        val afterSecond = checkNotNull(vm.bulkImport.value)
+
+        assertEquals("第二次选择必须追加而不是覆盖", 2, afterSecond.total)
+        assertEquals(2, afterSecond.readyCount)
+        assertTrue(afterSecond.items.map { it.fileName }.containsAll(listOf("first.csv", "second.csv")))
+    }
+
+    @Test
+    fun addingTheSameFileTwiceIsReportedInsteadOfSilentlyDuplicated() = runBlocking {
+        val vm = MainViewModel(context)
+        vm.prepareBulkImport(ProviderKey.ALIPAY, listOf(fileUri("dup.csv", MERCHANT_A)))
+        awaitBulkParsed(vm)
+        vm.prepareBulkImport(ProviderKey.ALIPAY, listOf(fileUri("dup.csv", MERCHANT_A)))
+        awaitBulkParsed(vm)
+
+        val session = checkNotNull(vm.bulkImport.value)
+        assertEquals(2, session.total)
+        assertEquals(1, session.readyCount)
+        assertEquals(1, session.failedCount)
+        assertTrue(
+            session.items.first { it.state == BulkImportState.FAILED }
+                .message.orEmpty().contains("已经在队列里"),
+        )
+    }
+
+    /** 把一份 CSV 写进 cacheDir 并用 file:// Uri 交给批量导入（Robolectric 能直接读）。 */
+    private fun fileUri(fileName: String, merchant: String): Uri {
+        val file = File(context.cacheDir, fileName)
+        file.writeText(
+            """
+            交易时间,交易分类,交易对方,金额,收/支,交易状态,交易订单号
+            2026-09-01 10:00:00,餐饮,$merchant,12.50,支出,交易成功,$merchant-1
+            """.trimIndent(),
+        )
+        return Uri.fromFile(file)
+    }
+
+    private suspend fun awaitBulkParsed(vm: MainViewModel) {
+        repeat(200) {
+            val session = vm.bulkImport.value
+            if (session != null && !session.parsing) return
+            kotlinx.coroutines.delay(10)
+        }
+        throw AssertionError("批量导入解析没有结束：${vm.bulkImport.value}")
     }
 
     @Test

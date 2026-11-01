@@ -47,7 +47,15 @@ class HistoryUiTest {
         )
         var deleted = ""
         compose.setContent {
-            FinanceTheme { HistoryTab(listOf(attempt), DatabaseCounts(events = 2, documents = 1, attempts = 1)) { deleted = it } }
+            // v0.13.29：HistoryTab 末尾新增了多选相关参数，尾随 lambda 不再指向 onDeleteAttempt，
+            // 因此这里必须用具名参数。
+            FinanceTheme {
+                HistoryTab(
+                    listOf(attempt),
+                    DatabaseCounts(events = 2, documents = 1, attempts = 1),
+                    onDeleteAttempt = { deleted = it },
+                )
+            }
         }
 
         compose.onNodeWithText("alipay-2026-10.csv").performClick()

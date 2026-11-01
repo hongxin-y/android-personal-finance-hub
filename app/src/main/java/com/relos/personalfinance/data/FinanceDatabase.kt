@@ -468,6 +468,22 @@ interface FinanceDao {
     @Query("SELECT eventId FROM normalized_events WHERE merchant = :merchant ORDER BY eventId ASC")
     suspend fun eventIdsByMerchant(merchant: String): List<String>
 
+    /**
+     * v0.13.29「按商户记住分类」用：该商户下**还没有手动分类**的记录。
+     *
+     * 只补没有手动分类的行 —— 用户已经逐笔改过的不碰，否则「记住规则」
+     * 会变成「悄悄覆盖我上次的手动调整」。
+     */
+    @Query(
+        """
+        SELECT e.eventId FROM normalized_events e
+        LEFT JOIN event_categories c ON c.eventId = e.eventId
+        WHERE c.eventId IS NULL AND lower(trim(e.merchant)) = lower(trim(:merchant))
+        ORDER BY e.eventId ASC
+        """,
+    )
+    suspend fun eventIdsByMerchantWithoutCategory(merchant: String): List<String>
+
     @Query("SELECT e.eventId FROM normalized_events e LEFT JOIN event_categories c ON c.eventId = e.eventId WHERE COALESCE(c.categoryId, e.suggestedCategory) = :category ORDER BY e.eventId ASC")
     suspend fun eventIdsByEffectiveCategory(category: String): List<String>
 

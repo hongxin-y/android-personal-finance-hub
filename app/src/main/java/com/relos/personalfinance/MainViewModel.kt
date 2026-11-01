@@ -322,6 +322,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val autoRulePreferences = application.getSharedPreferences("auto_rules", android.content.Context.MODE_PRIVATE)
     private val categoryPreferences = application.getSharedPreferences("custom_categories", android.content.Context.MODE_PRIVATE)
     private val reconciliationRulePreferences = application.getSharedPreferences("reconciliation_rules", android.content.Context.MODE_PRIVATE)
+    private val merchantCategoryPreferences = application.getSharedPreferences(MerchantCategoryRules.PREFERENCES_NAME, android.content.Context.MODE_PRIVATE)
     private val enrichingModes = mutableSetOf<Boolean>()
 
     private companion object {
@@ -417,6 +418,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val merchantAliases: StateFlow<List<MerchantAliasGroup>> = _merchantAliases.asStateFlow()
     private val _autoRules = MutableStateFlow(loadAutoRules())
     val autoRules: StateFlow<List<AutoRule>> = _autoRules.asStateFlow()
+
+    /**
+     * v0.13.29：按商户记住分类（默认开启）。
+     *
+     * 用户改一笔的分类 → 这条被记住 → 以后导入的同一商户自动落到同一分类。
+     * 开关与规则条数都暴露给设置页，避免「它背着我做了什么」。
+     */
+    private val _merchantCategoryLearning = MutableStateFlow(
+        MerchantCategoryRules.isLearningEnabled(merchantCategoryPreferences),
+    )
+    val merchantCategoryLearning: StateFlow<Boolean> = _merchantCategoryLearning.asStateFlow()
+    private val _merchantCategoryRuleCount = MutableStateFlow(
+        MerchantCategoryRules.load(merchantCategoryPreferences).size,
+    )
+    val merchantCategoryRuleCount: StateFlow<Int> = _merchantCategoryRuleCount.asStateFlow()
+
+    fun setMerchantCategoryLearning(enabled: Boolean) {
+        MerchantCategoryRules.setLearningEnabled(merchantCategoryPreferences, enabled)
+        _merchantCategoryLearning.value = enabled
+    }
+
     private val autoRuleUndo = ArrayDeque<List<AutoRule>>()
     private val _autoRuleUndoAvailable = MutableStateFlow(false)
     val autoRuleUndoAvailable: StateFlow<Boolean> = _autoRuleUndoAvailable.asStateFlow()
@@ -2067,7 +2089,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 transactionsFor(mode).setCategoryId(eventId, categoryId)
-                val message = if (categoryId == null) "已恢复账单 / 自动分类" else "已归类为${categoryLabelOf(categoryId, _customCategories.value)}"
+                val learnedMerchant = rememberMerchantCategory(mode, eventId, categoryId)
+                val base = if (categoryId == null) "已恢复账单 / 自动分类" else "已归类为${categoryLabelOf(categoryId, _customCategories.value)}"
+                val message = when {
+                    learnedMerchant == null -> base
+                    else -> "$base · 已记住「$learnedMerchant」以后都用这个分类（可在设置里关掉）"
+                }
                 if (demoMode.value == mode) _state.value = _state.value.copy(notice = message)
                 markEditSuccess(message)
             } catch (cancelled: CancellationException) {
@@ -2084,6 +2111,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setCategoryForMerchant(merchant: String, category: TransactionCategory?) {
         setCategoryForMerchantId(merchant, category?.name)
+    }
+
+    /**
+     * v0.13.29：把这次分类记成「商户 → 分类」规则，并补给该商户还没分类的旧记录。
+     *
+     * 返回被记住的商户名（用于界面提示）；未开启、没有商户名、或本次是「恢复自动分类」时返回 null。
+     */
+    private suspend fun rememberMerchantCategory(mode: Boolean, eventId: String, categoryId: String?): String? {
+        if (!_merchantCategoryLearning.value) return null
+        val merchant = daoFor(mode).eventById(eventId)?.merchant?.trim().orEmpty()
+        if (merchant.isEmpty()) return null
+        MerchantCategoryRules.remember(merchantCategoryPreferences, merchant, categoryId)
+        _merchantCategoryRuleCount.value = MerchantCategoryRules.load(merchantCategoryPreferences).size
+        if (categoryId != null) {
+            // 只补「还没有手动分类」的记录；已经逐笔改过的行不动。
+            runCatching { transactionsFor(mode).applyMerchantCategoryRule(merchant, categoryId) }
+        }
+        return merchant
+    }
+
+    /** v0.13.29：导入完成后把已记住的商户规则补给新记录（只补没有手动分类的行）。 */
+    private suspend fun applyLearnedMerchantCategories(mode: Boolean) {
+        if (!_merchantCategoryLearning.value) return
+        val rules = MerchantCategoryRules.load(merchantCategoryPreferences)
+        if (rules.isEmpty()) return
+        rules.forEach { (merchant, categoryId) ->
+            runCatching { transactionsFor(mode).applyMerchantCategoryRule(merchant, categoryId) }
+        }
     }
 
     fun setCategoryForMerchantId(merchant: String, categoryId: String?) {
@@ -2759,6 +2814,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var autoUnmatched = 0
                 var autoError: String? = null
                 if (outcome is ConfirmOutcome.Committed) {
+                    // v0.13.29：先把已记住的商户分类补给新记录，再做跨来源匹配 ——
+                    // 分类只影响展示，先做完可以让用户点开列表时就看到正确的分类。
+                    runCatching { applyLearnedMerchantCategories(mode) }
                     try {
                         val auto = withContext(Dispatchers.IO) {
                             reconciliationFor(mode).autoMatchSameTransactions(
@@ -2921,6 +2979,130 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     else -> "已删除导入记录、原始文件与 ${result.deletedEvents} 笔交易"
                 },
             )
+        }
+    }
+
+    // ------------------------------------------------- v0.13.29 多选删除导入任务
+
+    /**
+     * 多选删除的会话状态。
+     *
+     * 为什么不复用单条的 `importDeletePreview`：单条删除是「点开一条 → 看影响面 → 选范围」，
+     * 批量删除要先看**合计**影响面（N 份账单、M 笔交易、多少条关联），
+     * 否则用户点「删除 7 份」时根本不知道自己删掉的是 30 笔还是 3000 笔。
+     */
+    data class BatchImportDeleteState(
+        val attemptIds: List<String> = emptyList(),
+        val mode: ImportDeleteMode = ImportDeleteMode.RECORD_ONLY,
+        val previews: List<ImportDeletePreview> = emptyList(),
+        val loading: Boolean = true,
+        val running: Boolean = false,
+    ) {
+        val transactionCount: Int get() = previews.sumOf { it.transactionCount }
+        val rawRecordCount: Int get() = previews.sumOf { it.rawRecordCount }
+        val linkedCount: Int get() = previews.sumOf { it.linkedCount }
+        val splitCount: Int get() = previews.sumOf { it.splitCount }
+        val sharedCount: Int get() = previews.count { it.sharedDocument }
+        val hasDeletableBill: Boolean get() = previews.any { it.documentId != null }
+    }
+
+    private val _historySelectionMode = MutableStateFlow(false)
+    val historySelectionMode: StateFlow<Boolean> = _historySelectionMode.asStateFlow()
+    private val _historySelection = MutableStateFlow<Set<String>>(emptySet())
+    val historySelection: StateFlow<Set<String>> = _historySelection.asStateFlow()
+    private val _batchImportDelete = MutableStateFlow<BatchImportDeleteState?>(null)
+    val batchImportDelete: StateFlow<BatchImportDeleteState?> = _batchImportDelete.asStateFlow()
+
+    fun startHistorySelection() {
+        _historySelectionMode.value = true
+    }
+
+    fun stopHistorySelection() {
+        _historySelectionMode.value = false
+        _historySelection.value = emptySet()
+    }
+
+    fun toggleHistorySelection(attemptId: String) {
+        val current = _historySelection.value
+        _historySelection.value = if (attemptId in current) current - attemptId else current + attemptId
+    }
+
+    fun selectAllHistory(attemptIds: List<String>, selected: Boolean) {
+        _historySelection.value = if (selected) attemptIds.toSet() else emptySet()
+    }
+
+    /** 打开批量删除确认框：先逐条取影响面，合计后展示。 */
+    fun requestBatchImportDelete() {
+        val ids = _historySelection.value.toList()
+        if (ids.isEmpty()) return
+        if (_batchImportDelete.value?.running == true) return
+        val mode = demoMode.value
+        _batchImportDelete.value = BatchImportDeleteState(attemptIds = ids)
+        viewModelScope.launch {
+            val previews = withContext(Dispatchers.IO) {
+                ids.mapNotNull { id -> runCatching { repositoryFor(mode).previewImportDelete(id) }.getOrNull() }
+            }
+            if (demoMode.value != mode) return@launch
+            _batchImportDelete.value = BatchImportDeleteState(
+                attemptIds = ids,
+                mode = if (previews.any { it.documentId != null }) {
+                    ImportDeleteMode.BILL_AND_TRANSACTIONS
+                } else {
+                    ImportDeleteMode.RECORD_ONLY
+                },
+                previews = previews,
+                loading = false,
+            )
+        }
+    }
+
+    fun setBatchImportDeleteMode(mode: ImportDeleteMode) {
+        val current = _batchImportDelete.value ?: return
+        if (current.running) return
+        if (mode == ImportDeleteMode.BILL_AND_TRANSACTIONS && !current.hasDeletableBill) return
+        _batchImportDelete.value = current.copy(mode = mode)
+    }
+
+    fun dismissBatchImportDelete() {
+        if (_batchImportDelete.value?.running == true) return
+        _batchImportDelete.value = null
+    }
+
+    fun confirmBatchImportDelete() {
+        val current = _batchImportDelete.value ?: return
+        if (current.running) return
+        val mode = demoMode.value
+        val deleteMode = current.mode
+        _batchImportDelete.value = current.copy(running = true)
+        viewModelScope.launch {
+            var deleted = 0
+            var events = 0
+            var failed = 0
+            withContext(Dispatchers.IO) {
+                current.attemptIds.forEach { id ->
+                    val result = runCatching { repositoryFor(mode).deleteImportAttempt(id, deleteMode) }.getOrNull()
+                    when {
+                        result == null || !result.deleted -> failed++
+                        else -> {
+                            deleted++
+                            events += result.deletedEvents
+                        }
+                    }
+                }
+            }
+            if (demoMode.value != mode) return@launch
+            _batchImportDelete.value = null
+            _historySelection.value = emptySet()
+            _historySelectionMode.value = false
+            val message = buildString {
+                append("已删除 $deleted 个导入任务")
+                when (deleteMode) {
+                    ImportDeleteMode.RECORD_ONLY -> append("；交易仍保留在账本中")
+                    ImportDeleteMode.BILL_AND_TRANSACTIONS -> append("，共移除 $events 笔交易")
+                }
+                if (failed > 0) append("；$failed 个未能删除（可能已被删除）")
+            }
+            _state.value = _state.value.copy(statusMessage = message)
         }
     }
 

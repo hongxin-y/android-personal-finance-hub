@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -58,6 +59,14 @@ internal fun HistoryTab(
     attempts: List<ImportAttemptEntity>,
     counts: DatabaseCounts,
     onDeleteAttempt: (String) -> Unit = {},
+    // v0.13.29：多选删除（用户要求历史页与导入页都能批量删）
+    selectionMode: Boolean = false,
+    selection: Set<String> = emptySet(),
+    onStartSelection: () -> Unit = {},
+    onStopSelection: () -> Unit = {},
+    onToggleSelection: (String) -> Unit = {},
+    onSelectAll: (List<String>, Boolean) -> Unit = { _, _ -> },
+    onBatchDelete: () -> Unit = {},
 ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -68,21 +77,56 @@ internal fun HistoryTab(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (selectionMode) {
+                // 多选态：只露「选了几条 / 全选 / 删除」，不再显示逐条的展开按钮。
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("已选 ${selection.size} 个", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    TextButton(
+                        onClick = { onSelectAll(attempts.map { it.attemptId }, selection.size != attempts.size) },
+                        modifier = Modifier.testTag("history-select-all"),
+                    ) { Text(if (selection.size == attempts.size && attempts.isNotEmpty()) "全不选" else "全选") }
+                    TextButton(onClick = onStopSelection, modifier = Modifier.testTag("history-selection-cancel")) { Text("取消") }
+                }
+                PButtonDanger(
+                    onClick = onBatchDelete,
+                    enabled = selection.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().testTag("history-batch-delete"),
+                ) { Text(if (selection.isEmpty()) "删除选中的导入任务…" else "删除选中的 ${selection.size} 个导入任务…") }
+            } else {
+                TextButton(
+                    onClick = onStartSelection,
+                    enabled = attempts.isNotEmpty(),
+                    modifier = Modifier.testTag("history-selection-start"),
+                ) { Text("多选删除") }
+            }
         }
         if (attempts.isEmpty()) item {
             Text("还没有导入任务。选择一份账单后，结果会保存在这里。", Modifier.padding(vertical = 24.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         items(attempts, key = { it.attemptId }) { attempt ->
             var expanded by rememberSaveable(attempt.attemptId) { mutableStateOf(false) }
+            val checked = attempt.attemptId in selection
             Card(
-                Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                Modifier.fillMaxWidth().clickable {
+                    if (selectionMode) onToggleSelection(attempt.attemptId) else expanded = !expanded
+                },
                 shape = RoundedCornerShape(17.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(
+                    1.dp,
+                    if (selectionMode && checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                ),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (selectionMode) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { onToggleSelection(attempt.attemptId) },
+                                modifier = Modifier.testTag("history-select-${attempt.attemptId}"),
+                            )
+                        }
                         Text(providerText(attempt.providerId), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         Text(
                             attemptStatusText(attempt.status),
@@ -112,6 +156,8 @@ internal fun HistoryTab(
                     Text(formatTime(attempt.createdAtEpochMs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     attempt.errorMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     // 审计 U-13：整卡可点 + 明确的展开按钮，避免只有小箭头可点。
+                    // v0.13.29：多选态下不展开详情，避免「点一下选中、又一下展开」的手势冲突。
+                    if (!selectionMode) {
                     TextButton(
                         onClick = { expanded = !expanded },
                         modifier = Modifier.testTag("history-expand-${attempt.attemptId}"),
@@ -141,6 +187,7 @@ internal fun HistoryTab(
                             enabled = attempt.status != ImportStatus.PREPARED.name || attempt.documentId == null,
                             modifier = Modifier.fillMaxWidth().testTag("history-delete-${attempt.attemptId}"),
                         ) { Text("删除这个导入任务…") }
+                    }
                     }
                 }
             }

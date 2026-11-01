@@ -113,6 +113,26 @@ class TransactionRepository(
             }
         }
 
+    /**
+     * v0.13.29「按商户记住分类」：把记住的分类补给该商户**还没有手动分类**的记录。
+     *
+     * 返回实际补上的笔数。已经有手动分类的行一律不动。
+     */
+    suspend fun applyMerchantCategoryRule(merchant: String, categoryId: String): Int {
+        val exactMerchant = merchant.trim()
+        if (exactMerchant.isEmpty() || categoryId.isBlank()) return 0
+        return withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val dao = database.dao()
+                val ids = dao.eventIdsByMerchantWithoutCategory(exactMerchant)
+                if (ids.isEmpty()) return@withTransaction 0
+                val now = clock()
+                dao.upsertEventCategories(ids.map { id -> EventCategoryEntity(id, categoryId, now) })
+                ids.size
+            }
+        }
+    }
+
     suspend fun setCategoryForMerchantId(merchant: String, categoryId: String?) {
         val exactMerchant = merchant.trim()
         if (exactMerchant.isEmpty()) return

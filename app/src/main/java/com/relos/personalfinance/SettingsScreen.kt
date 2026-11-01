@@ -14,12 +14,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +58,9 @@ internal fun SettingsScreen(
     onAudit: () -> Unit = {},
     diagnosis: List<RefundRowDiagnosis> = emptyList(),
     onDiagnose: (String) -> Unit = {},
+    merchantCategoryLearning: Boolean = true,
+    merchantCategoryRuleCount: Int = 0,
+    onMerchantCategoryLearning: (Boolean) -> Unit = {},
 ) {
     var diagnosisQuery by rememberSaveable { mutableStateOf("") }
     Column(
@@ -109,6 +114,33 @@ internal fun SettingsScreen(
                 "这些是默认值，不是硬编码 —— 在「自动分类规则」里可以逐条改、关、加，或一键恢复默认。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            // v0.13.29：用户要求「按商户记住规则，而且默认开启」。
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("按商户记住分类", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "改一笔的分类后，同一商户以后自动用这个分类；只补还没有手动分类的记录。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = merchantCategoryLearning,
+                    onCheckedChange = onMerchantCategoryLearning,
+                    modifier = Modifier.testTag("settings-merchant-category-learning"),
+                )
+            }
+            Text(
+                if (merchantCategoryLearning) {
+                    "已记住 $merchantCategoryRuleCount 个商户的分类。"
+                } else {
+                    "已关闭：改分类只影响这一笔，不会记住商户。已记住的 $merchantCategoryRuleCount 条仍保留。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("settings-merchant-category-summary"),
             )
         }
 

@@ -128,6 +128,11 @@ private fun FinanceHubApp(
     val state by vm.state.collectAsStateWithLifecycle()
     val snapshot by vm.ledger.collectAsStateWithLifecycle()
     val refundDiagnosis by vm.refundDiagnosis.collectAsStateWithLifecycle()
+    val merchantCategoryLearning by vm.merchantCategoryLearning.collectAsStateWithLifecycle()
+    val merchantCategoryRuleCount by vm.merchantCategoryRuleCount.collectAsStateWithLifecycle()
+    val historySelectionMode by vm.historySelectionMode.collectAsStateWithLifecycle()
+    val historySelection by vm.historySelection.collectAsStateWithLifecycle()
+    val batchImportDelete by vm.batchImportDelete.collectAsStateWithLifecycle()
     val ledgerOverview by vm.ledgerOverview.collectAsStateWithLifecycle()
     val rawFeed by vm.transactions.collectAsStateWithLifecycle()
     val filters by vm.filters.collectAsStateWithLifecycle()
@@ -417,11 +422,22 @@ private fun FinanceHubApp(
                             folderPickerProvider = provider
                             folderPicker.launch(null)
                         },
+                        onManageImports = {
+                            vm.startHistorySelection()
+                            vm.selectTab(FinanceTab.HISTORY)
+                        },
                     )
                     FinanceTab.HISTORY -> HistoryTab(
                         visibleSnapshot.attempts,
                         visibleSnapshot.counts,
                         onDeleteAttempt = vm::requestImportDelete,
+                        selectionMode = historySelectionMode,
+                        selection = historySelection,
+                        onStartSelection = vm::startHistorySelection,
+                        onStopSelection = vm::stopHistorySelection,
+                        onToggleSelection = vm::toggleHistorySelection,
+                        onSelectAll = vm::selectAllHistory,
+                        onBatchDelete = vm::requestBatchImportDelete,
                     )
                     // v0.13.18：外观 / 维护 / 自检 / 账本概况 / 查单笔 / 无效交易清单统一收进设置。
                     FinanceTab.SETTINGS -> SettingsScreen(
@@ -443,6 +459,9 @@ private fun FinanceHubApp(
                         onAudit = vm::auditRefundData,
                         diagnosis = refundDiagnosis,
                         onDiagnose = vm::diagnoseRefundRows,
+                        merchantCategoryLearning = merchantCategoryLearning,
+                        merchantCategoryRuleCount = merchantCategoryRuleCount,
+                        onMerchantCategoryLearning = vm::setMerchantCategoryLearning,
                     )
                     }
                 }
@@ -577,6 +596,15 @@ private fun FinanceHubApp(
             onDismiss = vm::dismissImportDelete,
         )
     }
+    // v0.13.29：多选批量删除（历史页与导入页共用同一个确认框）。
+    batchImportDelete?.let { batch ->
+        BatchImportDeleteDialog(
+            state = batch,
+            onMode = vm::setBatchImportDeleteMode,
+            onConfirm = vm::confirmBatchImportDelete,
+            onDismiss = vm::dismissBatchImportDelete,
+        )
+    }
     if (maintenanceOpen) {
         MaintenanceSheet(
             state = state,
@@ -650,9 +678,95 @@ internal fun ImportDeleteDialog(
     )
 }
 
+/**
+ * v0.13.29：多选批量删除的确认框。
+ *
+ * 与单条删除的区别只在**影响面是合计值**：用户点「删除 7 份」时，
+ * 必须先看到合计多少笔交易、多少条关联、多少份共享原始文件，
+ * 否则这个按钮就是一把没有刻度的刀。
+ */
 @Composable
-private fun ImportTab(
-    state: MainUiState,
+internal fun BatchImportDeleteDialog(
+    state: MainViewModel.BatchImportDeleteState,
+    onMode: (ImportDeleteMode) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var acknowledged by rememberSaveable(state.attemptIds.size, state.mode) { mutableStateOf(false) }
+    val needsAck = state.mode == ImportDeleteMode.BILL_AND_TRANSACTIONS
+    AlertDialog(
+        onDismissRequest = { if (!state.running) onDismiss() },
+        title = { Text("删除 ${state.attemptIds.size} 个导入任务") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.loading) {
+                    Text("正在统计影响面…", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(
+                        "合计影响 ${state.transactionCount} 笔交易、${state.rawRecordCount} 条原始行、" +
+                            "${state.linkedCount} 条关联、${state.splitCount} 个拆分项。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (state.sharedCount > 0) {
+                        Text(
+                            "其中 ${state.sharedCount} 个任务的原始文件被其它导入记录共享，删除账单时不会删掉共享文件。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                Text(
+                    "请选择删除范围。取消不做任何改动；删除账单及交易不可恢复，关联的退款/同账关系会解除。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                ImportDeleteMode.entries.forEach { item ->
+                    val enabled = !state.running && when (item) {
+                        ImportDeleteMode.RECORD_ONLY -> true
+                        ImportDeleteMode.BILL_AND_TRANSACTIONS -> state.hasDeletableBill
+                    }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable(enabled = enabled) { onMode(item); acknowledged = false }
+                            .testTag("batch-import-delete-mode-${item.name}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = state.mode == item, onClick = { onMode(item); acknowledged = false }, enabled = enabled)
+                        Text(
+                            when (item) {
+                                ImportDeleteMode.RECORD_ONLY -> "仅删除导入任务（保留交易和原始文件）"
+                                ImportDeleteMode.BILL_AND_TRANSACTIONS -> "删除账单及其关联交易（不可恢复）"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+                if (needsAck) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable(enabled = !state.running) { acknowledged = !acknowledged }
+                            .testTag("batch-import-delete-ack"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it }, enabled = !state.running)
+                        Text("我已了解：这些删除不可撤销，退款/同账关联会解除。", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = !state.running && !state.loading &&
+                    state.previews.isNotEmpty() && (!needsAck || acknowledged),
+            ) { Text(if (state.running) "正在删除…" else "确认删除") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !state.running) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun ImportTab(    state: MainUiState,
     counts: DatabaseCounts,
     vm: MainViewModel,
     bulk: BulkImportSession? = null,
@@ -660,6 +774,7 @@ private fun ImportTab(
     onPickFile: (ProviderKey) -> Unit,
     onPickFiles: (ProviderKey) -> Unit = {},
     onPickFolder: (ProviderKey) -> Unit = {},
+    onManageImports: () -> Unit = {},
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -721,6 +836,20 @@ private fun ImportTab(
             Text("已保存在手机", style = MaterialTheme.typography.titleMedium)
             Text("${counts.documents} 份源文件　·　${counts.events} 笔去重后交易", style = MaterialTheme.typography.bodyMedium)
             Text("当前每个平台使用一个导入账户。分类和原始账单保存在本机。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            // v0.13.29：用户要求「导入页也加一个删除已导入的入口」——
+            // 导错了却要绕到「导入 → 历史」再逐条点，是很容易找不到的路径。
+            Text("导错了？", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "共 ${counts.attempts} 个导入任务，可多选后一起删除；删除范围（只删记录 / 连账单和交易一起删）会先给出影响面。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            PButtonSecondary(
+                onClick = onManageImports,
+                enabled = counts.attempts > 0,
+                modifier = Modifier.fillMaxWidth().testTag("import-manage-imports"),
+            ) { Text("删除已导入的账单（可多选）") }
         }
         // v0.13.18：外观 / 数据维护与诊断 / 支持与说明 / 演示模式已全部移出导入页 ——
         // 前三个搬进「设置」，演示模式直接删除。

@@ -99,8 +99,13 @@ object StatementParser {
         }
         val lower = fileName.lowercase(Locale.ROOT)
         if (lower.endsWith(".pdf")) {
-            if (provider != ProviderKey.CMB) throw StatementParseException("原始文件已保存；PDF 当前仅支持招商银行带文字层的交易流水，其他平台 PDF 暂不支持")
-            return CmbPdfRouter.read(bytes)
+            // v0.13.26：先按 PDF 自己的标题判断版式，再回头看界面选的平台。
+            //
+            // 以前这里第一行就是 `if (provider != CMB) throw`，于是批量导入里
+            // 平台默认是「支付宝」时，整批招行信用卡对账单都会被判「不支持 PDF」——
+            // 用户看到的是「信用卡 pdf 怎么不支持了」。版式由文件内容决定，
+            // 不该被一个界面选择挡住；只有认不出招行版式时才给出针对平台的提示。
+            return CmbPdfRouter.read(bytes, declaredProvider = provider)
         }
         if (lower.endsWith(".xls")) {
             throw StatementParseException(

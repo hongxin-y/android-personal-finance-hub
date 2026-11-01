@@ -227,6 +227,19 @@ class StatementParserTest {
     }
 
     @Test
+    fun pdfIsNotRejectedJustBecauseTheProviderDropdownSaysAlipay() {
+        // v0.13.26：批量导入里平台是整批共用的，默认值又是「支付宝」。
+        // 以前 `if (provider != CMB) throw` 会把整批招行信用卡账单判成「不支持 PDF」。
+        // 版式由文件内容决定：这里仍应进入 PDF 解析路径，而不是报「其他平台 PDF 暂不支持」。
+        val error = assertThrows(StatementParseException::class.java) {
+            StatementParser.parse(ProviderKey.ALIPAY, "2026年01月信用卡账单.pdf", "%PDF-1.4".toByteArray())
+        }
+        val message = error.message.orEmpty()
+        assertTrue("应提示文件已保存：$message", message.contains("已保存"))
+        assertFalse("不该再报平台不支持：$message", message.contains("其他平台 PDF 暂不支持"))
+    }
+
+    @Test
     fun pdfZipAndUnknownExtensionsAreRejectedClearly() {
         val pdfError = assertThrows(StatementParseException::class.java) {
             StatementParser.parse(ProviderKey.CMB, "cmb-2026-10.pdf", "%PDF-1.4".toByteArray())

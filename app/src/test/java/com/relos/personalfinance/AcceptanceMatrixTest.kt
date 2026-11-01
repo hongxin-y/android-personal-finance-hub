@@ -252,6 +252,124 @@ class AcceptanceMatrixTest {
         )
     }
 
+    // ------------------------------------------------- 批量本人互转：先看清 N 笔
+
+    @Test
+    fun bulkSelfTransferMustReportHowManyRowsItWillChange() = runBlocking {
+        val rows = (1..3).map { index ->
+            payment("bulk-self-$index", "10.0$index", "美团金融", "2026-10-0${index} 09:00:00")
+        }
+        insert(*rows.toTypedArray())
+
+        // 预览必须给出真实笔数 —— 一点就批改整个商户是审计 D-07 明令禁止的。
+        val preview = transactions.selfTransferBulkPreview("美团金融")
+        assertEquals(3, preview.affectedCount)
+        // 还没有人工标记时，覆盖提示为 0。
+        assertEquals(0, preview.manualCount)
+
+        transactions.setSelfTransferForMerchant("美团金融", com.relos.personalfinance.data.SelfTransferDecision.SELF)
+        // 再次预览时，3 笔都已是人工标记 —— 界面据此提示「会被这次选择覆盖」。
+        assertEquals(3, transactions.selfTransferBulkPreview("美团金融").manualCount)
+    }
+
+    @Test
+    fun bulkSelfTransferRefusesToOverwriteLinkedRows() = runBlocking {
+        val pay = payment("bulk-linked-pay", "50.00", "携程", "2026-10-01 09:00:00")
+        val refund = refund("bulk-linked-refund", "50.00", "携程", "2026-10-02 09:00:00")
+        insert(pay, refund)
+        reconciliation.confirm(LinkKind.REFUND, pay.eventId, refund.eventId)
+
+        // 已参与退款关联的记录再被批量标成互转，会把净额算成两笔 —— 必须拒绝并说明原因。
+        val error = runCatching {
+            transactions.setSelfTransferForMerchant("携程", com.relos.personalfinance.data.SelfTransferDecision.SELF)
+        }.exceptionOrNull()
+        assertTrue(error is com.relos.personalfinance.data.ReconciliationException)
+        assertTrue(error?.message.orEmpty().contains("取消关联"))
+    }
+
+    // ------------------------------------------------- 拆分保存失败：草稿与数据都不动
+
+    @Test
+    fun invalidSplitSaveWritesNothingAndKeepsExistingRows() = runBlocking {
+        val pay = payment("split-pay", "100.00", "携程", "2026-10-01 09:00:00")
+        insert(pay)
+        // 先保存一份合法拆分（60 / 40）。
+        val saved = transactions.saveSplits(
+            pay.eventId,
+            listOf(
+                EventAmountSplitEntity("", pay.eventId, TransactionCategory.FOOD.name, "60.00", "", 0, 0L),
+                EventAmountSplitEntity("", pay.eventId, TransactionCategory.TRANSPORT.name, "40.00", "", 1, 0L),
+            ),
+        )
+        assertTrue(saved)
+        assertEquals(2, transactions.observeSplits(pay.eventId).first().size)
+
+        // 再提交一份「合计 110 ≠ 100」的非法拆分：必须整批拒绝，且不能破坏已保存的那份。
+        val rejected = transactions.saveSplits(
+            pay.eventId,
+            listOf(
+                EventAmountSplitEntity("", pay.eventId, TransactionCategory.FOOD.name, "70.00", "", 0, 0L),
+                EventAmountSplitEntity("", pay.eventId, TransactionCategory.TRANSPORT.name, "40.00", "", 1, 0L),
+            ),
+        )
+        assertTrue(!rejected)
+        val remaining = transactions.observeSplits(pay.eventId).first()
+        assertEquals(2, remaining.size)
+        assertEquals(setOf("60.00", "40.00"), remaining.map { it.amountDecimal }.toSet())
+    }
+
+    // ------------------------------------------------- P0-05 真实数据：一笔付款被两笔部分退款抵扣
+
+    @Test
+    fun realCtripOrderSplitIntoTwoPartialRefundsKeepsCategoryTotalsConserved() = runBlocking {
+        // 真实账单：招行 2026-08-11 支出 1899.68（特约）携程旅行网；
+        // 2026-08-22 两笔退款 967.29 + 932.39 = 1899.68（两笔状态原文都是「未知」）。
+        val pay = event(
+            id = "ctrip-pay",
+            direction = "OUT",
+            amount = "1899.68",
+            status = "未知",
+            eventType = "TRANSACTION",
+            merchant = "（特约）携程旅行网",
+            occurredAt = "2026-08-11 10:00:00",
+            provider = ProviderKey.CMB,
+        )
+        val ref1 = event(
+            id = "ctrip-ref-967",
+            direction = "IN",
+            amount = "967.29",
+            status = "未知",
+            eventType = "REFUND",
+            merchant = "（特约）携程旅行网",
+            occurredAt = "2026-08-22 10:00:00",
+            provider = ProviderKey.CMB,
+        )
+        val ref2 = event(
+            id = "ctrip-ref-932",
+            direction = "IN",
+            amount = "932.39",
+            status = "未知",
+            eventType = "REFUND",
+            merchant = "（特约）携程旅行网",
+            occurredAt = "2026-08-22 11:00:00",
+            provider = ProviderKey.CMB,
+        )
+        insert(pay, ref1, ref2)
+
+        // 一笔付款吸收两笔部分退款：匹配成功，且金额精确补齐。
+        val matched = reconciliation.autoMatchRefunds()
+        assertEquals(2, matched.matchedPairs)
+        val breakdown = checkNotNull(reconciliation.refundBreakdown(pay.eventId))
+        assertTrue(breakdown.isFullyRefunded)
+        assertEquals(2, breakdown.parts.size)
+
+        // 净额折叠后这一对整组不再出现在列表里（已全额退款），汇总的支出合计为 0。
+        val summary = transactions
+            .observeSummary(null, null, null, "", false, excludeReconciledRefunds = true)
+            .first()
+        assertEquals(0, summary.currencies.sumOf { it.expenseDecimal.toBigDecimal() }.compareTo(BigDecimal.ZERO))
+    }
+
     // ------------------------------------------------- 工具
 
     private fun statistics(

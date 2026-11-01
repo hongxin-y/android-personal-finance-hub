@@ -272,27 +272,30 @@ internal fun SelfTransferSheet(
             onSelect(decision)
         }
     }
-    ProtoSheet(
+    // 审计 §9.3：与分类 / 拆分弹窗共用同一个编辑协议（标题 + 交易摘要 + 固定底部操作区）。
+    TransactionEditSheetScaffold(
+        title = "自己账户间转账",
+        event = event,
         scope = ProtoSheetScope(onDismiss = onDismiss),
-        title = { Text("自己账户间转账", style = MaterialTheme.typography.titleLarge) },
-        // 审计 §9.3 / R-08：否决/确认这类决定放在**固定底部操作区**，
-        // 不随内容滚动，窄屏（含 320dp 宽的 Robolectric）也永远点得到。
-        foot = {
-            TransferDecisionButton(
-                title = "确认为本人账户互转",
-                selected = event.selfTransferDecision == "SELF" || automaticSelf,
-                onClick = { choose(SelfTransferDecision.SELF) },
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PButtonSecondary(
-                    onClick = { choose(SelfTransferDecision.NOT_SELF) },
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (event.selfTransferDecision == "NOT_SELF") "已确认非本人 ✓" else "不是本人互转") }
-                PButtonQuiet(onClick = { choose(null) }, modifier = Modifier.weight(1f)) { Text("恢复自动提示") }
+        // 底部固定区就是这个弹窗的主操作 —— 否决/确认不随内容滚动，
+        // 窄屏（含 320dp 宽的 Robolectric）也永远点得到（审计 R-08）。
+        footer = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TransferDecisionButton(
+                    title = "确认为本人账户互转",
+                    selected = event.selfTransferDecision == "SELF" || automaticSelf,
+                    onClick = { choose(SelfTransferDecision.SELF) },
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PButtonSecondary(
+                        onClick = { choose(SelfTransferDecision.NOT_SELF) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text(if (event.selfTransferDecision == "NOT_SELF") "已确认非本人 ✓" else "不是本人互转") }
+                    PButtonQuiet(onClick = { choose(null) }, modifier = Modifier.weight(1f)) { Text("恢复自动提示") }
+                }
             }
         },
     ) {
-        Text(TransactionPresentation.title(event), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (automaticSelf) {
             Text("已按账单规则自动识别为本人互转；当前仅是读取时投影，尚未写入手动标记。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         } else if (suggestion != null) {

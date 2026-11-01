@@ -357,10 +357,13 @@ internal fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            // 审计 §10「构建版本可查」：versionCode + versionName + commit SHA 三者都在，
+            // 用户报问题时可以直接照抄这一行，与 APK 产物对得上。
             Text(
-                "版本 v${BuildConfig.VERSION_NAME} · 构建 ${BuildConfig.GIT_SHA}",
+                "版本 v${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}） · 构建 ${BuildConfig.GIT_SHA}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("settings-build-version"),
             )
         }
         Spacer(Modifier.height(12.dp))

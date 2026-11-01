@@ -19,13 +19,30 @@ import kotlin.math.abs
  * 语义（与用户确认）：消费=支出(OUT)，退款=退款抵消费(REFUND/IN)，还款=资本划转(OUT，
  * 带「预约还款」措辞，由 [com.relos.personalfinance.data.CapitalTransferRules] 排除出个人收支)。
  *
- * 按列坐标提取，不 OCR；用账单分节标题（消费/退款/还款）决定收支方向，而不是猜正负号。
+ * 按列坐标提取，不 OCR；用账单分节标题（消费/退款/还款）决定收支方向，
+ * 并在分节缺失时用金额的正负号兜底（v0.13.28，见 [rowSemantics]）。
  */
 internal object CmbCreditCardStatementReader {
     private val headerWords = listOf("交易日", "记账日", "交易摘要", "人民币金额", "卡号末四位", "交易地金额")
     private val sectionWords = setOf("消费", "退款", "还款", "费用")
     private val dayPattern = Regex("\\d{2}/\\d{2}")
     private val numberPattern = Regex("[+-]?(?:\\d+|\\d{1,3}(?:,\\d{3})+)\\.\\d{2}")
+
+    /**
+     * v0.13.28：一行到底是支出还是入账。
+     *
+     * 以前只看分节标题。真实账单里「退款」分节一般能命中，但续页上没有分节标题，
+     * 于是一笔冲正（人民币金额写 `-996.00`）会落进「消费」的默认分支，
+     * 变成**又一笔 996 支出** —— 钱凭空多出来。金额符号是账单里最硬的事实：
+     * 负数就是入账，正数就是支出；只有「还款」分节例外（还款写负数但它是支出方向的本金划转，
+     * 由 [com.relos.personalfinance.data.CapitalTransferRules] 排除出个人收支）。
+     */
+    internal fun rowSemantics(section: String?, signIsNegative: Boolean): Pair<String, String> = when {
+        section == "退款" -> "IN" to "REFUND"
+        section == "还款" -> "OUT" to "TRANSACTION"
+        signIsNegative -> "IN" to "REFUND"
+        else -> "OUT" to "TRANSACTION"
+    }
     private val statementPeriodPatterns = listOf(
         Regex("(20\\d{2})年\\s*([01]?\\d)月"),
         Regex("(20\\d{2})[./-]([01]?\\d)"),
@@ -109,16 +126,13 @@ internal object CmbCreditCardStatementReader {
                         val card = cellOf(line, 4).replace(" ", "")
                         val original = cellOf(line, 5).replace(" ", "")
                         val dayMmDd = dayTrans.ifBlank { dayPost }
-                        val (direction, type) = when (selected) {
-                            "退款" -> "IN" to "REFUND"
-                            else -> "OUT" to "TRANSACTION" // 消费/还款同为 OUT；还款额外标资本措辞
-                        }
                         if (!dayPattern.matches(dayMmDd) || !numberPattern.matches(amountCell)) {
                             fail("第 ${pageIndex + 1} 页第 $pageRow 笔的日期或人民币金额无法完整确认，未导入任何交易")
                         }
                         val amount = BigDecimal(amountCell.replace(",", "")).abs()
-                        // 正负号校验：消费应为正；退款/还款应为负。仅记录不一致、标记复核，不改方向（方向由分节决定）。
                         val signIsNegative = amountCell.startsWith("-")
+                        val (direction, type) = rowSemantics(selected, signIsNegative)
+                        // 正负号校验：消费应为正；退款/还款应为负。不一致时保留符号结论并标记复核。
                         // 未命中分节（续页全是消费）按消费处理；只有明确分节才要求对应正负号。
                         val expectNegative = selected != null && selected != "消费"
                         val rowMismatch = expectNegative != signIsNegative
@@ -227,8 +241,7 @@ internal object CmbCreditCardStatementReader {
         return chosen.toString()
     }
 
-    private data class Glyph(val x: Float, val y: Float, val text: String)
-    private data class Line(val y: Float, val glyphs: List<Glyph>) {
+    private data class Glyph(val x: Float, val y: Float, val text: String)    private data class Line(val y: Float, val glyphs: List<Glyph>) {
         val ordered = glyphs.sortedBy { it.x }
         val text = ordered.joinToString("") { it.text }.replace(" ", "")
         fun xOf(word: String): Float {

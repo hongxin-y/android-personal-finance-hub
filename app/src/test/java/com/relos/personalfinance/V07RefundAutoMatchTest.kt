@@ -1207,6 +1207,56 @@ class V07RefundAutoMatchTest {
         assertEquals(2, breakdown.parts.size)
     }
 
+    /**
+     * v0.13.28：2026 年 1 月的真实结构端到端。
+     *
+     * 招行：01/07 扣 996，01/21 冲正 -996。
+     * 支付宝：01/07 的 996 是「交易关闭」（本就不计入收支），01/21 有一笔 996 退款。
+     *
+     * 断言的是最终口径而不是某一条规则：四行必须净额为 0，招行那笔必须被抵掉，
+     * 且招行退款只能抵在招行付款上（退款候选按平台隔离）。
+     */
+    @Test
+    fun januaryCtripNineNineSixNetsToZeroAcrossBothProviders() = runBlocking {
+        insert(
+            event(
+                id = "ali-pay-996", direction = "OUT", amount = "996.00", status = "交易关闭",
+                eventType = "TRANSACTION", merchant = "上海携程国际旅行社有限公司",
+                occurredAt = "2026-01-07 00:00:00", provider = ProviderKey.ALIPAY,
+                nativeId = "2026010722001414281415680028",
+            ),
+            event(
+                id = "ali-ref-996", direction = "IN", amount = "996.00", status = "退款成功",
+                eventType = "REFUND", merchant = "上海携程国际旅行社有限公司",
+                occurredAt = "2026-01-21 00:00:00", provider = ProviderKey.ALIPAY,
+                nativeId = "2026010722001414281415680028_20260121ALRP001847461805",
+            ),
+            event(
+                id = "cmb-pay-996", direction = "OUT", amount = "996.00", status = "未知",
+                eventType = "TRANSACTION", merchant = "支付宝-上海携程国际旅行社有限公司",
+                occurredAt = "2026-01-07 00:00:00", provider = ProviderKey.CMB,
+            ),
+            event(
+                id = "cmb-ref-996", direction = "IN", amount = "996.00", status = "未知",
+                eventType = "REFUND", merchant = "支付宝-上海携程国际旅行社有限公司",
+                occurredAt = "2026-01-21 00:00:00", provider = ProviderKey.CMB,
+            ),
+        )
+
+        reconciliation.autoMatchRefunds()
+
+        // 退款候选按平台隔离：招行退款只能抵招行付款。
+        val parentOfCmbRefund = db.dao().allEventLinks()
+            .filter { it.kind == LinkKind.REFUND.name }
+            .firstOrNull { it.secondaryEventId == "cmb-ref-996" }
+        assertEquals("cmb-pay-996", parentOfCmbRefund?.primaryEventId)
+
+        val breakdown = reconciliation.refundBreakdown("cmb-pay-996")
+        assertTrue("招行那笔 996 必须被退款抵掉", breakdown?.isFullyRefunded == true)
+        val expense = checkNotNull(summary().currencies.firstOrNull()).expenseDecimal.toBigDecimal()
+        assertEquals(0, expense.compareTo(java.math.BigDecimal.ZERO))
+    }
+
     private fun payment(
         id: String,
         amount: String,

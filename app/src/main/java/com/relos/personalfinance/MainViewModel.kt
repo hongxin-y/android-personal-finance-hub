@@ -59,7 +59,6 @@ import com.relos.personalfinance.forex.FxContribution
 import com.relos.personalfinance.forex.FxConversionResult
 import com.relos.personalfinance.forex.FxGroupAmount
 import com.relos.personalfinance.forex.HistoricalFxRepository
-import com.relos.personalfinance.demo.DemoRepository
 import com.relos.personalfinance.importer.CancelOutcome
 import com.relos.personalfinance.importer.ConfirmOutcome
 import com.relos.personalfinance.importer.ImportDeleteMode
@@ -106,6 +105,15 @@ enum class FinanceTab(val label: String) {
     ORGANIZE("整理"),
     IMPORT("导入"),
     HISTORY("记录"),
+
+    /**
+     * v0.13.18：设置独立成 Tab。
+     *
+     * 原来「外观 / 数据维护与诊断 / 支持说明」挤在导入页底部，而「退款数据自检 / 账本概况 /
+     * 查单笔记录」又挤在整理 → 退款匹配里 —— 两类都是低频的排障工具，却占据了两个主流程
+     * 页面（导入、整理）的视觉重心。现在统一收到这里，主流程页面只留实际操作。
+     */
+    SETTINGS("设置"),
 }
 
 enum class TransactionSort(val label: String) {
@@ -309,7 +317,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val autoRulePreferences = application.getSharedPreferences("auto_rules", android.content.Context.MODE_PRIVATE)
     private val categoryPreferences = application.getSharedPreferences("custom_categories", android.content.Context.MODE_PRIVATE)
     private val reconciliationRulePreferences = application.getSharedPreferences("reconciliation_rules", android.content.Context.MODE_PRIVATE)
-    private var demoRepository: DemoRepository? = null
     private val enrichingModes = mutableSetOf<Boolean>()
 
     private companion object {
@@ -592,16 +599,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ).also { created -> saveCustomCategories(_customCategories.value + created) }
     }
 
-    private fun demo(): DemoRepository =
-        demoRepository ?: DemoRepository(getApplication()).also { demoRepository = it }
+    // v0.13.18：演示模式已删除，下面四个分派函数恒走主库。保留 `demo` 形参是为了
+    // 不改动全部调用点（它们传进来的都是 `demoMode.value`，永远为 false）。
+    private fun daoFor(demo: Boolean): FinanceDao = mainDatabase.dao()
 
-    private fun daoFor(demo: Boolean): FinanceDao = if (demo) demo().dao() else mainDatabase.dao()
+    private fun repositoryFor(demo: Boolean): ImportRepository = mainRepository
 
-    private fun repositoryFor(demo: Boolean): ImportRepository =
-        if (demo) demo().importer else mainRepository
-
-    private fun transactionsFor(mode: Boolean): TransactionRepository = if (mode) demo().transactions else mainTransactions
-    private fun reconciliationFor(mode: Boolean): ReconciliationRepository = if (mode) demo().reconciliation else mainReconciliation
+    private fun transactionsFor(mode: Boolean): TransactionRepository = mainTransactions
+    private fun reconciliationFor(mode: Boolean): ReconciliationRepository = mainReconciliation
 
     val transactions: StateFlow<TransactionFeed> = combine(demoMode, _filters, displayLimit, _viewOptions) { mode, filters, limit, options ->
         TransactionListRequest(mode, filters, limit, options)
@@ -2537,96 +2542,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 仅 Debug 构建可见：进入完全隔离的虚构演示库。 */
-    fun enterDemoMode() {
-        if (!BuildConfig.DEBUG || _state.value.busy || _state.value.preview != null ||
-            _refundReview.value.busyKey != null || _refundReview.value.autoMatching ||
-            _sameTransactions.value.busy ||
-            _reconciliation.value?.busy == true
-        ) {
-            return
-        }
-        viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true, demoNotice = "正在准备演示数据…")
-            try {
-                val result = withContext(Dispatchers.IO) { demo().seedIfEmpty() }
-                // 演示库同样跑一次自动匹配，便于验证「支付宝*招商银行」组合标签；
-                // 演示素材是虚构数据，真实账本不受影响。
-                val autoMatched = try {
-                    withContext(Dispatchers.IO) {
-                        demo().reconciliation.autoMatchSameTransactions(rule = _sameTransactionRule.value)
-                    }.matchedPairs
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Throwable) {
-                    // 自动匹配失败不应阻止演示库启动；整理页会显示待匹配候选。
-                    0
-                }
-                closeReconciliation()
-                demoMode.value = true
-                _viewOptions.value = readViewOptions(true)
-                applyViewOptions(_viewOptions.value)
-                _summaryMode.value = readSummaryMode(true)
-                refundReviewJob?.cancel()
-                _refundReview.value = RefundReviewFeed(demoMode = true)
-                sameTransactionJob?.cancel()
-                _sameTransactions.value = SameTransactionFeed(demoMode = true)
-                changeFilters(TransactionFilters())
-                _state.value = _state.value.copy(
-                    busy = false,
-                    demoMode = true,
-                    preview = null,
-                    tab = FinanceTab.TRANSACTIONS,
-                    demoNotice = "演示账本已有 ${result.events} 条虚构交易" +
-                        (if (autoMatched > 0) "（自动匹配 $autoMatched 组跨来源同笔）" else "") +
-                        "，个人账本单独保存。",
-                    enrichmentBusy = false,
-                    enrichmentNotice = null,
-                    statusMessage = "演示模式已开启（虚构数据）",
-                )
-                enrichTransactions(true)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                _state.value = _state.value.copy(
-                    busy = false,
-                    demoNotice = "演示模式启动失败：${error.message ?: "未知错误"}",
-                )
-            }
-        }
-    }
-
-    fun exitDemoMode() {
-        if (_state.value.busy || _state.value.preview != null || _reconciliation.value?.busy == true ||
-            _refundReview.value.busyKey != null || _refundReview.value.autoMatching ||
-            _sameTransactions.value.busy
-        ) {
-            return
-        }
-        closeReconciliation()
-        demoMode.value = false
-        _viewOptions.value = readViewOptions(false)
-        applyViewOptions(_viewOptions.value)
-        _summaryMode.value = readSummaryMode(false)
-        refundReviewJob?.cancel()
-        _refundReview.value = RefundReviewFeed()
-        sameTransactionJob?.cancel()
-        _sameTransactions.value = SameTransactionFeed()
-        changeFilters(TransactionFilters())
-        _state.value = _state.value.copy(
-            demoMode = false,
-            demoNotice = null,
-            preview = null,
-            tab = FinanceTab.TRANSACTIONS,
-            enrichmentBusy = enrichingModes.contains(false),
-            enrichmentNotice = null,
-            statusMessage = "已退出演示模式，回到真实账本",
-        )
-    }
-
     override fun onCleared() {
-        demoRepository?.close()
-        demoRepository = null
         super.onCleared()
     }
 }

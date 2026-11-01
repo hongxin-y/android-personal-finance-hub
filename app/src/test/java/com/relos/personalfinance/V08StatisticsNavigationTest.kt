@@ -41,6 +41,10 @@ class V08StatisticsNavigationTest {
         val field = FinanceDatabase::class.java.getDeclaredField("instance").apply { isAccessible = true }
         (field.get(null) as? FinanceDatabase)?.close()
         field.set(null, null)
+        // v0.13.18：演示库已删除，用例数据现在写进主库文件；Robolectric 在同一个 sandbox
+        // 里共享 filesDir，必须把库文件也删掉，否则前一个用例的数据会漏进这个「空账本」用例。
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        context.deleteDatabase(FinanceDatabase.MAIN_DATABASE_NAME)
     }
 
     @Test
@@ -64,10 +68,22 @@ class V08StatisticsNavigationTest {
         }
         compose.onNodeWithTag("statistics-screen").assertIsDisplayed()
         // 空账本也要可读：样本为 0 笔并给出下一步建议。
-        compose.onNodeWithTag("statistics-sample-range").assertIsDisplayed()
+        // v0.13.18：统计流是 WhileSubscribed + IO 取值，首帧可能还在「正在汇总…」，
+        // 硬断言会随机失败；这里等真正汇总完再断言文案。
+        val deadline = System.currentTimeMillis() + 20_000
+        var emptyTextShown = false
+        while (System.currentTimeMillis() < deadline) {
+            emptyTextShown = compose.onAllNodesWithText(
+                "这个筛选范围还没有记录：可以放宽时间段、清空商户或换个来源。",
+            ).fetchSemanticsNodes().isNotEmpty()
+            if (emptyTextShown) break
+            compose.waitForIdle()
+        }
         assertTrue(
-            compose.onAllNodesWithText("这个筛选范围还没有记录：可以放宽时间段、清空商户或换个来源。")
-                .fetchSemanticsNodes().isNotEmpty(),
+            "空账本应显示空态提示；实际可见文本=" +
+                compose.onAllNodes(androidx.compose.ui.test.isRoot()).fetchSemanticsNodes().size,
+            emptyTextShown,
         )
+        compose.onNodeWithTag("statistics-sample-range").assertIsDisplayed()
     }
 }

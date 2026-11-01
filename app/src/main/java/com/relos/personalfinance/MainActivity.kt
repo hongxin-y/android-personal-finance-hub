@@ -65,6 +65,7 @@ import com.relos.personalfinance.data.EditResult
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.InvalidTransactionDecision
+import com.relos.personalfinance.data.ValidityVisibility
 import com.relos.personalfinance.data.InvalidTransactionRules
 import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.ProviderKey
@@ -210,12 +211,6 @@ private fun FinanceHubApp(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            if (state.demoMode) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("演示账本 · 虚构数据", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    TextButton(onClick = vm::exitDemoMode, enabled = !state.busy) { Text("退出演示") }
-                }
-            }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             // 审计 S-05：底部 Tab 只负责主导航，各页的二级页、滚动位置与搜索关键词按 Tab 独立保存，
             // 避免切走再回来时丢掉页面内状态（此前只有两个 LazyListState 被提升）。
@@ -327,21 +322,15 @@ private fun FinanceHubApp(
                         onSameRuleSelected = vm::setSameTransactionRule,
                         onRefundRuleSelected = vm::setRefundRule,
                         onDetectInvalid = vm::detectInvalidTransactions,
-                        onAuditRefundData = vm::auditRefundData,
-                        refundDiagnosis = refundDiagnosis,
-                        onDiagnoseRefund = vm::diagnoseRefundRows,
+                        // v0.13.18：诊断类入口（自检 / 账本概况 / 查单笔）已整体搬到设置页，
+                        // 整理页只保留「实际操作」（自动匹配、重建关联、识别无效）。
                         onRebuildRefundLinks = { vm.rebuildRefundLinks() },
-                        ledgerOverview = ledgerOverview,
-                        onLoadLedgerOverview = vm::refreshLedgerOverview,
                     )
                     }
                     FinanceTab.IMPORT -> ImportTab(
                         state = state,
                         counts = visibleSnapshot.counts,
                         vm = vm,
-                        themeMode = themeMode,
-                        onThemeMode = onThemeMode,
-                        onOpenMaintenance = { maintenanceOpen = true },
                         onPickFile = { provider ->
                             pickerProvider = provider
                             picker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
@@ -351,6 +340,27 @@ private fun FinanceHubApp(
                         visibleSnapshot.attempts,
                         visibleSnapshot.counts,
                         onDeleteAttempt = vm::requestImportDelete,
+                    )
+                    // v0.13.18：外观 / 维护 / 自检 / 账本概况 / 查单笔 / 无效交易清单统一收进设置。
+                    FinanceTab.SETTINGS -> SettingsScreen(
+                        themeMode = themeMode,
+                        onThemeMode = onThemeMode,
+                        onOpenMaintenance = { maintenanceOpen = true },
+                        invalidCount = refundReview.invalidCount,
+                        onOpenInvalidTransactions = {
+                            vm.setViewOptions(
+                                viewOptions.withValidity(ValidityVisibility.ONLY_INVALID),
+                            )
+                            vm.selectTab(FinanceTab.TRANSACTIONS)
+                        },
+                        overview = ledgerOverview,
+                        onLoadOverview = vm::refreshLedgerOverview,
+                        audit = refundReview.audit,
+                        auditing = refundReview.auditing,
+                        auditError = refundReview.auditError,
+                        onAudit = vm::auditRefundData,
+                        diagnosis = refundDiagnosis,
+                        onDiagnose = vm::diagnoseRefundRows,
                     )
                     }
                 }
@@ -563,9 +573,6 @@ private fun ImportTab(
     state: MainUiState,
     counts: DatabaseCounts,
     vm: MainViewModel,
-    themeMode: ThemeMode = ThemeMode.SYSTEM,
-    onThemeMode: (ThemeMode) -> Unit = {},
-    onOpenMaintenance: () -> Unit = {},
     onPickFile: (ProviderKey) -> Unit,
 ) {
     Column(
@@ -598,53 +605,14 @@ private fun ImportTab(
             Text("${counts.documents} 份源文件　·　${counts.events} 笔去重后交易", style = MaterialTheme.typography.bodyMedium)
             Text("当前每个平台使用一个导入账户。分类和原始账单保存在本机。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (BuildConfig.DEBUG) ContentCard {
-            Text("先体验演示账本", style = MaterialTheme.typography.titleMedium)
-            Text("使用虚构账单体验商户识别、分类和导入流程，个人账本单独保存。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            state.demoNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            PButtonSecondary(onClick = vm::enterDemoMode, enabled = !state.busy && state.preview == null && !state.demoMode, modifier = Modifier.fillMaxWidth()) { Text("进入演示模式") }
-        }
-        ContentCard {
-            Text("外观", style = MaterialTheme.typography.titleMedium)
-            // 审计 U-03：主题可在 App 内选择，不再只能跟随系统。
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ThemeMode.entries.forEach { mode ->
-                    ProtoChip(
-                        selected = themeMode == mode,
-                        onClick = { onThemeMode(mode) },
-                        label = { Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.weight(1f).testTag("theme-mode-${mode.name}"),
-                    )
-                }
-            }
-            Text("只影响界面配色，不改动任何账本数据。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        ContentCard {
-            Text("数据维护与诊断", style = MaterialTheme.typography.titleMedium)
-            // 审计 U-16 / L-04：年份修复、交易说明补全这类技术动作归到次级入口，
-            // 结果在面板里保留记录，账单页不再常驻长段横幅。
-            Text(
-                "补全交易说明、复查招行信用卡年份、修复收支方向；只补全和修复，不删除交易。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            PButtonSecondary(onClick = onOpenMaintenance, modifier = Modifier.fillMaxWidth().testTag("open-maintenance")) {
-                Text("打开数据维护与诊断")
-            }
-        }
-        ContentCard {
-            Text("支持与说明", style = MaterialTheme.typography.titleMedium)
-            Text("支持 CSV / TSV / XLSX，以及招行六列文字流水 PDF。扫描图片、其他 PDF 版式和旧版 XLS 暂不支持；加密 ZIP 请先在手机上解压。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("当前通过文件导入，账户 API 尚未接入。微信 XLSX 已有用户导入反馈；不同平台和版本的实际格式仍需逐项核对。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("版本 v${BuildConfig.VERSION_NAME} · 构建 ${BuildConfig.GIT_SHA}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        // v0.13.18：外观 / 数据维护与诊断 / 支持与说明 / 演示模式已全部移出导入页 ——
+        // 前三个搬进「设置」，演示模式直接删除。
         Spacer(Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun ContentCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+internal fun ContentCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

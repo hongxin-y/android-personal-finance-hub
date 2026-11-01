@@ -435,7 +435,7 @@ internal fun TransactionsScreen(
             ProtoTextField(
                 value = filters.search,
                 onValueChange = { onFilters(filters.copy(search = it)) },
-                placeholder = { Text("搜索商户、商品或备注") },
+                placeholder = { Text("搜索商户、商品、备注或金额") },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                 singleLine = true,
                 trailingIcon = {

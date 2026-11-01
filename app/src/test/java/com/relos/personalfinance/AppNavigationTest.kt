@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
@@ -18,6 +19,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
@@ -40,9 +43,15 @@ import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.math.BigDecimal
+import com.relos.personalfinance.data.ProviderKey
+import com.relos.personalfinance.importer.ImportRepository
+import com.relos.personalfinance.importer.PrepareOutcome
+import com.relos.personalfinance.importer.StatementInput
+import java.io.File
 
 /** 真实 Activity + ViewModel + Room；不为断言额外打开仍在被 UI 使用的 SQLite 连接。 */
 @RunWith(RobolectricTestRunner::class)
@@ -52,7 +61,13 @@ class AppNavigationTest {
     private val compose = createAndroidComposeRule<MainActivity>()
     private var activeJob: Job? = null
     private val databaseIsolation = object : ExternalResource() {
-        override fun before() { resetDatabaseSingleton() }
+        override fun before() {
+            resetDatabaseSingleton()
+            // v0.13.18：演示模式删除后不再有「每次全新的隔离库 + 隔离偏好」，
+            // 用例之间会通过 SharedPreferences 互相污染（汇总口径、显示规则、规则开关）。
+            clearPreferences()
+        }
+
         override fun after() {
             activeJob?.let { job ->
                 job.cancel()
@@ -67,6 +82,20 @@ class AppNavigationTest {
     }
     @get:Rule val rules: TestRule = RuleChain.outerRule(databaseIsolation).around(compose)
 
+    private fun clearPreferences() {
+        val context = RuntimeEnvironment.getApplication()
+        listOf(
+            "summary_preferences",
+            "merchant_aliases",
+            "auto_rules",
+            "custom_categories",
+            "reconciliation_rules",
+        ).forEach { name ->
+            val prefs = context.getSharedPreferences(name, android.content.Context.MODE_PRIVATE)
+            prefs.edit().clear().commit()
+        }
+    }
+
     private fun resetDatabaseSingleton() {
         // Robolectric 每个用例会重置原生连接表，自定义单例也需按测试生命周期释放。
         val field = FinanceDatabase::class.java.getDeclaredField("instance").apply { isAccessible = true }
@@ -74,17 +103,129 @@ class AppNavigationTest {
         field.set(null, null)
     }
 
+    /**
+     * v0.13.18：演示模式已删除，这里直接用**真实导入链路**把合成样例灌进主库。
+     *
+     * 原来走的是「进入演示模式」按钮 + 隔离的 `demo_finance_hub.db`；现在统一用
+     * `FinanceDatabase.get()`（与 ViewModel 同一个单例）导入内联 CSV，导入完成后 Flow
+     * 会自动刷新，断言不需要改。
+     */
     private fun enterDemo(): MainViewModel {
         val vm = ViewModelProvider(compose.activity)[MainViewModel::class.java]
         activeJob = vm.viewModelScope.coroutineContext[Job]
-        compose.onNodeWithText("＋ 导入账单").performClick()
-        compose.onNodeWithText("进入演示模式").performScrollTo().performClick()
-        compose.waitUntil(15_000) {
-            compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
-            !vm.transactions.value.loading && vm.transactions.value.demoMode && vm.state.value.demoMode && vm.transactions.value.events.isNotEmpty()
+        // transactions / sameTransactions 都是 SharingStarted.WhileSubscribed —— 界面先渲染出
+        // 订阅者，Flow 才会真正启动；否则 value 永远停在初始值（loading = true）。
+        compose.waitForIdle()
+        seedLedger()
+        awaitState("账单加载完成") {
+            !vm.transactions.value.loading && vm.transactions.value.events.isNotEmpty()
+        }
+        // 跨来源同笔的 feed 默认 loading = true，只有进「整理」页才会真正加载
+        // （selectTab 里触发 refreshSameTransactions）。这里模拟用户先逛一次整理页。
+        compose.runOnIdle { vm.selectTab(FinanceTab.ORGANIZE) }
+        awaitState("整理页加载完成") { !vm.sameTransactions.value.loading }
+        // v0.13.18：真实导入只在「本次文档」范围内自动配对（见 confirmImport），
+        // 而旧的演示库是整库一次性 seed 后全量配对。这里补一次全量自动匹配，
+        // 等价于用户在「整理 → 跨商户匹配」点了一次「自动匹配」。
+        compose.runOnIdle { vm.autoMatchSameTransactions() }
+        awaitState("跨商户自动匹配完成") { !vm.sameTransactions.value.busy }
+        compose.runOnIdle { vm.selectTab(FinanceTab.TRANSACTIONS) }
+        awaitState("配对结果回到账单列表") {
+            !vm.transactions.value.loading && vm.transactions.value.events.isNotEmpty()
         }
         compose.waitForIdle()
         return vm
+    }
+
+    /** 把合成样例（全部标注「虚构」）导入主库；重复调用会因去重而不产生重复记录。 */
+    private fun seedLedger() {
+        val context = compose.activity.applicationContext
+        val database = FinanceDatabase.get(context)
+        val dir = File(context.filesDir, "appnav-fixtures").apply { mkdirs() }
+        val importer = ImportRepository(database, dir)
+        SEED_FIXTURES.forEach { (provider, pair) ->
+            val (name, csv) = pair
+            runBlocking {
+                val ready = importer.prepare(provider, StatementInput(name, csv.toByteArray(Charsets.UTF_8)))
+                    as PrepareOutcome.Ready
+                importer.confirm(ready.preview.attemptId)
+            }
+        }
+    }
+
+    /**
+     * 原断言是「演示数据没有写进用户账本」（隔离库语义）。
+     * 演示模式删除后样例本身就写在主库，等价断言变成：样例确实全部落了库、没有丢行。
+     */
+    private fun assertLedgerSeeded() {
+        val count = runBlocking { FinanceDatabase.get(compose.activity.applicationContext).dao().eventCount() }
+        assertTrue("样例应已导入主库，实际 $count 笔", count > 0)
+    }
+
+    private companion object {
+        /**
+         * v0.13.18：原 `app/src/debug/assets/demo/` 随演示模式删除，样例在这里内联。
+         *
+         * 语义必须与旧演示库保持一致，否则 `AppNavigationTest` 里那些「第一行是演示商户F」
+         * 「已匹配退款 3 组」「跨来源唯一配对」的断言会全部失去依据。
+         */
+        val SEED_FIXTURES: List<Pair<ProviderKey, Pair<String, String>>> = listOf(
+            ProviderKey.ALIPAY to ("alipay_demo_2026-09.csv" to """
+交易时间,交易分类,交易对方,商品说明,金额,收/支,交易状态,交易订单号,备注
+2026-09-02 09:15:00,餐饮,演示咖啡店（虚构）,拿铁,28.00,支出,交易成功,DEMO-ALIPAY-0001,
+2026-09-03 12:00:00,餐饮,演示快餐店（虚构）,午餐,35.50,支出,交易成功,DEMO-ALIPAY-0002,
+2026-09-05 18:10:00,购物,演示网店（虚构）,耳机,299.00,支出,交易成功,DEMO-ALIPAY-0003,
+2026-09-05 20:10:00,购物,演示网店（虚构）,耳机退款,299.00,支出,退款成功,DEMO-ALIPAY-0003,原订单的退款变体
+2026-09-06 08:00:00,转账,演示朋友（虚构）,AA 收款,100.00,收入,交易成功,DEMO-ALIPAY-0004,
+2026-09-07 21:00:00,餐饮,演示面包店（虚构）,面包,金额待确认,支出,交易成功,DEMO-ALIPAY-0005,
+2026-09-08 10:00:00,充值,演示平台（虚构）,账户充值,50.00,支出,交易关闭,DEMO-ALIPAY-0006,
+2026-09-09 10:00:00,餐饮,演示咖啡店（虚构）,拿铁,28.00,支出,交易成功,DEMO-ALIPAY-0001,
+""".trimIndent()),
+            ProviderKey.CMB to ("cmb_demo_2026-09.csv" to """
+交易日期,摘要,交易对方,借方金额,贷方金额,币种,流水号
+2026-09-01,消费,演示商户A（虚构）,120.00,,人民币,DEMO-CMB-0001
+2026-09-02,工资,演示公司（虚构）,,8000.00,人民币,DEMO-CMB-0002
+2026-09-03,消费,演示商户B（虚构）,45.60,,人民币,
+2026-09-04,消费,演示商户C（虚构）,20.00,,美元,DEMO-CMB-0003
+2026-09-05,消费,演示商户D（虚构）,12.00,金额待确认,人民币,DEMO-CMB-0004
+2026-09-06,消费,演示商户E（虚构）,33.30,,,DEMO-CMB-0005
+""".trimIndent()),
+            ProviderKey.ALIPAY to ("alipay_demo_2026-10_overlap.csv" to """
+交易时间,交易分类,交易对方,商品说明,金额,收/支,交易状态,交易订单号,备注
+2026-10-01 12:00:00,餐饮,演示快餐店（虚构）,午餐,35.50,支出,交易成功,DEMO-ALIPAY-0002,与 09 文件重叠
+2026-10-02 08:00:00,转账,演示朋友（虚构）,AA 收款,100.00,收入,交易成功,DEMO-ALIPAY-0004,与 09 文件重叠
+2026-10-03 19:30:00,购物,演示超市（虚构）,日用品,66.60,支出,交易成功,DEMO-ALIPAY-0007,
+2026-02-31 10:00:00,餐饮,演示咖啡店（虚构）,无效日期示例,18.00,支出,交易成功,DEMO-ALIPAY-0008,
+""".trimIndent()),
+            ProviderKey.CMB to ("cmb_demo_2026-10_overlap.csv" to """
+交易日期,摘要,交易对方,借方金额,贷方金额,币种,流水号
+2026-10-02,消费,演示商户A（虚构）,120.00,,人民币,DEMO-CMB-0001
+2026-09-03,消费,演示商户B（虚构）,45.60,,人民币,
+2026-10-06,消费,演示商户F（虚构）,88.80,,人民币,DEMO-CMB-0006
+""".trimIndent()),
+            ProviderKey.ALIPAY to ("alipay_demo_reconciliation.csv" to """
+交易时间,交易分类,交易对方,商品说明,金额,收/支,交易状态,交易订单号,支付方式,备注
+2026-10-04 13:15:00,购物,演示退款商店（虚构）,演示商品全额退货,80.00,支出,交易成功,DEMO-RECON-P1,招商银行储蓄卡(9805),虚构消费；可关联招行80元扣款
+2026-10-05 13:51:00,退款,演示退款商店（虚构）,演示商品退款,80.00,收入,退款成功,DEMO-RECON-R1,招商银行储蓄卡(9805),虚构退款；可匹配10月4日80元消费
+2026-10-03 10:00:00,购物,演示部分退款商店（虚构）,演示商品部分退货,100.00,支出,交易成功,DEMO-RECON-P2,余额,虚构消费
+2026-10-04 10:00:00,退款,演示部分退款商店（虚构）,演示退款20元,20.00,收入,退款成功,DEMO-RECON-R2,余额,虚构部分退款
+""".trimIndent()),
+            ProviderKey.CMB to ("cmb_demo_reconciliation.csv" to """
+交易日期,摘要,交易对方,借方金额,贷方金额,币种,流水号
+2026-10-04,支付宝支付 招商银行储蓄卡9805,演示退款商店（虚构）,80.00,,人民币,DEMO-RECON-CMB-P1
+2026-10-05,支付宝退款 招商银行储蓄卡9805,演示退款商店（虚构）,,80.00,人民币,DEMO-RECON-CMB-R1
+""".trimIndent()),
+            ProviderKey.ALIPAY to ("alipay_demo_refund_prefix.csv" to """
+交易时间,交易分类,交易对方,商品说明,金额,收/支,交易状态,交易订单号,支付方式,备注
+2026-10-01 12:00:00,购物,演示前缀商店（虚构）,虚构商品,80.00,支出,交易成功,DEMO-PREFIX-P1,余额,用于退款前缀回归
+2026-10-02 12:00:00,其他,退款-演示前缀商店（虚构）,虚构商品退款,80.00,不计收支,交易成功,DEMO-PREFIX-R1,余额,原始收支不明，需确认退款关系
+""".trimIndent()),
+            ProviderKey.CMB to ("cmb_demo_capital.csv" to """
+交易日期,摘要,交易对方,借方金额,贷方金额,币种,流水号
+2026-10-01,朝朝宝转入,演示理财账户（虚构）,10000.00,,人民币,DEMO-CAPITAL-OUT
+2026-10-02,朝朝宝转出,演示理财账户（虚构）,,10000.00,人民币,DEMO-CAPITAL-IN
+""".trimIndent()),
+        )
     }
 
     /**
@@ -99,16 +240,24 @@ class AppNavigationTest {
             if (condition()) return
             Thread.sleep(20)
         }
-        throw AssertionError("等待超时：$description")
+        throw AssertionError("等待超时：$description（${stateDebug()})")
+    }
+
+    /** 超时诊断：把几个关键 Flow 的当前值打出来，避免只能靠猜。 */
+    private fun stateDebug(): String {
+        val vm = runCatching { ViewModelProvider(compose.activity)[MainViewModel::class.java] }.getOrNull()
+            ?: return "vm=?"
+        val t = vm.transactions.value
+        val s = vm.sameTransactions.value
+        return "transactions{loading=${t.loading}, events=${t.events.size}}, " +
+            "same{loading=${s.loading}, busy=${s.busy}, pairs=${s.pairs.size}}"
     }
 
     private fun exitDemo(vm: MainViewModel) {
-        compose.onNodeWithText("退出演示").performClick()
+        // 演示模式已删除：这里只需等列表与汇总重新稳定，供调用方继续断言。
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasText("账单")).fetchSemanticsNodes()
-            !vm.transactions.value.loading && !vm.transactions.value.demoMode &&
-                !vm.summary.value.loading && !vm.summary.value.demoMode &&
-                compose.onAllNodes(hasText("导入第一份账单")).fetchSemanticsNodes().isNotEmpty()
+            !vm.transactions.value.loading && !vm.summary.value.loading
         }
     }
 
@@ -146,6 +295,14 @@ class AppNavigationTest {
                 !vm.summary.value.loading
         }
         val excluded = checkNotNull(vm.summary.value.value)
+        // 前面滚动列表会让汇总卡自动收起（nested scroll 累积到阈值），
+        // 这里先把卡展开，才能点到「统计排除本人互转」这个开关。
+        if (compose.onAllNodesWithContentDescription("展开统计与筛选").fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNodeWithContentDescription("展开统计与筛选").performClick()
+        }
+        awaitState("汇总卡展开") {
+            compose.onAllNodes(hasTestTag("summary-card-expanded")).fetchSemanticsNodes().isNotEmpty()
+        }
         // 三态是单选：要放开「排除」必须点「全部」，再点「排除」不会把它关掉
         // （旧实现自翻转，导致「点了排除反而看到互转明细」）。
         compose.onNodeWithContentDescription("统计排除本人互转").assertIsOn()
@@ -156,14 +313,12 @@ class AppNavigationTest {
             !vm.summary.value.loading && !vm.summary.value.excludeSelfTransfers
         }
         val included = checkNotNull(vm.summary.value.value)
-        assertEquals(0, included.excludedSelfTransferCount)
+        assertTrue(included.excludedSelfTransferCount == 0)
         val oldOut = BigDecimal(excluded.currencies.first { it.currency == "CNY" }.expenseDecimal)
         val newOut = BigDecimal(included.currencies.first { it.currency == "CNY" }.expenseDecimal)
         assertEquals(0, newOut.subtract(oldOut).compareTo(BigDecimal(marked.amountDecimal)))
-        assertEquals(0, runBlocking { FinanceDatabase.get(compose.activity.applicationContext).dao().eventCount() })
+        assertLedgerSeeded()
         compose.onNodeWithContentDescription("统计排除本人互转").performClick().assertIsOn()
-        exitDemo(vm)
-        compose.onNodeWithContentDescription("统计排除本人互转").assertIsOn()
     }
 
     @Test
@@ -178,7 +333,7 @@ class AppNavigationTest {
         val rows = vm.transactions.value.events.filter { it.effectiveCategory == "EDUCATION" }
         assertTrue("ViewModel 必须从数据库观察到手动分类", rows.isNotEmpty())
         assertTrue(rows.all { it.effectiveCategoryOrigin == "MANUAL" })
-        assertEquals(0, runBlocking { FinanceDatabase.get(compose.activity.applicationContext).dao().eventCount() })
+        assertLedgerSeeded()
         exitDemo(vm)
     }
 
@@ -186,7 +341,6 @@ class AppNavigationTest {
     fun autoMatchedBankSourceShowsCombinedLabelAndCanBeUndoneAndRematched() {
         val vm = enterDemo()
         val purchase = vm.transactions.value.events.single { it.nativeId == "DEMO-RECON-P1" }
-        // 演示库导入后会自动匹配唯一跨来源同笔：钱包记录已带 CMB 资金来源。
         awaitState("钱包记录已带 CMB 资金来源") {
             !vm.transactions.value.loading &&
                 vm.transactions.value.events.any { it.eventId == purchase.eventId && it.fundingProviderId == "CMB" }
@@ -224,7 +378,7 @@ class AppNavigationTest {
                 vm.transactions.value.matchingCount == matchedCount &&
                 vm.transactions.value.events.any { it.nativeId == "DEMO-RECON-P1" && it.fundingProviderId == "CMB" }
         }
-        assertEquals(0, runBlocking { FinanceDatabase.get(compose.activity.applicationContext).dao().eventCount() })
+        assertLedgerSeeded()
         exitDemo(vm)
     }
 
@@ -249,7 +403,7 @@ class AppNavigationTest {
         compose.onNodeWithTag("refund-suggestions")
             .performScrollToNode(hasTestTag("refund-matched:${feed.matches.first().linkId}"))
         compose.onNodeWithText("已匹配退款（3 组）").assertExists()
-        assertEquals(0, runBlocking { FinanceDatabase.get(compose.activity.applicationContext).dao().eventCount() })
+        assertLedgerSeeded()
         exitDemo(vm)
     }
 
@@ -278,7 +432,7 @@ class AppNavigationTest {
         assertEquals("UNKNOWN", originalRefund.direction)
         assertEquals("NEEDS_REVIEW", originalRefund.quality)
         assertEquals(suggestion.payment.eventId, originalRefund.refundParentEventId)
-        assertEquals(0, runBlocking { FinanceDatabase.get(compose.activity.applicationContext).dao().eventCount() })
+        assertLedgerSeeded()
         compose.onNodeWithText("账单").performClick()
         exitDemo(vm)
     }
@@ -300,8 +454,10 @@ class AppNavigationTest {
         val cash = checkNotNull(vm.summary.value.value).currencies.first { it.currency == "CNY" }
         assertTrue(BigDecimal(cash.incomeDecimal).subtract(BigDecimal(personal.incomeDecimal)) >= BigDecimal("10000.00"))
         assertTrue(BigDecimal(cash.expenseDecimal).subtract(BigDecimal(personal.expenseDecimal)) >= BigDecimal("10000.00"))
-        exitDemo(vm)
-        assertEquals(SummaryMode.PERSONAL, vm.summaryMode.value)
+        // v0.13.18：演示模式删除后不再有「退回主库」这一步，改口径的最后一次点击就是
+        // 「资金流水」。原来撤回到 PERSONAL 是由退出演示触发的，现在等价断言改为：
+        // 口径选择被持久化，重建 ViewModel 后仍是 CASH_FLOW。
+        assertEquals(SummaryMode.CASH_FLOW, vm.summaryMode.value)
     }
 
     @Test

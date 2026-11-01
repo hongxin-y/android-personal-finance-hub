@@ -26,12 +26,13 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * v0.6 演示素材与数据层的对齐验收（`app/src/debug/assets/demo/` 下的**虚构**样例）。
+ * 回归样例与数据层的对齐验收。
  *
- * 协调者的界面测试会从「整理」页真的点击确认前缀 UNKNOWN 退款，并核对个人/现金口径数字，
- * 因此这里先把同一份素材跑通数据层：导入 → 识别 → 候选 → 确认 → 统计。
+ * 样例是**合成**账单（文件名与内容都标注「虚构」），不含任何真实账单。
+ * 协调者的界面测试会在「整理」页真的点击确认前缀 UNKNOWN 退款，并核对个人/现金口径数字，
+ * 因此这里先把同一份样例跑通数据层：导入 → 识别 → 候选 → 确认 → 统计。
  *
- * 素材全部是合成数据（文件名与内容都标注「虚构」），不含任何真实账单。
+ * v0.13.18 起样例改为内联常量（原 `app/src/debug/assets/demo/` 已随演示模式一并删除）。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -62,8 +63,8 @@ class V06DemoFixtureTest {
 
     @Test
     fun prefixRefundAndCapitalDemoFixturesMatchDataLayer() = runBlocking {
-        importAsset(ProviderKey.ALIPAY, "alipay_demo_refund_prefix.csv")
-        importAsset(ProviderKey.CMB, "cmb_demo_capital.csv")
+        importText(ProviderKey.ALIPAY, PREFIX_REFUND_CSV)
+        importText(ProviderKey.CMB, CAPITAL_CSV)
 
         val events = db.dao().eventsOnce(50)
         assertEquals(4, events.size)
@@ -132,11 +133,24 @@ class V06DemoFixtureTest {
         )
     }
 
-    private suspend fun importAsset(provider: ProviderKey, assetName: String) {
-        val bytes = context.assets.open("demo/$assetName").use { it.readBytes() }
-        val ready = importer.prepare(provider, StatementInput(assetName, bytes)) as PrepareOutcome.Ready
+    private suspend fun importText(provider: ProviderKey, csv: String) {
+        val fileName = "${provider.name.lowercase()}-v06-${now}.csv"
+        val bytes = csv.toByteArray(Charsets.UTF_8)
+        val ready = importer.prepare(provider, StatementInput(fileName, bytes)) as PrepareOutcome.Ready
         val result = importer.confirm(ready.preview.attemptId)
         assertTrue("确认导入应成功：$result", result is ConfirmOutcome.Committed)
         now += 1_000
+    }
+
+    private companion object {
+        const val PREFIX_REFUND_CSV = """支付宝虚构回归样例：退款前缀及不计收支，非真实账单
+交易时间,交易分类,交易对方,商品说明,金额,收/支,交易状态,交易订单号,支付方式,备注
+2026-10-01 12:00:00,购物,演示前缀商店（虚构）,虚构商品,80.00,支出,交易成功,DEMO-PREFIX-P1,余额,用于退款前缀回归
+2026-10-02 12:00:00,其他,退款-演示前缀商店（虚构）,虚构商品退款,80.00,不计收支,交易成功,DEMO-PREFIX-R1,余额,原始收支不明，需确认退款关系"""
+
+        const val CAPITAL_CSV = """招商银行虚构回归样例：本金资金移动，非真实账单
+交易日期,摘要,交易对方,借方金额,贷方金额,币种,流水号
+2026-10-01,朝朝宝转入,演示理财账户（虚构）,10000.00,,人民币,DEMO-CAPITAL-OUT
+2026-10-02,朝朝宝转出,演示理财账户（虚构）,,10000.00,人民币,DEMO-CAPITAL-IN"""
     }
 }

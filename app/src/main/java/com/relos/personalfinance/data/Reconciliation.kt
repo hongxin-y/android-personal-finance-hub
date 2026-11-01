@@ -1722,7 +1722,23 @@ class ReconciliationRepository(
                         else -> null
                     }
                     val blockReason = when {
-                        !isRefund -> null
+                        // v0.13.18：账单没写退款字样、但方向是入账且金额可用的记录。
+                        //
+                        // 招行把退款写成普通入账（`林斌浩 +6.22 银联快捷支付`，状态「未知」），
+                        // 于是它既不算「退款线索」也不会被自动匹配 —— 用户看到的结论只有
+                        // 「没被识别为退款」，没有任何下一步。这里直接告诉他能怎么办。
+                        !isRefund -> if ((row.direction == "IN" || row.direction == "UNKNOWN") &&
+                            ReconciliationRules.refundSecondaryAmount(
+                                ReconciliationRules.rowOf(row),
+                                allowReviewException = true,
+                            ) != null
+                        ) {
+                            "账单没写退款字样，所以它不算「退款线索」，不会被自动匹配。" +
+                                "但它的方向是入账、金额可用 —— 可以作为退款入账去找同额的原消费：" +
+                                "在「退款匹配」里按金额搜一笔同额支出，或在这笔的详情里手动关联。"
+                        } else {
+                            null
+                        }
                         row.direction != "IN" && row.direction != "UNKNOWN" ->
                             "方向是 ${row.direction}，而退款锚点只取「收入」或「方向未知」。"
                         row.eventId in shadowIds ->

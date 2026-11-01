@@ -411,13 +411,29 @@ object StatementParser {
         }
         if (listOf(
                 "买入", "购买", "申购", "认购", "定投", "自动转入", "转入余额宝",
-                "自动还款", "主动还款", "信用卡还款", "转出到银行卡",
+                "转出到银行卡",
             ).any(text::contains)
         ) {
             return "OUT"
         }
+        // v0.13.18：**还款类动作不再在这里推断成支出。**
+        //
+        // 支付宝把「美团月付/花呗还款」导出成「不计收支」是准确的 —— 信用借还的消费在
+        // 下单那一刻就已经记过一次支出，还款只是还债，再算一次就是重复扣减。
+        // 旧实现把「主动还款」「自动还款」「信用卡还款」一律推成 OUT，于是
+        // `美团金融 -2596.52 交易关闭` 变成「支出 + 交易关闭」，被「无效交易」一键
+        // 识别抓成无效（用户报的误判），而用户其实希望它由**可配置规则**决定：
+        // 花呗算本人转账、美团算支出。方向交由 `AutoRuleAction.SELF_TRANSFER / EXPENSE`
+        // 规则（见 AutoRuleDefaults.REPAYMENT_*）在解析后统一裁决，这里保持 UNKNOWN 即可。
+        if (isRepaymentWording(text)) return null
         return null
     }
+
+    /** 还款语义（信用借还）：方向不在此处猜测，交给用户可配置规则。 */
+    fun isRepaymentWording(text: String): Boolean =
+        REPAYMENT_WORDS.any { text.contains(it) }
+
+    private val REPAYMENT_WORDS = listOf("还款", "还清", "代还", "还本期账单")
 
     private fun isTerminalNonCompletedStatus(status: String): Boolean =
         listOf("关闭", "失败", "撤销", "取消").any(status::contains)

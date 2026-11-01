@@ -5,6 +5,7 @@ import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.importer.StatementParseException
 import com.relos.personalfinance.importer.StatementParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -394,8 +395,23 @@ class StatementParserTest {
 
         val result = StatementParser.parse(ProviderKey.ALIPAY, "alipay.csv", csv.toByteArray())
 
-        assertEquals(listOf("IN", "OUT", "IN", "OUT", "UNKNOWN"), result.events.map { it.direction })
-        assertEquals("已知语义行不应待复核", 0, result.events.count { it.quality == DataQuality.NEEDS_REVIEW })
+        assertEquals(listOf("IN", "OUT", "IN", "UNKNOWN", "UNKNOWN"), result.events.map { it.direction })
+        // v0.13.18：还款方向不再由解析器猜 —— 支付宝把「已全额退回」和「真的没成交」都写成
+        // 「不计收支 + 交易关闭」，一律推 OUT 会把美团/花呗还款误判成无效交易。
+        // 现在方向留给可配置规则（默认：花呗还款 → 本人转账，美团还款 → 支出），
+        // 因此「花呗还款」这一行方向未知、进待复核；「交易关闭」那行是终止型未完成状态，不算待复核。
+        assertEquals(
+            listOf(
+                DataQuality.AUTHORITATIVE_UNRECONCILED,
+                DataQuality.AUTHORITATIVE_UNRECONCILED,
+                DataQuality.AUTHORITATIVE_UNRECONCILED,
+                DataQuality.NEEDS_REVIEW,
+                DataQuality.AUTHORITATIVE_UNRECONCILED,
+            ),
+            result.events.map { it.quality },
+        )
+        assertTrue(StatementParser.isRepaymentWording("花呗自动还款-2026年10月账单"))
+        assertFalse(StatementParser.isRepaymentWording("退款-订单A"))
     }
 
     @Test

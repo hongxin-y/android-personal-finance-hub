@@ -80,16 +80,10 @@ internal fun RefundReviewScreen(
     onRuleSelected: (RefundAutoMatchRule) -> Unit = {},
     /** v0.13.4：一键识别无效交易（状态未成交且没匹配到退款）。 */
     onDetectInvalid: () -> Unit = {},
-    /** v0.13.5：退款数据只读自检（不写库）。 */
-    onAudit: () -> Unit = {},
-    /** v0.13.6：单笔诊断结果（金额 / 商户 / 订单号片段）。 */
-    diagnosis: List<RefundRowDiagnosis> = emptyList(),
-    onDiagnose: (String) -> Unit = {},
-    /** v0.13.6：账本概况（只读），用来先确认「这笔到底导进来了没有」。 */
-    overview: LedgerOverview? = null,
-    onLoadOverview: () -> Unit = {},
     /** v0.13.13：清空已有退款关联后按当前规则重配。 */
     onRebuildLinks: () -> Unit = {},
+    // v0.13.18：自检 / 账本概况 / 查单笔记录已整体移到「设置」页，
+    // 这里只保留实际操作（自动匹配、重建关联、识别无效）。
 ) {
     var selected by remember(feed.suggestions) { mutableStateOf<RefundSuggestion?>(null) }
     var matchesExpanded by rememberSaveable { mutableStateOf(true) }
@@ -97,7 +91,6 @@ internal fun RefundReviewScreen(
     var unmatchedExpanded by rememberSaveable { mutableStateOf(true) }
     // v0.13.4（反馈之二）：已匹配退款列表的搜索与排序。
     var query by rememberSaveable { mutableStateOf("") }
-    var diagnosisQuery by rememberSaveable { mutableStateOf("") }
     var rebuildDialog by rememberSaveable { mutableStateOf(false) }
     var sort by rememberSaveable { mutableStateOf(OrganizeSort.TIME_DESC) }
     val matchedRefunds = remember(feed.matches, query, sort) {
@@ -213,199 +206,6 @@ internal fun RefundReviewScreen(
             }
         }
         if (feed.loading || feed.autoMatching) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        // v0.13.5：退款数据只读自检 —— 回答「数据坏了还是只是没匹配」。
-        item {
-            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("退款数据自检", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "重新导入不会修正已有记录的字段（同一订单号的行会被直接跳过），" +
-                            "所以刷不出来时要先分清是数据问题还是只是没跑匹配。自检只读，不改任何数据。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    val audit = feed.audit
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Text("账本概况", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "先确认这笔交易到底有没有导进来：按月列出库里实际有多少笔，" +
-                            "某个月显示「没有记录」就说明那份账单没导入成功。只读。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (overview != null) {
-                        Text(
-                            overview.summary(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.testTag("refund-overview-summary"),
-                        )
-                        overview.byProvider.entries.sortedBy { it.key }.forEach { (provider, count) ->
-                            Text(
-                                "· $provider  $count 笔",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        overview.monthLines().forEach { line ->
-                            Text(
-                                line,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (line.contains("没有记录")) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.testTag("refund-overview-month"),
-                            )
-                        }
-                    }
-                    PButtonSecondary(
-                        onClick = onLoadOverview,
-                        modifier = Modifier.fillMaxWidth().testTag("refund-overview-run"),
-                    ) {
-                        Text(if (overview == null) "统计账本概况" else "重新统计账本概况")
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    if (audit != null) {
-                        Text(
-                            audit.summary(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = when {
-                                !audit.isHealthy -> MaterialTheme.colorScheme.error
-                                audit.hasMatchRisk -> MaterialTheme.colorScheme.onSurface
-                                else -> MaterialTheme.colorScheme.primary
-                            },
-                            modifier = Modifier.testTag("refund-audit-summary"),
-                        )
-                        Text(
-                            "退款 ${audit.refundRowCount} 笔 · 已关联 ${audit.linkedRefundCount} 笔 · " +
-                                "可配未关联 ${audit.matchableButUnlinked} 笔 · 方向未知 ${audit.unknownDirectionCount} 笔 · " +
-                                "无订单号 ${audit.rootlessCount} 笔",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("refund-audit-detail"),
-                        )
-                        if (audit.matchableButUnlinked > 0) {
-                            Text(
-                                "这些退款能对上原消费但还没关联 —— 直接点上面的「全部自动匹配退款」即可，不需要重新导入。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        if (audit.hasMatchRisk) {
-                            Text(
-                                "其中 ${audit.rootlessUnlinkedCount} 笔既没有订单号、也还没关联。没有订单号时只能靠店名和金额，" +
-                                    "对不上的话可以在下面「未匹配退款」里手动确认。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (audit.unknownDirectionCount > 0) {
-                            Text(
-                                "「方向未知」的退款不会出现在收入或支出任何一栏里，等于在列表里隐身。" +
-                                    "如果你确定账单里是「退款成功」，这是旧版本写坏的数据，需要删掉该账单的记录后重新导入。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                        if (audit.orphanRefundSamples.isNotEmpty()) {
-                            Text("可配对但未关联的样例：", style = MaterialTheme.typography.labelMedium)
-                            audit.orphanRefundSamples.take(5).forEach { sample ->
-                                Text(
-                                    "· ${sample.occurredAtText} · ${sample.amountDecimal} · ${sample.merchant.ifBlank { "（无商户）" }}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                    feed.auditError?.let { message ->
-                        Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                    PButtonSecondary(
-                        onClick = onAudit,
-                        enabled = !feed.auditing,
-                        modifier = Modifier.fillMaxWidth().testTag("refund-audit-run"),
-                    ) {
-                        Text(if (feed.auditing) "正在自检…" else if (audit == null) "运行退款数据自检" else "重新自检")
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Text("查单笔记录", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "输入金额（如 996）、商户名或订单号片段，看它在库里到底被写成了什么。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    ProtoTextField(
-                        value = diagnosisQuery,
-                        onValueChange = { diagnosisQuery = it; onDiagnose(it) },
-                        modifier = Modifier.fillMaxWidth().testTag("refund-diagnose-field"),
-                        label = { Text("金额 / 商户 / 订单号") },
-                        singleLine = true,
-                    )
-                    diagnosis.forEach { row ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    "${row.occurredAtText} · ¥${row.amountDecimal} · ${row.direction} · ${row.status}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.testTag("refund-diagnose-row:${row.eventId}"),
-                                )
-                                Text(
-                                    row.merchant.ifBlank { "（无商户）" } + " · " + row.eventType + " · " + row.quality,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    "订单号 ${row.nativeId ?: "（空）"}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    row.verdict(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                if (row.sameRootVerdicts.isNotEmpty()) {
-                                    row.sameRootVerdicts.forEach { line ->
-                                        Text(
-                                            "同订单号：$line",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.testTag("refund-diagnose-sibling:${row.eventId}"),
-                                        )
-                                    }
-                                } else if (row.sameRootRows.isEmpty() && row.orderRoot.isNotEmpty()) {
-                                    Text(
-                                        "同订单号：库里没有其它行用订单号 ${row.orderRoot} —— " +
-                                            "原消费那行要么没订单号、要么订单号被写成了别的值。",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                                if (row.paymentBlockReason != null) {
-                                    Text(
-                                        "当原单被挡住：${row.paymentBlockReason}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (diagnosisQuery.isNotBlank() && diagnosis.isEmpty()) {
-                        Text(
-                            "库里没有金额/商户/订单号包含「$diagnosisQuery」的记录 —— 可能这笔根本没入库。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            }
-        }
         feed.error?.let { error -> item { Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) } }
         feed.message?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) } }
         if (hasAnyContent) {

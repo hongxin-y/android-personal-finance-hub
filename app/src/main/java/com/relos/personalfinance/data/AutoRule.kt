@@ -51,6 +51,11 @@ object AutoRuleDefaults {
         AutoRule("income-fund", pattern = "(?:分红|派息|收益发放|收益到账|收益入账|理财收益|利息发放|利息到账)", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.INCOME, direction = AutoRuleDirection.ANY, description = "收益语义：基金/理财收益与本金划转分开"),
         AutoRule("self-chaochao", pattern = "(朝朝宝.*(转入|转出)|(转入|转出).*朝朝宝)(?!.*(手续费|收益|利息))", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.SELF_TRANSFER, description = "朝朝宝转入/转出"),
         AutoRule("self-fund-action", pattern = "基金", matchType = AutoRuleMatchType.CONTAINS, field = AutoRuleField.ANY, action = AutoRuleAction.SELF_TRANSFER, description = "基金本金动作由本地识别器进一步判断"),
+        // v0.13.18：信用借还的**还款**。支付宝把这类记录导出成「不计收支」是准确的：
+        // 消费在下单那一刻已经记过一次支出，还款只是还债。但不同平台该怎么算，用户
+        // 各家看法不同，所以这里给两条可直接改/删/追加的默认规则，而不是写死在解析器里。
+        AutoRule("self-huabei-repay", pattern = "花呗.{0,16}还款|还款.{0,16}花呗", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.SELF_TRANSFER, description = "花呗还款：额度消费时已记支出，还款按本人转账处理"),
+        AutoRule("expense-meituan-repay", pattern = "美团.{0,16}还款|还款.{0,16}美团", matchType = AutoRuleMatchType.REGEX, action = AutoRuleAction.EXPENSE, description = "美团月付还款：按支出计入，且不算无效交易"),
     )
 }
 

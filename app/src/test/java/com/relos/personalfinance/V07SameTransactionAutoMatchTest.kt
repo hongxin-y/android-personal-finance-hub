@@ -478,13 +478,13 @@ class V07SameTransactionAutoMatchTest {
         val sourceDirectory = File(context.cacheDir, "v07-demo-${System.nanoTime()}").apply { mkdirs() }
         try {
             val importer = ImportRepository(db, sourceDirectory) { 1L }
-            fun import(provider: ProviderKey, name: String) = runBlocking {
-                val bytes = context.assets.open("demo/$name").use { it.readBytes() }
+            fun import(provider: ProviderKey, name: String, csv: String) = runBlocking {
+                val bytes = csv.toByteArray(Charsets.UTF_8)
                 val ready = importer.prepare(provider, StatementInput(name, bytes)) as PrepareOutcome.Ready
                 assertTrue(importer.confirm(ready.preview.attemptId) is ConfirmOutcome.Committed)
             }
-            import(ProviderKey.ALIPAY, "alipay_demo_reconciliation.csv")
-            import(ProviderKey.CMB, "cmb_demo_reconciliation.csv")
+            import(ProviderKey.ALIPAY, "alipay_demo_reconciliation.csv", ALIPAY_RECONCILIATION_CSV)
+            import(ProviderKey.CMB, "cmb_demo_reconciliation.csv", CMB_RECONCILIATION_CSV)
 
             val result = reconciliation.autoMatchSameTransactions()
             assertEquals(2, result.matchedPairs)
@@ -597,4 +597,19 @@ class V07SameTransactionAutoMatchTest {
 
     private suspend fun summary(): TransactionSummary =
         transactions.observeSummary(null, null, null, "", false).first()
+
+    private companion object {
+        // v0.13.18：原 `app/src/debug/assets/demo/` 随演示模式一并删除，样例改为内联。
+        const val ALIPAY_RECONCILIATION_CSV = """支付宝虚构演示账单：仅用于退款与跨平台关联测试
+交易时间,交易分类,交易对方,商品说明,金额,收/支,交易状态,交易订单号,支付方式,备注
+2026-10-04 13:15:00,购物,演示退款商店（虚构）,演示商品全额退货,80.00,支出,交易成功,DEMO-RECON-P1,招商银行储蓄卡(9805),虚构消费；可关联招行80元扣款
+2026-10-05 13:51:00,退款,演示退款商店（虚构）,演示商品退款,80.00,收入,退款成功,DEMO-RECON-R1,招商银行储蓄卡(9805),虚构退款；可匹配10月4日80元消费
+2026-10-03 10:00:00,购物,演示部分退款商店（虚构）,演示商品部分退货,100.00,支出,交易成功,DEMO-RECON-P2,余额,虚构消费
+2026-10-04 10:00:00,退款,演示部分退款商店（虚构）,演示退款20元,20.00,收入,退款成功,DEMO-RECON-R2,余额,虚构部分退款"""
+
+        const val CMB_RECONCILIATION_CSV = """招商银行虚构演示账单：仅用于跨平台关联测试
+交易日期,摘要,交易对方,借方金额,贷方金额,币种,流水号
+2026-10-04,支付宝支付 招商银行储蓄卡9805,演示退款商店（虚构）,80.00,,人民币,DEMO-RECON-CMB-P1
+2026-10-05,支付宝退款 招商银行储蓄卡9805,演示退款商店（虚构）,,80.00,人民币,DEMO-RECON-CMB-R1"""
+    }
 }

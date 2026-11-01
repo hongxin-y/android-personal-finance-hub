@@ -105,16 +105,9 @@ internal fun OrganizeScreen(
     onRefundRuleSelected: (RefundAutoMatchRule) -> Unit = {},
     /** v0.13.4：退款匹配页的「一键识别无效交易」。 */
     onDetectInvalid: () -> Unit = {},
-    /** v0.13.5：退款数据只读自检。 */
-    onAuditRefundData: () -> Unit = {},
-    /** v0.13.6：单笔诊断结果与查询入口。 */
-    refundDiagnosis: List<RefundRowDiagnosis> = emptyList(),
-    onDiagnoseRefund: (String) -> Unit = {},
     /** v0.13.13：清空退款关联后重配。 */
     onRebuildRefundLinks: () -> Unit = {},
-    /** v0.13.6：账本概况（只读）。 */
-    ledgerOverview: LedgerOverview? = null,
-    onLoadLedgerOverview: () -> Unit = {},
+    // v0.13.18：自检 / 账本概况 / 查单笔记录已移到「设置」页，整理页不再接收这些参数。
 ) {
     var mode by rememberSaveable { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
     Column(Modifier.fillMaxSize()) {
@@ -166,11 +159,6 @@ internal fun OrganizeScreen(
                 onConfirmAll = onConfirmAllRefunds,
                 onUnlinkMatch = onUnlinkRefund,
                 onDetectInvalid = onDetectInvalid,
-                onAudit = onAuditRefundData,
-                diagnosis = refundDiagnosis,
-                onDiagnose = onDiagnoseRefund,
-                overview = ledgerOverview,
-                onLoadOverview = onLoadLedgerOverview,
                 onRebuildLinks = onRebuildRefundLinks,
             )
         }

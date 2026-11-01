@@ -93,6 +93,15 @@ object InvalidTransactionRules {
     /** 识别理由里用到的动作词：账单明确说是退款或转账时，关闭不等于「没花钱」。 */
     private val MONEY_MOVEMENT_WORDS = listOf("退款", "退回", "转账", "还款", "赎回", "卖出", "转入", "转出")
 
+    /**
+     * v0.13.18：还款类语义。账单把「已结清的额度」写成 `交易关闭`，
+     * 但钱是真的扣走了，不能当成「没成交的订单」清理掉。
+     */
+    private val REPAYMENT_WORDS = listOf(
+        "还款", "还信用卡", "月付", "信用卡还", "信用借还", "主动还款", "自动还款",
+        "repay", "还款成功",
+    )
+
     /** 状态是否明确「未成交」。 */
     fun isNotCompletedStatus(status: String): Boolean {
         val text = status.trim()
@@ -109,6 +118,94 @@ object InvalidTransactionRules {
      * - 方向不是 `OUT` 的一律返回 false（退款入账、本金划转的关闭行由各自口径处理）；
      * - 已经确认退款关联的记录由调用方排除（见 [isUnmatchedClosedPayment]）。
      */
+    fun isCandidate(
+        direction: String,
+        status: String,
+        eventType: String = "",
+        merchant: String = "",
+        product: String = "",
+        transactionType: String = "",
+        sourceCategory: String = "",
+        paymentMethod: String = "",
+        note: String = "",
+    ): Boolean {
+        if (direction != "OUT") return false
+        if (!isNotCompletedStatus(status)) return false
+        // 事件本身就是退款 / 交易类型或分类写着退款：这是退款流水，不是「没花钱的订单」。
+        if (eventType == RefundRecognition.REFUND_TYPE) return false
+        if (RefundRecognition.isRefundTypeWording(transactionType)) return false
+        if (RefundRecognition.isRefundTypeWording(sourceCategory)) return false
+        if (RefundRecognition.hasRefundLabel(merchant) || RefundRecognition.hasRefundLabel(product)) return false
+        // v0.13.18：还款类流水即使状态是「交易关闭」也不是「没成交」。
+        //
+        // 起因：`美团金融 -2596.52 交易关闭`（商品「美团订单-【美团月付】主动还款2026年5月账单」、
+        // 分类「信用借还」）被一键识别抓成无效交易。月付/信用卡/花呗的「还款」是**真的扣了钱**，
+        // 只是账单把状态写成「交易关闭」（额度已结清）。这类记录必须留在账上。
+        if (hasRepaymentWording(merchant, product, transactionType, sourceCategory)) return false
+        // v0.13.18：用户用自定义规则显式声明过性质的记录，不再自动判无效。
+        //
+        // 起因：`美团金融 -2596.52 交易关闭`（商品「美团订单-【美团月付】主动还款」）
+        // 被一键识别抓成无效。它其实是还款 —— 钱确实动了，不是「没成交的订单」。
+        // 规则优先级：用户明确说的 > 内置推断。支出规则说明「这是真实支出」，
+        // 本人互转规则说明「这是账户间划转」，两者都不是「无效交易」。
+        if (matchesUserPropertyRule(
+                merchant = merchant,
+                product = product,
+                transactionType = transactionType,
+                note = note,
+                sourceCategory = sourceCategory,
+                paymentMethod = paymentMethod,
+            )
+        ) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * 还款 / 信用账还款语义：这些流水「钱是真的动了」，不该被判为无效交易。
+     *
+     * 覆盖支付宝「【美团月付】主动还款」「花呗自动还款」「信用卡还款」、
+     * 招行「信用卡还款」「美团月付还款」，以及分类「信用借还」「还信用卡」。
+     */
+    private fun hasRepaymentWording(
+        merchant: String,
+        product: String,
+        transactionType: String,
+        sourceCategory: String,
+    ): Boolean {
+        val text = listOf(merchant, product, transactionType, sourceCategory)
+            .joinToString(" ")
+            .lowercase()
+        if (text.isBlank()) return false
+        return REPAYMENT_WORDS.any { text.contains(it) }
+    }
+
+    /**
+     * 是否被用户规则显式定性（本人互转 / 支出）。
+     * 只认这两种动作：[AutoRuleAction.INCOME] 在 `direction == "OUT"` 的语境下不成立，
+     * 因此不在这里参与。
+     */
+    private fun matchesUserPropertyRule(
+        merchant: String,
+        product: String,
+        transactionType: String,
+        note: String,
+        sourceCategory: String,
+        paymentMethod: String,
+    ): Boolean {
+        val fields = RuleFields(
+            merchant = merchant,
+            product = product,
+            note = note,
+            transactionType = transactionType,
+            sourceCategory = sourceCategory,
+            paymentMethod = paymentMethod,
+        )
+        return AutoRuleRegistry.match(AutoRuleAction.EXPENSE, fields) != null ||
+            AutoRuleRegistry.match(AutoRuleAction.SELF_TRANSFER, fields) != null
+    }
+
     fun isCandidate(event: EventWithProvenance): Boolean = isCandidate(
         direction = event.direction,
         status = event.status,
@@ -117,6 +214,8 @@ object InvalidTransactionRules {
         product = event.product,
         transactionType = event.transactionType,
         sourceCategory = event.sourceCategory,
+        paymentMethod = event.paymentMethod,
+        note = event.note,
     )
 
     fun isCandidate(row: TransactionSummaryRow): Boolean = isCandidate(
@@ -127,26 +226,9 @@ object InvalidTransactionRules {
         product = row.product,
         transactionType = row.transactionType,
         sourceCategory = row.sourceCategory,
+        paymentMethod = row.paymentMethod,
+        note = row.note,
     )
-
-    fun isCandidate(
-        direction: String,
-        status: String,
-        eventType: String = "",
-        merchant: String = "",
-        product: String = "",
-        transactionType: String = "",
-        sourceCategory: String = "",
-    ): Boolean {
-        if (direction != "OUT") return false
-        if (!isNotCompletedStatus(status)) return false
-        // 事件本身就是退款 / 交易类型或分类写着退款：这是退款流水，不是「没花钱的订单」。
-        if (eventType == RefundRecognition.REFUND_TYPE) return false
-        if (RefundRecognition.isRefundTypeWording(transactionType)) return false
-        if (RefundRecognition.isRefundTypeWording(sourceCategory)) return false
-        if (RefundRecognition.hasRefundLabel(merchant) || RefundRecognition.hasRefundLabel(product)) return false
-        return true
-    }
 
     /**
      * 「退款匹配不到」的判定：必须是候选，且**没有**被任何已确认退款关联覆盖。

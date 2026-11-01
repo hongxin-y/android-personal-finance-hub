@@ -572,7 +572,7 @@ class TransactionRepository(
         invalidOnly: Boolean = false,
     ): Flow<TransactionSummary> {
         val dao = database.dao()
-        val trimmed = search.trim()
+        val trimmed = LedgerSearch.normalize(search)
         // 退款可见性统一折算成 SQL 的稳定整数：0 原始 / 1 折叠净额 / 2 只看退款。
         val refundVisibility = when {
             refundOnly -> RefundVisibility.REFUND_ONLY.sqlMode
@@ -721,7 +721,7 @@ class TransactionRepository(
     ): Flow<List<EventWithProvenance>> =
         database.dao()
             .reconciledTransactionsFlow(
-                providerId, categoryId, month, search.trim(), limit,
+                providerId, categoryId, month, LedgerSearch.normalize(search), limit,
                 merchant?.trim()?.takeUnless { it.isEmpty() },
                 direction?.trim()?.takeUnless { it.isEmpty() },
                 dateFrom?.trim()?.takeUnless { it.isEmpty() },
@@ -756,7 +756,7 @@ class TransactionRepository(
     ): Flow<Int> =
         database.dao()
             .reconciledMatchingCountFlow(
-                providerId, categoryId, month, search.trim(),
+                providerId, categoryId, month, LedgerSearch.normalize(search),
                 merchant?.trim()?.takeUnless { it.isEmpty() },
                 direction?.trim()?.takeUnless { it.isEmpty() },
                 dateFrom?.trim()?.takeUnless { it.isEmpty() },

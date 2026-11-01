@@ -68,6 +68,7 @@ import com.relos.personalfinance.importer.ImportPreview
 import com.relos.personalfinance.importer.ImportRepository
 import com.relos.personalfinance.importer.PrepareOutcome
 import com.relos.personalfinance.importer.SafStatementReader
+import com.relos.personalfinance.importer.StatementInput
 import com.relos.personalfinance.importer.StatementReadException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -335,6 +336,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(MainUiState())
     val state: StateFlow<MainUiState> = _state.asStateFlow()
+
+    /**
+     * v0.13.23 批量导入队列；null = 没有进行中的批量导入（单文件导入路径不受影响）。
+     *
+     * 队列里的每一份都独立走「解析 → 预览 → 确认写入」，不合并、不静默批量确认：
+     * 审计 §10 明确要求任何批量写入都必须先说清影响面。
+     */
+    private val _bulkImport = MutableStateFlow<BulkImportSession?>(null)
+    val bulkImport: StateFlow<BulkImportSession?> = _bulkImport.asStateFlow()
 
     private val demoMode = MutableStateFlow(false)
     private val _filters = MutableStateFlow(TransactionFilters())
@@ -2301,6 +2311,282 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _state.value = _state.value.copy(provider = provider)
+    }
+
+    // ---------------------------------------------- v0.13.23 批量导入
+
+    /**
+     * 批量导入：一次选中多个文件，逐个解析成预览，等用户确认后再写入。
+     *
+     * 为什么不是「选完直接全导」：审计 §10 的「同一文件重复导入」与
+     * 「删除一整份账单」两行都要求用户在写入前看到影响面。这里把每份文件的
+     * 识别笔数 / 将跳过的重复 / 解析失败原因先摆出来，用户可逐份确认或一次性
+     * 确认全部**已就绪**的条目；失败的条目留在列表里，不会悄悄消失。
+     *
+     * [provider] 是用户在界面上选的平台；同一批文件可以混着不同平台，
+     * 但平台信息来自界面选择（账单文件本身通常不含可靠的平台标识）。
+     */
+    fun prepareBulkImport(provider: ProviderKey, uris: List<Uri>) {
+        if (uris.isEmpty() || demoMode.value) return
+        if (_state.value.busy || _state.value.preview != null) {
+            _state.value = _state.value.copy(statusMessage = "请先确认或取消当前预览，再开始批量导入")
+            return
+        }
+        val mode = demoMode.value
+        val queued = uris.mapIndexed { index, _ ->
+            BulkImportItem(queueId = "bulk-$index-${uris.size}", fileName = "", provider = provider)
+        }
+        _bulkImport.value = BulkImportSession(items = queued, parsing = true, parsedCount = 0)
+        viewModelScope.launch {
+            val repository = repositoryFor(mode)
+            val items = queued.toMutableList()
+            uris.forEachIndexed { index, uri ->
+                // 逐份推进进度，用户能看到「第几份 / 共几份」。
+                _bulkImport.value = _bulkImport.value?.copy(
+                    items = items.toList(),
+                    parsing = true,
+                    parsedCount = index,
+                )
+                items[index] = items[index].copy(state = BulkImportState.PARSING)
+                _bulkImport.value = _bulkImport.value?.copy(items = items.toList(), parsedCount = index + 1)
+
+                // 单份读取失败不能中断整个队列：记失败原因，继续解析下一份。
+                val input = readSafOrRecordFailure(uri) { failedName, reason ->
+                    items[index] = items[index].copy(
+                        fileName = failedName,
+                        state = BulkImportState.FAILED,
+                        message = reason,
+                    )
+                } ?: return@forEachIndexed
+
+                val fileName = input.fileName ?: "（未命名文件）"
+                when (val outcome = repository.prepare(provider, input)) {
+                    is PrepareOutcome.Ready -> items[index] = items[index].copy(
+                        fileName = fileName,
+                        state = BulkImportState.READY,
+                        preview = outcome.preview,
+                        message = null,
+                    )
+                    is PrepareOutcome.Failed -> items[index] = items[index].copy(
+                        fileName = fileName,
+                        state = BulkImportState.FAILED,
+                        message = outcome.message,
+                    )
+                }
+            }
+            _bulkImport.value = BulkImportSession(
+                items = items.toList(),
+                parsing = false,
+                parsedCount = items.size,
+            )
+        }
+    }
+
+    /** 提交批量导入队列里的一份（逐份确认用）。 */
+    fun commitBulkItem(queueId: String) {
+        val session = _bulkImport.value ?: return
+        if (session.committing) return
+        val item = session.items.firstOrNull { it.queueId == queueId }
+        if (item == null || !item.isReady) return
+        val mode = demoMode.value
+        val attemptId = item.preview?.attemptId ?: return
+        viewModelScope.launch {
+            updateBulkItem(queueId) { it.copy(state = BulkImportState.COMMITTING) }
+            _bulkImport.value = _bulkImport.value?.copy(committing = true)
+            val outcome = runCatching { repositoryFor(mode).confirm(attemptId) }
+            _bulkImport.value = _bulkImport.value?.copy(committing = false)
+            val error = outcome.exceptionOrNull()
+            when (val result = outcome.getOrNull()) {
+                is ConfirmOutcome.Committed -> {
+                    updateBulkItem(queueId) {
+                        it.copy(
+                            state = BulkImportState.IMPORTED,
+                            insertedEvents = result.insertedEvents,
+                            skippedExisting = result.skippedExisting,
+                            message = null,
+                        )
+                    }
+                    afterBulkCommit(mode, result.documentId)
+                }
+                is ConfirmOutcome.AlreadyCommitted -> updateBulkItem(queueId) {
+                    it.copy(
+                        state = BulkImportState.IMPORTED,
+                        insertedEvents = 0,
+                        message = "这条导入已经确认过（${result.committedEvents} 条），不会重复写入",
+                    )
+                }
+                is ConfirmOutcome.Failed -> updateBulkItem(queueId) {
+                    it.copy(state = BulkImportState.FAILED, message = result.message)
+                }
+                null -> updateBulkItem(queueId) {
+                    it.copy(state = BulkImportState.FAILED, message = error?.message ?: "写入失败，未写入任何账本数据")
+                }
+            }
+            finishBulkIfDone()
+        }
+    }
+
+    /** 一次性提交队列里所有「待确认」的条目；失败的留在列表里继续可见。 */
+    fun commitAllBulkReady() {
+        val session = _bulkImport.value ?: return
+        if (session.committing) return
+        val ready = session.items.filter { it.isReady }
+        if (ready.isEmpty()) return
+        viewModelScope.launch {
+            val mode = demoMode.value
+            _bulkImport.value = _bulkImport.value?.copy(committing = true)
+            var succeeded = 0
+            var failed = 0
+            var inserted = 0
+            var skipped = 0
+            ready.forEach { item ->
+                val attemptId = item.preview?.attemptId ?: return@forEach
+                updateBulkItem(item.queueId) { it.copy(state = BulkImportState.COMMITTING) }
+                val outcome = runCatching { repositoryFor(mode).confirm(attemptId) }
+                when (val result = outcome.getOrNull()) {
+                    is ConfirmOutcome.Committed -> {
+                        succeeded++
+                        inserted += result.insertedEvents
+                        skipped += result.skippedExisting
+                        updateBulkItem(item.queueId) {
+                            it.copy(
+                                state = BulkImportState.IMPORTED,
+                                insertedEvents = result.insertedEvents,
+                                skippedExisting = result.skippedExisting,
+                                message = null,
+                            )
+                        }
+                        afterBulkCommit(mode, result.documentId)
+                    }
+                    is ConfirmOutcome.AlreadyCommitted -> {
+                        succeeded++
+                        updateBulkItem(item.queueId) {
+                            it.copy(
+                                state = BulkImportState.IMPORTED,
+                                insertedEvents = 0,
+                                message = "这条导入已经确认过，不会重复写入",
+                            )
+                        }
+                    }
+                    is ConfirmOutcome.Failed -> {
+                        failed++
+                        updateBulkItem(item.queueId) {
+                            it.copy(state = BulkImportState.FAILED, message = result.message)
+                        }
+                    }
+                    null -> {
+                        failed++
+                        updateBulkItem(item.queueId) {
+                            it.copy(
+                                state = BulkImportState.FAILED,
+                                message = outcome.exceptionOrNull()?.message ?: "写入失败，未写入任何账本数据",
+                            )
+                        }
+                    }
+                }
+            }
+            _bulkImport.value = _bulkImport.value?.copy(committing = false)
+            _state.value = _state.value.copy(
+                statusMessage = buildString {
+                    append("批量导入：成功 $succeeded 份")
+                    if (failed > 0) append("，$failed 份未导入")
+                    if (inserted > 0) append("，新增 $inserted 条")
+                    if (skipped > 0) append("，跳过 $skipped 条已存在记录")
+                },
+            )
+            finishBulkIfDone()
+        }
+    }
+
+    /** 放弃队列里某一份「待确认」的预览（已取消的记账尝试不会写账本）。 */
+    fun cancelBulkItem(queueId: String) {
+        val session = _bulkImport.value ?: return
+        if (session.committing) return
+        val item = session.items.firstOrNull { it.queueId == queueId } ?: return
+        val attemptId = item.preview?.attemptId
+        if (attemptId == null) {
+            removeBulkItem(queueId)
+            return
+        }
+        viewModelScope.launch {
+            runCatching { repositoryFor(demoMode.value).cancel(attemptId) }
+            removeBulkItem(queueId)
+        }
+    }
+
+    /** 关闭整个批量导入面板；仍在等待解析的条目由解析协程自行收尾后忽略。 */
+    fun dismissBulkImport() {
+        val session = _bulkImport.value ?: return
+        if (session.committing) return
+        val pendingAttempts = session.items
+            .filter { it.isReady }
+            .mapNotNull { it.preview?.attemptId }
+        _bulkImport.value = null
+        if (pendingAttempts.isNotEmpty()) {
+            viewModelScope.launch {
+                pendingAttempts.forEach { attemptId ->
+                    runCatching { repositoryFor(demoMode.value).cancel(attemptId) }
+                }
+            }
+        }
+    }
+
+    /** 从队列里移除一份（解析失败或已导入后清理）。 */
+    fun removeBulkItem(queueId: String) {
+        _bulkImport.value = _bulkImport.value?.let { session ->
+            session.copy(items = session.items.filterNot { it.queueId == queueId })
+        }?.takeIf { it.items.isNotEmpty() }
+        finishBulkIfDone()
+    }
+
+    /**
+     * 读取一个 SAF 文件；失败时把原因交给 [onFailure] 并返回 null。
+     *
+     * 批量导入必须「单份失败不中断队列」，所以这里不用异常穿透，而是让调用方
+     * 决定这份失败要怎么记（文件名 + 原因都要留在队列里，不能凭空消失）。
+     */
+    private suspend fun readSafOrRecordFailure(
+        uri: Uri,
+        onFailure: (fileName: String, reason: String) -> Unit,
+    ): StatementInput? = try {
+        withContext(Dispatchers.IO) { safReader.read(uri) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (readError: StatementReadException) {
+        onFailure(readError.fileName ?: "（无法读取文件名）", readError.message ?: "读取文件失败")
+        null
+    } catch (error: Throwable) {
+        onFailure("（无法读取文件名）", error.message ?: "无法读取所选文件")
+        null
+    }
+
+    private fun updateBulkItem(queueId: String, transform: (BulkImportItem) -> BulkImportItem) {
+        _bulkImport.value = _bulkImport.value?.let { session ->
+            session.copy(items = session.items.map { if (it.queueId == queueId) transform(it) else it })
+        }
+    }
+
+    /** 每份写入成功后都跑一次跨来源自动匹配（与单文件导入一致）。 */
+    private suspend fun afterBulkCommit(mode: Boolean, documentId: String) {
+        runCatching {
+            withContext(Dispatchers.IO) {
+                reconciliationFor(mode).autoMatchSameTransactions(
+                    documentId = documentId,
+                    rule = _sameTransactionRule.value,
+                )
+            }
+        }
+    }
+
+    /** 队列全部处理完（没有待确认/解析中的条目）时收尾：刷新账本并切到账单页。 */
+    private fun finishBulkIfDone() {
+        val session = _bulkImport.value ?: return
+        if (!session.finished) return
+        if (session.importedCount > 0) {
+            _state.value = _state.value.copy(tab = FinanceTab.TRANSACTIONS)
+            changeFilters(TransactionFilters())
+            enrichTransactions(demoMode.value)
+        }
     }
 
     /** 准备阶段：读取 SAF 文件 → 保存原始字节 + 解析 + 预览，不写账本。 */

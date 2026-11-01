@@ -169,6 +169,20 @@ private fun FinanceHubApp(
             vm.prepareImport(pickerProvider ?: ProviderKey.ALIPAY, uri)
         }
     }
+    // v0.13.23 批量导入：OpenMultipleDocuments 继承 OpenDocument 的既定 MIME 过滤，
+    // 一次返回 OrderedSet<Uri>；仍逐份走「解析 → 预览 → 确认」，不绕过预览。
+    var bulkPickerProvider by rememberSaveable { mutableStateOf<ProviderKey?>(null) }
+    val bulkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            runCatching {
+                uris.forEach { uri ->
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            vm.prepareBulkImport(bulkPickerProvider ?: ProviderKey.ALIPAY, uris)
+        }
+    }
+    val bulkImport by vm.bulkImport.collectAsStateWithLifecycle()
     LaunchedEffect(state.demoMode, statistics.filters, statistics.snapshot.currencies) {
         // 混合币种的图表不能按各币种各自归一化。仅为图表请求历史汇率，
         // 汇总卡仍由用户主动折算；基准币种按交易笔数最多（同数优先 CNY）。
@@ -331,9 +345,14 @@ private fun FinanceHubApp(
                         state = state,
                         counts = visibleSnapshot.counts,
                         vm = vm,
+                        bulk = bulkImport,
                         onPickFile = { provider ->
                             pickerProvider = provider
                             picker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                        },
+                        onPickFiles = { provider ->
+                            bulkPickerProvider = provider
+                            bulkPicker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
                         },
                     )
                     FinanceTab.HISTORY -> HistoryTab(
@@ -573,7 +592,9 @@ private fun ImportTab(
     state: MainUiState,
     counts: DatabaseCounts,
     vm: MainViewModel,
+    bulk: BulkImportSession? = null,
     onPickFile: (ProviderKey) -> Unit,
+    onPickFiles: (ProviderKey) -> Unit = {},
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -597,8 +618,22 @@ private fun ImportTab(
                 onClick = { onPickFile(state.provider) }, modifier = Modifier.fillMaxWidth(),
                 enabled = !state.busy && state.preview == null && !state.demoMode,
             ) { Text(if (state.demoMode) "退出演示后可导入个人账单" else "选择 ${state.provider.label} 账单文件") }
+            // v0.13.23 批量导入：一次选多个文件，先逐份解析成预览，再由你决定导哪几份。
+            if (!state.demoMode && bulk == null) {
+                PButtonSecondary(
+                    onClick = { onPickFiles(state.provider) },
+                    modifier = Modifier.fillMaxWidth().testTag("import-bulk-pick"),
+                    enabled = !state.busy && state.preview == null,
+                ) { Text("批量选择多个账单文件") }
+                Text(
+                    "一次选多份，会先逐份解析成预览（不会直接写入），确认后再导入。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(state.statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        bulk?.let { BulkImportPanel(it, vm) }
         state.preview?.let { PreviewCard(it, state.busy, vm) }
         ContentCard {
             Text("已保存在手机", style = MaterialTheme.typography.titleMedium)
@@ -608,6 +643,106 @@ private fun ImportTab(
         // v0.13.18：外观 / 数据维护与诊断 / 支持与说明 / 演示模式已全部移出导入页 ——
         // 前三个搬进「设置」，演示模式直接删除。
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+/**
+ * v0.13.23 批量导入面板。
+ *
+ * 每份文件一行，状态从「等待解析」一路走到「已导入」或「未导入」；
+ * 底部固定给出「全部导入（N 份待确认）」。任何一份失败都不会让整批静默消失。
+ */
+@Composable
+private fun BulkImportPanel(session: BulkImportSession, vm: MainViewModel) {
+    ContentCard {
+        Text("批量导入", style = MaterialTheme.typography.titleMedium)
+        Text(
+            if (session.parsing) {
+                "正在解析第 ${session.parsedCount.coerceAtMost(session.total)} / ${session.total} 份…"
+            } else {
+                session.summary()
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("bulk-import-summary"),
+        )
+        if (session.parsing || session.committing) LinearProgressIndicator(Modifier.fillMaxWidth())
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        session.items.forEach { item ->
+            Row(
+                Modifier.fillMaxWidth().testTag("bulk-import-row:${item.queueId}"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        item.fileName.ifBlank { "（读取中…）" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val detail = when (item.state) {
+                        BulkImportState.READY -> item.preview?.let {
+                            "识别 ${it.parsedCount} 笔 · 将跳过 ${it.duplicateExistingCount} 笔重复" +
+                                (if (it.invalidCount > 0) " · ${it.invalidCount} 条未识别" else "")
+                        } ?: "待确认"
+                        BulkImportState.IMPORTED -> buildString {
+                            append("新增 ${item.insertedEvents} 条")
+                            if (item.skippedExisting > 0) append(" · 跳过 ${item.skippedExisting} 条")
+                            item.message?.let { append(" · $it") }
+                        }
+                        BulkImportState.FAILED -> item.message ?: "未导入"
+                        else -> item.state.label
+                    }
+                    Text(
+                        detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (item.state) {
+                            BulkImportState.FAILED -> MaterialTheme.colorScheme.error
+                            BulkImportState.IMPORTED -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.testTag("bulk-import-detail:${item.queueId}"),
+                    )
+                }
+                when (item.state) {
+                    BulkImportState.READY -> {
+                        TextButton(
+                            onClick = { vm.commitBulkItem(item.queueId) },
+                            enabled = !session.committing,
+                            modifier = Modifier.testTag("bulk-import-commit:${item.queueId}"),
+                        ) { Text("导入这份") }
+                        TextButton(
+                            onClick = { vm.cancelBulkItem(item.queueId) },
+                            enabled = !session.committing,
+                        ) { Text("放弃") }
+                    }
+                    BulkImportState.FAILED, BulkImportState.IMPORTED -> TextButton(
+                        onClick = { vm.removeBulkItem(item.queueId) },
+                        enabled = !session.committing,
+                    ) { Text("移除") }
+                    else -> Unit
+                }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        PButtonPrimary(
+            onClick = { vm.commitAllBulkReady() },
+            modifier = Modifier.fillMaxWidth().testTag("bulk-import-commit-all"),
+            enabled = !session.committing && !session.parsing && session.readyCount > 0,
+        ) { Text(if (session.committing) "正在写入…" else "全部导入（${session.readyCount} 份待确认）") }
+        TextButton(
+            onClick = { vm.dismissBulkImport() },
+            enabled = !session.committing,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (session.importedCount > 0) "关闭" else "取消批量导入") }
+        Text(
+            "批量导入不会自动确认：每份都先解析成预览，写入前会告诉你将新增多少笔、跳过多少笔。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

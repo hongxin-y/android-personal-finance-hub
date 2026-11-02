@@ -47,6 +47,19 @@ enum class LinkKind(val label: String) {
     }
 }
 
+/** 关联的写入来源。旧库没有该列，迁移后按 UNKNOWN 处理并默认保护。 */
+enum class LinkOrigin {
+    AUTO,
+    MANUAL,
+    UNKNOWN,
+    ;
+
+    companion object {
+        fun fromIdOrUnknown(id: String?): LinkOrigin =
+            entries.firstOrNull { it.name == id } ?: UNKNOWN
+    }
+}
+
 /**
  * 已确认的关联行（v0.5，Room 表 `event_links`）。
  *
@@ -71,6 +84,11 @@ data class EventLinkEntity(
     val createdAtEpochMs: Long,
     /** 退款关联是否已累计覆盖原付款金额；只用于“排除全额退款”筛选。 */
     @androidx.room.ColumnInfo(defaultValue = "0") val isFullRefund: Boolean = false,
+    /**
+     * 关联来源。旧版本没有来源字段，迁移时填 UNKNOWN；重建只能替换明确 AUTO 的行，
+     * 从而保护用户手动确认和来源不明的历史关联。
+     */
+    @androidx.room.ColumnInfo(defaultValue = "'UNKNOWN'") val origin: String = LinkOrigin.UNKNOWN.name,
 )
 
 /**
@@ -313,6 +331,7 @@ data class EventLinkRow(
     val kind: String,
     val primaryEventId: String,
     val secondaryEventId: String,
+    val origin: String = LinkOrigin.UNKNOWN.name,
 )
 
 /** 退款关联的紧凑投影：只带判定/累加需要的字段（金额是原始十进制文本，绝不用 REAL）。 */
@@ -814,6 +833,27 @@ object ReconciliationRules {
         sourceRowNumber = event.sourceRowNumber,
         transactionType = event.transactionType,
         sourceCategory = event.sourceCategory,
+    )
+
+    /** 已规范化摘要行 -> 候选紧凑行，供手动确认复用与自动匹配相同的支付语义判定。 */
+    fun candidateRowOf(row: TransactionSummaryRow): LinkCandidateRow = LinkCandidateRow(
+        eventId = row.eventId,
+        providerId = row.providerId,
+        direction = row.direction,
+        amountDecimal = row.amountDecimal,
+        currency = row.currency,
+        status = row.status,
+        eventType = row.eventType,
+        quality = row.quality,
+        occurredAtText = row.occurredAtText,
+        nativeId = row.nativeId,
+        merchant = row.merchant,
+        product = row.product,
+        note = row.note,
+        paymentMethod = row.paymentMethod,
+        selfTransferDecision = row.selfTransferDecision,
+        transactionType = row.transactionType,
+        sourceCategory = row.sourceCategory,
     )
 
 
@@ -1391,198 +1431,228 @@ class ReconciliationRepository(
      * 写入仍走 [insertLinkLocked] 的完整校验；任何一笔失败只跳过该笔，不部分覆盖其他关系。
      */
     /**
-     * v0.13.13：重建退款关联 —— 先清空已有的退款关联，再按当前规则重新配一遍。
-     *
-     * 为什么需要：自动匹配只处理「还没被关联」的退款（见 [buildRefundPlan] 里对
-     * `refundSecondaryIds` 的排除）。如果旧版本曾经把它配给了一个错误的原消费，
-     * 之后无论点多少次「自动匹配」都不会再看它一眼 —— 用户看到的就是
-     * 「点了那笔还是没匹配到」。这个动作把这类陈旧关联清掉重来。
-     *
-     * 只删 `kind = REFUND` 的关联：不删任何交易、不删跨平台同笔关联、
-     * 不动分类/标签/拆分/汇率，所以随时可以重跑。
+     * 原子重建退款关联：只替换明确标记为 AUTO 的历史行。
+     * MANUAL/UNKNOWN 关联参与容量校验并始终保留；任何新写入冲突都会让整个事务回滚。
      */
     suspend fun rebuildRefundLinks(rule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT): RefundRebuildResult =
         withContext(Dispatchers.IO) {
-            val removed = database.withTransaction {
-                database.dao().deleteEventLinksOfKind(LinkKind.REFUND.name)
+            database.withTransaction {
+                val dao = database.dao()
+                val replaceable = dao.allEventLinks()
+                    .filter { it.kind == LinkKind.REFUND.name && LinkOrigin.fromIdOrUnknown(it.origin) == LinkOrigin.AUTO }
+                    .map { it.linkId }
+                    .toSet()
+                if (replaceable.isNotEmpty()) dao.deleteEventLinksByIds(replaceable.toList())
+                val matched = autoMatchRefundsLocked(
+                    dao = dao,
+                    rule = rule,
+                    ignoredRefundLinkIds = replaceable,
+                    failOnConflict = true,
+                )
+                RefundRebuildResult(removedLinks = replaceable.size, matched = matched)
             }
-            RefundRebuildResult(removedLinks = removed, matched = autoMatchRefunds(rule))
         }
 
     /**
-     * v0.13.30：重建跨来源（钱包 ↔ 招行）关联 —— 先清空已有 SAME_TRANSACTION 关联，再重配一遍。
-     *
-     * 与 [rebuildRefundLinks] 同一个道理：`buildSameTransactionPlan` 会把已参与关联的记录
-     * 整对排除（`sameParticipants`），所以错配过一次的那一对永远不会被重新考虑。
-     *
-     * 只删 `kind = SAME_TRANSACTION` 的关联：不动交易、不动退款关联、不动分类/拆分/汇率。
+     * 原子重建跨来源关联：只替换明确标记为 AUTO 的历史行，人工/未知来源保留。
      */
     suspend fun rebuildSameTransactionLinks(
         documentId: String? = null,
         rule: SameTransactionAutoMatchRule = SameTransactionAutoMatchRules.DEFAULT,
     ): SameTransactionRebuildResult = withContext(Dispatchers.IO) {
-        val removed = database.withTransaction {
-            database.dao().deleteEventLinksOfKind(LinkKind.SAME_TRANSACTION.name)
-        }
-        SameTransactionRebuildResult(
-            removedLinks = removed,
-            matched = autoMatchSameTransactions(documentId = documentId, rule = rule),
-        )
-    }
-
-    suspend fun autoMatchRefunds(rule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT): RefundAutoMatchResult = withContext(Dispatchers.IO) {
         database.withTransaction {
             val dao = database.dao()
-            val links = dao.allEventLinks()
-            val compact = dao.compactRows(COMPACT_SCAN_LIMIT)
-            ensureActive()
-            // 「自动匹配全部」处理扫描范围内的全部退款锚点，不沿用 UI 候选的 50 条上限。
-            val plan = buildRefundPlan(dao, compact, links, maxAnchors = COMPACT_SCAN_LIMIT)
-
-            var ambiguous = 0
-            var unmatched = 0
-
-            // v0.13.16 组合匹配（1 对多）：商户一致、多笔退款加起来正好等于剩余额度。
-            // 放在单笔匹配之前 —— 这类证据比「单笔部分退款」强，也能避免
-            // 「先随便配上一笔小的、剩下的越差越远」。
-            val groupRefundIds = mutableSetOf<String>()
-            val groupTotals = LinkedHashMap<String, BigDecimal>()
-            val groupLinks = LinkedHashMap<String, List<LinkCandidateRow>>()
-            val claimedBy = HashMap<String, MutableList<String>>()
-            val tentative = ArrayList<Pair<String, List<LinkCandidateRow>>>()
-            for (payment in plan.payments) {
-                ensureActive()
-                val gross = ReconciliationRules.amount(payment.amountDecimal) ?: continue
-                val used = refundedAmount(plan.refundedByParent[payment.eventId].orEmpty(), payment.currency)
-                val remaining = gross.subtract(used)
-                if (remaining.signum() <= 0) continue
-                val pool = refundGroupPool(payment, remaining, plan.anchors, groupRefundIds)
-                if (pool.size < 2) continue
-                val groups = exactRefundGroups(pool, remaining)
-                // 有且只有一种凑法时才自动配：两种以上凑法说明证据不足，交给人判断。
-                if (groups.size != 1) continue
-                val parts = groups.single()
-                tentative += payment.eventId to parts
-                parts.forEach { claimedBy.getOrPut(it.eventId) { ArrayList() } += payment.eventId }
-            }
-            // 同一笔退款被两笔付款同时认领 → 两边都不自动配，避免凭空造出关联。
-            for ((paymentId, parts) in tentative) {
-                if (parts.any { (claimedBy[it.eventId]?.size ?: 0) > 1 }) {
-                    ambiguous++
-                    continue
+            val scopedEventIds = documentId?.let { dao.eventIdsForDocument(it).toSet() }
+            val replaceable = dao.allEventLinks()
+                .filter {
+                    it.kind == LinkKind.SAME_TRANSACTION.name &&
+                        LinkOrigin.fromIdOrUnknown(it.origin) == LinkOrigin.AUTO &&
+                        (scopedEventIds == null ||
+                            it.primaryEventId in scopedEventIds || it.secondaryEventId in scopedEventIds)
                 }
-                groupLinks[paymentId] = parts
-                parts.forEach { groupRefundIds += it.eventId }
-                groupTotals[paymentId] = parts.fold(BigDecimal.ZERO) { total, part ->
-                    total + (ReconciliationRules.amount(part.amountDecimal) ?: BigDecimal.ZERO)
-                }
-            }
-
-            val eligible = LinkedHashMap<String, List<ScoredSuggestion>>()
-            val orderedAnchors = plan.anchors.sortedWith(compareBy({ it.occurredAtText }, { it.eventId }))
-            for (anchor in orderedAnchors) {
-                ensureActive()
-                if (anchor.eventId in groupRefundIds) continue
-                val candidates = plan.candidatesByAnchor[anchor.eventId].orEmpty()
-                if (candidates.isEmpty()) {
-                    unmatched++
-                    continue
-                }
-                // 默认规则：只要存在同商户、同币种、同金额候选，就优先在这组里按时间最近选择；
-                // 不再被一个更大金额的部分退款候选阻塞。没有精确金额候选时才回退到
-                // 允许部分退款的候选，但金额不同仍不自动挑选。
-                val exactCandidates = candidates.filter { it.paymentAmount.compareTo(it.refundAmount) == 0 }
-                val ruleCandidates = when (rule) {
-                    RefundAutoMatchRule.MERCHANT_CURRENCY_AMOUNT_NEAREST -> exactCandidates.ifEmpty { candidates }
-                    RefundAutoMatchRule.MERCHANT_CURRENCY_NEAREST -> candidates
-                }
-                if (ruleCandidates.isEmpty() ||
-                    (exactCandidates.isEmpty() && ruleCandidates.map { it.paymentAmount.stripTrailingZeros() }.distinct().size > 1)
-                ) {
-                    ambiguous++
-                    continue
-                }
-                eligible[anchor.eventId] = ruleCandidates
-            }
-
-            // 多笔退款争抢同一付款时，只有所有候选都指向这一笔付款且总额超出额度，
-            // 才整组保留待核对；存在多笔同额付款时按剩余额度逐笔分配。
-            val blockedByCapacity = mutableSetOf<String>()
-            eligible.values.flatten().groupBy { it.payment.eventId }.forEach { (paymentId, candidates) ->
-                val anchorsForPayment = candidates.map { it.anchor.eventId }.distinct()
-                val onlyThisPayment = anchorsForPayment.all { anchorId ->
-                    eligible[anchorId].orEmpty().map { it.payment.eventId }.distinct() == listOf(paymentId)
-                }
-                if (onlyThisPayment) {
-                    val payment = candidates.first().payment
-                    val existingUsed = refundedAmount(plan.refundedByParent[paymentId].orEmpty(), payment.currency)
-                    val demand = candidates.distinctBy { it.anchor.eventId }
-                        .fold(BigDecimal.ZERO) { total, suggestion -> total + suggestion.refundAmount }
-                    if (demand > candidates.first().paymentAmount.subtract(existingUsed)) blockedByCapacity += anchorsForPayment
-                }
-            }
-
-            val allocated = HashMap<String, BigDecimal>(groupTotals)
-            val chosen = ArrayList<ScoredSuggestion>()
-            for (anchor in orderedAnchors) {
-                val candidates = eligible[anchor.eventId] ?: continue
-                if (anchor.eventId in blockedByCapacity) {
-                    ambiguous++
-                    continue
-                }
-                val available = candidates.filter { candidate ->
-                    val existingUsed = refundedAmount(plan.refundedByParent[candidate.payment.eventId].orEmpty(), candidate.payment.currency)
-                    val alreadyAllocated = allocated[candidate.payment.eventId] ?: BigDecimal.ZERO
-                    candidate.refundAmount <= candidate.paymentAmount.subtract(existingUsed).subtract(alreadyAllocated)
-                }
-                val rank = RefundAutoRanking.choose(
-                    available.map { RefundCandidateRank(refundTimeDistance(it), it.payment.eventId) },
-                )
-                if (rank == null) {
-                    ambiguous++
-                    continue
-                }
-                val selected = available.first {
-                    it.payment.eventId == rank.paymentEventId && refundTimeDistance(it) == rank.timeDistanceMillis
-                }
-                chosen += selected
-                allocated[selected.payment.eventId] = (allocated[selected.payment.eventId] ?: BigDecimal.ZERO) + selected.refundAmount
-            }
-
-            var matched = 0
-            var skipped = 0
-            // 组合匹配一次性落库：几笔退款必须一起写，单独写一半会让净额中途变成错的。
-            for ((paymentId, parts) in groupLinks) {
-                ensureActive()
-                for (part in parts) {
-                    ensureActive()
-                    try {
-                        insertLinkLocked(dao, LinkKind.REFUND, paymentId, part.eventId)
-                        matched++
-                    } catch (_: ReconciliationException) {
-                        skipped++
-                    }
-                }
-            }
-            for ((paymentId, group) in chosen.groupBy { it.payment.eventId }) {
-                ensureActive()
-                for (suggestion in group.sortedWith(compareBy({ it.anchor.occurredAtText }, { it.anchor.eventId }))) {
-                    ensureActive()
-                    try {
-                        insertLinkLocked(dao, LinkKind.REFUND, paymentId, suggestion.anchor.eventId)
-                        matched++
-                    } catch (_: ReconciliationException) {
-                        skipped++
-                    }
-                }
-            }
-            RefundAutoMatchResult(
-                matchedPairs = matched,
-                ambiguousRefunds = ambiguous,
-                unmatchedRefunds = unmatched,
-                skippedConflicts = skipped,
+                .map { it.linkId }
+                .toSet()
+            if (replaceable.isNotEmpty()) dao.deleteEventLinksByIds(replaceable.toList())
+            val matched = autoMatchSameTransactionsLocked(
+                dao = dao,
+                documentId = documentId,
+                rule = rule,
+                ignoredSameLinkIds = replaceable,
+                failOnConflict = true,
             )
+            SameTransactionRebuildResult(removedLinks = replaceable.size, matched = matched)
         }
+    }
+
+    suspend fun autoMatchRefunds(rule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT): RefundAutoMatchResult =
+        withContext(Dispatchers.IO) {
+            database.withTransaction { autoMatchRefundsLocked(database.dao(), rule) }
+        }
+
+    /** Must be called from the caller's single Room transaction. */
+    private suspend fun autoMatchRefundsLocked(
+        dao: FinanceDao,
+        rule: RefundAutoMatchRule,
+        ignoredRefundLinkIds: Set<String> = emptySet(),
+        failOnConflict: Boolean = false,
+    ): RefundAutoMatchResult {
+        val links = dao.allEventLinks()
+        val compact = dao.compactRows(COMPACT_SCAN_LIMIT)
+        currentCoroutineContext().ensureActive()
+        // 「自动匹配全部」处理扫描范围内的全部退款锚点，不沿用 UI 候选的 50 条上限。
+        val plan = buildRefundPlan(
+            dao,
+            compact,
+            links,
+            maxAnchors = COMPACT_SCAN_LIMIT,
+            ignoredRefundLinkIds = ignoredRefundLinkIds,
+        )
+
+        var ambiguous = 0
+        var unmatched = 0
+
+        // v0.13.16 组合匹配（1 对多）：商户一致、多笔退款加起来正好等于剩余额度。
+        // 放在单笔匹配之前 —— 这类证据比「单笔部分退款」强，也能避免
+        // 「先随便配上一笔小的、剩下的越差越远」。
+        val groupRefundIds = mutableSetOf<String>()
+        val groupTotals = LinkedHashMap<String, BigDecimal>()
+        val groupLinks = LinkedHashMap<String, List<LinkCandidateRow>>()
+        val claimedBy = HashMap<String, MutableList<String>>()
+        val tentative = ArrayList<Pair<String, List<LinkCandidateRow>>>()
+        for (payment in plan.payments) {
+            currentCoroutineContext().ensureActive()
+            val gross = ReconciliationRules.amount(payment.amountDecimal) ?: continue
+            val used = refundedAmount(plan.refundedByParent[payment.eventId].orEmpty(), payment.currency)
+            val remaining = gross.subtract(used)
+            if (remaining.signum() <= 0) continue
+            val pool = refundGroupPool(payment, remaining, plan.anchors, groupRefundIds)
+            if (pool.size < 2) continue
+            val groups = exactRefundGroups(pool, remaining)
+            // 有且只有一种凑法时才自动配：两种以上凑法说明证据不足，交给人判断。
+            if (groups.size != 1) continue
+            val parts = groups.single()
+            tentative += payment.eventId to parts
+            parts.forEach { claimedBy.getOrPut(it.eventId) { ArrayList() } += payment.eventId }
+        }
+        // 同一笔退款被两笔付款同时认领 → 两边都不自动配，避免凭空造出关联。
+        for ((paymentId, parts) in tentative) {
+            if (parts.any { (claimedBy[it.eventId]?.size ?: 0) > 1 }) {
+                ambiguous++
+                continue
+            }
+            groupLinks[paymentId] = parts
+            parts.forEach { groupRefundIds += it.eventId }
+            groupTotals[paymentId] = parts.fold(BigDecimal.ZERO) { total, part ->
+                total + (ReconciliationRules.amount(part.amountDecimal) ?: BigDecimal.ZERO)
+            }
+        }
+
+        val eligible = LinkedHashMap<String, List<ScoredSuggestion>>()
+        val orderedAnchors = plan.anchors.sortedWith(compareBy({ it.occurredAtText }, { it.eventId }))
+        for (anchor in orderedAnchors) {
+            currentCoroutineContext().ensureActive()
+            if (anchor.eventId in groupRefundIds) continue
+            val candidates = plan.candidatesByAnchor[anchor.eventId].orEmpty()
+            if (candidates.isEmpty()) {
+                unmatched++
+                continue
+            }
+            // 默认规则：只要存在同商户、同币种、同金额候选，就优先在这组里按时间最近选择；
+            // 不再被一个更大金额的部分退款候选阻塞。没有精确金额候选时才回退到
+            // 允许部分退款的候选，但金额不同仍不自动挑选。
+            val exactCandidates = candidates.filter { it.paymentAmount.compareTo(it.refundAmount) == 0 }
+            val ruleCandidates = when (rule) {
+                RefundAutoMatchRule.MERCHANT_CURRENCY_AMOUNT_NEAREST -> exactCandidates.ifEmpty { candidates }
+                RefundAutoMatchRule.MERCHANT_CURRENCY_NEAREST -> candidates
+            }
+            if (ruleCandidates.isEmpty() ||
+                (exactCandidates.isEmpty() && ruleCandidates.map { it.paymentAmount.stripTrailingZeros() }.distinct().size > 1)
+            ) {
+                ambiguous++
+                continue
+            }
+            eligible[anchor.eventId] = ruleCandidates
+        }
+
+        // 多笔退款争抢同一付款时，只有所有候选都指向这一笔付款且总额超出额度，
+        // 才整组保留待核对；存在多笔同额付款时按剩余额度逐笔分配。
+        val blockedByCapacity = mutableSetOf<String>()
+        eligible.values.flatten().groupBy { it.payment.eventId }.forEach { (paymentId, candidates) ->
+            val anchorsForPayment = candidates.map { it.anchor.eventId }.distinct()
+            val onlyThisPayment = anchorsForPayment.all { anchorId ->
+                eligible[anchorId].orEmpty().map { it.payment.eventId }.distinct() == listOf(paymentId)
+            }
+            if (onlyThisPayment) {
+                val payment = candidates.first().payment
+                val existingUsed = refundedAmount(plan.refundedByParent[paymentId].orEmpty(), payment.currency)
+                val demand = candidates.distinctBy { it.anchor.eventId }
+                    .fold(BigDecimal.ZERO) { total, suggestion -> total + suggestion.refundAmount }
+                if (demand > candidates.first().paymentAmount.subtract(existingUsed)) blockedByCapacity += anchorsForPayment
+            }
+        }
+
+        val allocated = HashMap<String, BigDecimal>(groupTotals)
+        val chosen = ArrayList<ScoredSuggestion>()
+        for (anchor in orderedAnchors) {
+            val candidates = eligible[anchor.eventId] ?: continue
+            if (anchor.eventId in blockedByCapacity) {
+                ambiguous++
+                continue
+            }
+            val available = candidates.filter { candidate ->
+                val existingUsed = refundedAmount(plan.refundedByParent[candidate.payment.eventId].orEmpty(), candidate.payment.currency)
+                val alreadyAllocated = allocated[candidate.payment.eventId] ?: BigDecimal.ZERO
+                candidate.refundAmount <= candidate.paymentAmount.subtract(existingUsed).subtract(alreadyAllocated)
+            }
+            val rank = RefundAutoRanking.choose(
+                available.map { RefundCandidateRank(refundTimeDistance(it), it.payment.eventId) },
+            )
+            if (rank == null) {
+                ambiguous++
+                continue
+            }
+            val selected = available.first {
+                it.payment.eventId == rank.paymentEventId && refundTimeDistance(it) == rank.timeDistanceMillis
+            }
+            chosen += selected
+            allocated[selected.payment.eventId] = (allocated[selected.payment.eventId] ?: BigDecimal.ZERO) + selected.refundAmount
+        }
+
+        var matched = 0
+        var skipped = 0
+        // 组合匹配一次性落库：几笔退款必须一起写，单独写一半会让净额中途变成错的。
+        for ((paymentId, parts) in groupLinks) {
+            currentCoroutineContext().ensureActive()
+            for (part in parts) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    insertLinkLocked(dao, LinkKind.REFUND, paymentId, part.eventId, LinkOrigin.AUTO)
+                    matched++
+                } catch (error: ReconciliationException) {
+                    if (failOnConflict) throw error
+                    skipped++
+                }
+            }
+        }
+        for ((paymentId, group) in chosen.groupBy { it.payment.eventId }) {
+            currentCoroutineContext().ensureActive()
+            for (suggestion in group.sortedWith(compareBy({ it.anchor.occurredAtText }, { it.anchor.eventId }))) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    insertLinkLocked(dao, LinkKind.REFUND, paymentId, suggestion.anchor.eventId, LinkOrigin.AUTO)
+                    matched++
+                } catch (error: ReconciliationException) {
+                    if (failOnConflict) throw error
+                    skipped++
+                }
+            }
+        }
+        return RefundAutoMatchResult(
+            matchedPairs = matched,
+            ambiguousRefunds = ambiguous,
+            unmatchedRefunds = unmatched,
+            skippedConflicts = skipped,
+        )
     }
 
     private suspend fun suggestionsFromPlan(
@@ -1885,12 +1955,17 @@ class ReconciliationRepository(
         compact: List<LinkCandidateRow>,
         links: List<EventLinkRow>,
         maxAnchors: Int = MAX_REFUND_ANCHORS,
+        ignoredRefundLinkIds: Set<String> = emptySet(),
     ): RefundPlan {
         val sameLinks = links.filter { it.kind == LinkKind.SAME_TRANSACTION.name }
-        val refundLinks = links.filter { it.kind == LinkKind.REFUND.name }
+        val refundLinks = links.filter {
+            it.kind == LinkKind.REFUND.name && it.linkId !in ignoredRefundLinkIds
+        }
         val shadowIds = sameLinks.map { it.secondaryEventId }.toSet()
         val refundSecondaryIds = refundLinks.map { it.secondaryEventId }.toSet()
-        val refundedByParent = dao.refundLinkRows().groupBy { it.primaryEventId }
+        val refundedByParent = dao.refundLinkRows()
+            .filter { it.linkId !in ignoredRefundLinkIds }
+            .groupBy { it.primaryEventId }
 
         val anchors = compact
             .asSequence()
@@ -2191,38 +2266,50 @@ class ReconciliationRepository(
         rule: SameTransactionAutoMatchRule = SameTransactionAutoMatchRules.DEFAULT,
     ): SameTransactionAutoMatchResult = withContext(Dispatchers.IO) {
         database.withTransaction {
-            val dao = database.dao()
-            val links = dao.allEventLinks()
-            val rows = dao.compactRows(COMPACT_SCAN_LIMIT)
-            ensureActive()
-            val plan = buildSameTransactionPlan(dao, rows, links, documentId, rule)
-
-            var matched = 0
-            var skipped = 0
-            for ((wallet, bank) in plan.pairs) {
-                val link = EventLinkEntity(
-                    linkId = linkIdOf(LinkKind.SAME_TRANSACTION, wallet.eventId, bank.eventId),
-                    kind = LinkKind.SAME_TRANSACTION.name,
-                    primaryEventId = wallet.eventId,
-                    secondaryEventId = bank.eventId,
-                    createdAtEpochMs = clock(),
-                )
-                try {
-                    dao.insertEventLink(link)
-                    matched++
-                } catch (_: SQLiteConstraintException) {
-                    // 并发/重复执行时已有关系：保持原样，不部分覆盖。
-                    skipped++
-                }
-            }
-            SameTransactionAutoMatchResult(
-                matchedPairs = matched,
-                ambiguousWallets = plan.ambiguous.size,
-                ambiguousCandidates = plan.ambiguous.sumOf { it.banks.size },
-                unmatchedWallets = plan.unmatchedWalletCount,
-                skippedConflicts = skipped,
-            )
+            autoMatchSameTransactionsLocked(database.dao(), documentId, rule)
         }
+    }
+
+    /** Must be called from the caller's single Room transaction. */
+    private suspend fun autoMatchSameTransactionsLocked(
+        dao: FinanceDao,
+        documentId: String?,
+        rule: SameTransactionAutoMatchRule,
+        ignoredSameLinkIds: Set<String> = emptySet(),
+        failOnConflict: Boolean = false,
+    ): SameTransactionAutoMatchResult {
+        val links = dao.allEventLinks()
+        val rows = dao.compactRows(COMPACT_SCAN_LIMIT)
+        currentCoroutineContext().ensureActive()
+        val plan = buildSameTransactionPlan(dao, rows, links, documentId, rule, ignoredSameLinkIds)
+
+        var matched = 0
+        var skipped = 0
+        for ((wallet, bank) in plan.pairs) {
+            val link = EventLinkEntity(
+                linkId = linkIdOf(LinkKind.SAME_TRANSACTION, wallet.eventId, bank.eventId),
+                kind = LinkKind.SAME_TRANSACTION.name,
+                primaryEventId = wallet.eventId,
+                secondaryEventId = bank.eventId,
+                createdAtEpochMs = clock(),
+                origin = LinkOrigin.AUTO.name,
+            )
+            try {
+                dao.insertEventLink(link)
+                matched++
+            } catch (error: SQLiteConstraintException) {
+                if (failOnConflict) throw error
+                // 并发/重复执行时已有关系：保持原样，不部分覆盖。
+                skipped++
+            }
+        }
+        return SameTransactionAutoMatchResult(
+            matchedPairs = matched,
+            ambiguousWallets = plan.ambiguous.size,
+            ambiguousCandidates = plan.ambiguous.sumOf { it.banks.size },
+            unmatchedWallets = plan.unmatchedWalletCount,
+            skippedConflicts = skipped,
+        )
     }
 
     /**
@@ -2341,9 +2428,10 @@ class ReconciliationRepository(
         links: List<EventLinkRow>,
         documentId: String?,
         rule: SameTransactionAutoMatchRule = SameTransactionAutoMatchRules.DEFAULT,
+        ignoredSameLinkIds: Set<String> = emptySet(),
     ): SameTransactionPlan {
         val sameParticipants = links
-            .filter { it.kind == LinkKind.SAME_TRANSACTION.name }
+            .filter { it.kind == LinkKind.SAME_TRANSACTION.name && it.linkId !in ignoredSameLinkIds }
             .flatMap { listOf(it.primaryEventId, it.secondaryEventId) }
             .toSet()
         val refundParticipants = links
@@ -2623,6 +2711,7 @@ class ReconciliationRepository(
         kind: LinkKind,
         primaryEventId: String,
         secondaryEventId: String,
+        origin: LinkOrigin = LinkOrigin.MANUAL,
     ): String {
         val primary = dao.eventById(primaryEventId)
             ?: throw ReconciliationException("找不到主记录，可能已被删除；请刷新列表后重试")
@@ -2652,6 +2741,7 @@ class ReconciliationRepository(
             secondaryEventId = secondaryEventId,
             createdAtEpochMs = clock(),
             isFullRefund = kind == LinkKind.REFUND && refundFullyCovers(dao, primaryEventId, primaryRow, secondaryRow),
+            origin = origin.name,
         )
         try {
             dao.insertEventLink(link)
@@ -2831,11 +2921,11 @@ class ReconciliationRepository(
                     "不做汇率换算，不能关联",
             )
         }
-        val primaryAmount = ReconciliationRules.sameTransactionAmount(primary)
+        val primaryAmount = ReconciliationRules.sameTransactionPairAmount(primary)
             ?: throw ReconciliationException(
                 "钱包记录的状态「${primary.status.ifBlank { "空" }}」不可信，不能作为规范记录",
             )
-        val secondaryAmount = ReconciliationRules.sameTransactionAmount(secondary)
+        val secondaryAmount = ReconciliationRules.sameTransactionPairAmount(secondary)
             ?: throw ReconciliationException(
                 "银行流水的状态「${secondary.status.ifBlank { "空" }}」不可信，不能关联",
             )
@@ -2844,6 +2934,17 @@ class ReconciliationRepository(
                 "金额不同（${ReconciliationRules.formatAmount(primaryAmount)} / " +
                     "${ReconciliationRules.formatAmount(secondaryAmount)}），同一笔交易必须金额完全一致",
             )
+        }
+        when (
+            SourceSemantics.sameTransaction(
+                ReconciliationRules.candidateRowOf(primary),
+                ReconciliationRules.candidateRowOf(secondary),
+            )
+        ) {
+            SourceSemantics.SourcePaymentMatch.CONFLICT ->
+                throw ReconciliationException("支付账户或钱包渠道明确冲突，不能关联")
+            SourceSemantics.SourcePaymentMatch.MATCH,
+            SourceSemantics.SourcePaymentMatch.UNKNOWN -> Unit
         }
         val primaryInstant = ReconciliationRules.instant(primary.occurredAtText)
             ?: throw ReconciliationException("钱包记录的日期「${primary.occurredAtText}」无法确认，不能关联")

@@ -173,6 +173,43 @@ class V07SameTransactionAutoMatchTest {
         assertEquals("0.00", summary().currencies.singleOrNull()?.incomeDecimal ?: "0.00")
     }
 
+    @Test
+    fun fullyRefundedWalletPaymentStillMatchesPostedBankPayment() = runBlocking {
+        // 订单当前状态是“已全额退款”，但这行仍是原始 OUT 付款事实；银行扣款是
+        // 独立的入账证据。候选与手动确认必须采用同一套付款事实规则。
+        val wallet = wallet(
+            "wallet-fully-refunded",
+            status = "已全额退款",
+            paymentMethod = "招商银行信用卡(4995)",
+        )
+        val bank = bank(
+            "bank-fully-refunded",
+            transactionType = "支付宝支付 招商银行信用卡4995",
+        )
+        insert(wallet, bank)
+
+        assertEquals(1, reconciliation.autoMatchSameTransactions().matchedPairs)
+        assertEquals(1, db.dao().eventLinkCount())
+    }
+
+    @Test
+    fun explicitDifferentCardTailsAreHardConflictEvenWhenBankBrandMatches() = runBlocking {
+        val wallet = wallet(
+            "wallet-card-4995",
+            paymentMethod = "招商银行信用卡(4995)",
+        )
+        val bank = bank(
+            "bank-card-3336",
+            transactionType = "支付宝支付 招商银行信用卡3336",
+        )
+        insert(wallet, bank)
+
+        val result = reconciliation.autoMatchSameTransactions()
+        assertEquals(0, result.matchedPairs)
+        assertEquals(1, result.unmatchedWallets)
+        assertEquals(0, db.dao().eventLinkCount())
+    }
+
     // -------------------------------------------------------- 候选不唯一
 
     @Test

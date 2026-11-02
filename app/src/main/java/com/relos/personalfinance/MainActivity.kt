@@ -134,6 +134,7 @@ private fun FinanceHubApp(
     val historySelection by vm.historySelection.collectAsStateWithLifecycle()
     val batchImportDelete by vm.batchImportDelete.collectAsStateWithLifecycle()
     val ledgerOverview by vm.ledgerOverview.collectAsStateWithLifecycle()
+    val ledgerDiagnostics by vm.ledgerDiagnostics.collectAsStateWithLifecycle()
     val rawFeed by vm.transactions.collectAsStateWithLifecycle()
     val filters by vm.filters.collectAsStateWithLifecycle()
     val rawSummary by vm.summary.collectAsStateWithLifecycle()
@@ -183,6 +184,7 @@ private fun FinanceHubApp(
     var autoRuleConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
     var reconciliationRuleConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
     var maintenanceOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var ledgerWorkbenchOpen by remember(state.demoMode) { mutableStateOf(false) }
     val maintenanceLog by vm.maintenanceLog.collectAsStateWithLifecycle()
     val fxPanel = rawFxPanel?.takeIf { it.demoMode == state.demoMode }
     val statisticsFx = rawStatisticsFx?.takeIf { it.demoMode == state.demoMode }
@@ -441,7 +443,13 @@ private fun FinanceHubApp(
                         onBatchDelete = vm::requestBatchImportDelete,
                     )
                     // v0.13.18：外观 / 维护 / 自检 / 账本概况 / 查单笔 / 无效交易清单统一收进设置。
-                    FinanceTab.SETTINGS -> SettingsScreen(
+                    FinanceTab.SETTINGS -> if (ledgerWorkbenchOpen) {
+                        LedgerWorkbenchScreen(
+                            snapshot = ledgerDiagnostics,
+                            onRefresh = vm::refreshLedgerDiagnostics,
+                            onClose = { ledgerWorkbenchOpen = false },
+                        )
+                    } else SettingsScreen(
                         themeMode = themeMode,
                         onThemeMode = onThemeMode,
                         onOpenMaintenance = { maintenanceOpen = true },
@@ -463,6 +471,12 @@ private fun FinanceHubApp(
                         merchantCategoryLearning = merchantCategoryLearning,
                         merchantCategoryRuleCount = merchantCategoryRuleCount,
                         onMerchantCategoryLearning = vm::setMerchantCategoryLearning,
+                        ledgerDiagnostics = ledgerDiagnostics,
+                        onLoadLedgerDiagnostics = vm::refreshLedgerDiagnostics,
+                        onOpenLedgerWorkbench = {
+                            ledgerWorkbenchOpen = true
+                            if (ledgerDiagnostics == null) vm.refreshLedgerDiagnostics()
+                        },
                     )
                     }
                 }

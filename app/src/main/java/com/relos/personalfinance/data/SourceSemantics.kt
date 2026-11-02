@@ -143,6 +143,13 @@ object SourceSemantics {
         val bankTails = cardTails(bankText)
         val sharedTail = walletTails.isNotEmpty() && walletTails.any { it in bankTails }
 
+        // 两侧都给出了具体卡尾但没有交集时，招商银行只是同品牌，不能证明是
+        // 同一张卡。此前只要钱包文本包含“招商银行”就会放行，4995/3336、9805/5926
+        // 这类跨账户金额会被错误地当成同一笔交易。
+        if (walletTails.isNotEmpty() && bankTails.isNotEmpty() && !sharedTail) {
+            return SourcePaymentMatch.CONFLICT
+        }
+
         // 钱包明确用了别的银行卡/余额/零钱/花呗：不是招行扣款。
         if (!walletMentionsCmb && !sharedTail && (walletMentionsOtherBank || walletMentionsNonBank)) {
             return SourcePaymentMatch.CONFLICT

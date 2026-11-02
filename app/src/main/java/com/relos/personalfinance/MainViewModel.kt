@@ -52,6 +52,8 @@ import com.relos.personalfinance.data.RefundBreakdown
 import com.relos.personalfinance.data.TransactionSummaryCalculator
 import com.relos.personalfinance.data.EventTimeParser
 import com.relos.personalfinance.data.ReviewExplanation
+import com.relos.personalfinance.data.ledger.LedgerDiagnosticsRepository
+import com.relos.personalfinance.data.ledger.LedgerDiagnosticsSnapshot
 import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.AmountSplitPart
 import com.relos.personalfinance.data.AmountSplitRules
@@ -287,6 +289,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** v0.13.6：账本概况（只读）：确认「这笔到底导进来了没有」。 */
     private val _ledgerOverview = MutableStateFlow<LedgerOverview?>(null)
     val ledgerOverview: StateFlow<LedgerOverview?> = _ledgerOverview.asStateFlow()
+    /** v2 账务模型只读诊断；刷新不会回填或改写任何旧账。 */
+    private val _ledgerDiagnostics = MutableStateFlow<LedgerDiagnosticsSnapshot?>(null)
+    val ledgerDiagnostics: StateFlow<LedgerDiagnosticsSnapshot?> = _ledgerDiagnostics.asStateFlow()
+    private val ledgerDiagnosticsRepository by lazy { LedgerDiagnosticsRepository(mainDatabase) }
     private var refundReviewJob: Job? = null
     private val _sameTransactions = MutableStateFlow(SameTransactionFeed())
     val sameTransactions: StateFlow<SameTransactionFeed> = _sameTransactions.asStateFlow()
@@ -1504,6 +1510,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { reconciliationFor(mode).ledgerOverview() }
                 .onSuccess { if (demoMode.value == mode) _ledgerOverview.value = it }
                 .onFailure { if (demoMode.value == mode) _ledgerOverview.value = null }
+        }
+    }
+
+    /** Loads v2 table counts for the Settings/workbench diagnostics card. */
+    fun refreshLedgerDiagnostics() {
+        viewModelScope.launch {
+            runCatching { ledgerDiagnosticsRepository.snapshot() }
+                .onSuccess { _ledgerDiagnostics.value = it }
+                .onFailure { _ledgerDiagnostics.value = null }
         }
     }
 

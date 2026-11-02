@@ -5,6 +5,7 @@ import com.relos.personalfinance.data.DataQuality
 import com.relos.personalfinance.data.EventLinkEntity
 import com.relos.personalfinance.data.FinanceDatabase
 import com.relos.personalfinance.data.LinkKind
+import com.relos.personalfinance.data.LinkOrigin
 import com.relos.personalfinance.data.NormalizedEventEntity
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.ReconciliationRepository
@@ -60,6 +61,7 @@ class SameTransactionRebuildTest {
                 secondaryEventId = "b-other",
                 createdAtEpochMs = 1L,
                 isFullRefund = false,
+                origin = LinkOrigin.AUTO.name,
             ),
         )
 
@@ -98,6 +100,78 @@ class SameTransactionRebuildTest {
 
         // 只删 SAME_TRANSACTION，退款关联必须原样保留。
         assertEquals(1, db.dao().allEventLinks().count { it.kind == LinkKind.REFUND.name })
+    }
+
+    @Test
+    fun rebuildPreservesManualAndLegacyUnknownLinks() = runBlocking {
+        val walletManual = wallet("wallet-manual", "100.00", "2026-01-07 12:00:00")
+        val bankManual = bank("bank-manual", "100.00", "支付宝", "2026-01-07")
+        val walletLegacy = wallet("wallet-legacy", "88.00", "2026-01-08 12:00:00")
+        val bankLegacy = bank("bank-legacy", "88.00", "支付宝", "2026-01-08")
+        insert(walletManual, bankManual, walletLegacy, bankLegacy)
+        db.dao().insertEventLink(
+            EventLinkEntity(
+                linkId = "manual-link",
+                kind = LinkKind.SAME_TRANSACTION.name,
+                primaryEventId = walletManual.eventId,
+                secondaryEventId = bankManual.eventId,
+                createdAtEpochMs = 1L,
+                origin = LinkOrigin.MANUAL.name,
+            ),
+        )
+        db.dao().insertEventLink(
+            EventLinkEntity(
+                linkId = "legacy-link",
+                kind = LinkKind.SAME_TRANSACTION.name,
+                primaryEventId = walletLegacy.eventId,
+                secondaryEventId = bankLegacy.eventId,
+                createdAtEpochMs = 1L,
+                // 迁移前写入的关系没有来源，必须按 UNKNOWN 保护。
+                origin = LinkOrigin.UNKNOWN.name,
+            ),
+        )
+
+        val rebuilt = reconciliation.rebuildSameTransactionLinks()
+
+        assertEquals(0, rebuilt.removedLinks)
+        val links = db.dao().allEventLinks().filter { it.kind == LinkKind.SAME_TRANSACTION.name }
+        assertEquals(setOf("manual-link", "legacy-link"), links.map { it.linkId }.toSet())
+    }
+
+    @Test
+    fun documentScopedRebuildDoesNotRemoveAutoLinksFromOtherDocuments() = runBlocking {
+        val targetWallet = wallet("target-wallet", "996.00", "2026-01-07 23:16:20").copy(documentId = "doc-new")
+        val targetBank = bank("target-bank", "996.00", "支付宝-上海携程国际旅行社有限公司", "2026-01-07").copy(documentId = "doc-new")
+        val targetWrongBank = bank("target-wrong", "88.00", "支付宝-别的商户", "2026-01-07").copy(documentId = "doc-new")
+        val oldWallet = wallet("old-wallet", "50.00", "2026-01-06 12:00:00").copy(documentId = "doc-old")
+        val oldBank = bank("old-bank", "50.00", "支付宝-旧商户", "2026-01-06").copy(documentId = "doc-old")
+        insert(targetWallet, targetBank, targetWrongBank, oldWallet, oldBank)
+        db.dao().insertEventLink(
+            EventLinkEntity(
+                linkId = "target-stale",
+                kind = LinkKind.SAME_TRANSACTION.name,
+                primaryEventId = targetWallet.eventId,
+                secondaryEventId = targetWrongBank.eventId,
+                createdAtEpochMs = 1L,
+                origin = LinkOrigin.AUTO.name,
+            ),
+        )
+        db.dao().insertEventLink(
+            EventLinkEntity(
+                linkId = "old-auto",
+                kind = LinkKind.SAME_TRANSACTION.name,
+                primaryEventId = oldWallet.eventId,
+                secondaryEventId = oldBank.eventId,
+                createdAtEpochMs = 1L,
+                origin = LinkOrigin.AUTO.name,
+            ),
+        )
+
+        val rebuilt = reconciliation.rebuildSameTransactionLinks(documentId = "doc-new")
+
+        assertEquals(1, rebuilt.removedLinks)
+        val links = db.dao().allEventLinks().filter { it.kind == LinkKind.SAME_TRANSACTION.name }
+        assertEquals(setOf("old-auto", "LNK|SAME_TRANSACTION|target-wallet|target-bank"), links.map { it.linkId }.toSet())
     }
 
     private fun insert(vararg events: NormalizedEventEntity) = runBlocking {

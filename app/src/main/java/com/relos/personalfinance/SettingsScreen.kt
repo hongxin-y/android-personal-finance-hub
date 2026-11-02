@@ -30,6 +30,7 @@ import com.relos.personalfinance.data.DefaultLedgerRules
 import com.relos.personalfinance.data.LedgerOverview
 import com.relos.personalfinance.data.RefundDataAudit
 import com.relos.personalfinance.data.RefundRowDiagnosis
+import com.relos.personalfinance.data.ledger.LedgerDiagnosticsSnapshot
 
 /**
  * v0.13.18：设置页。
@@ -61,6 +62,9 @@ internal fun SettingsScreen(
     merchantCategoryLearning: Boolean = true,
     merchantCategoryRuleCount: Int = 0,
     onMerchantCategoryLearning: (Boolean) -> Unit = {},
+    ledgerDiagnostics: LedgerDiagnosticsSnapshot? = null,
+    onLoadLedgerDiagnostics: () -> Unit = {},
+    onOpenLedgerWorkbench: () -> Unit = {},
 ) {
     var diagnosisQuery by rememberSaveable { mutableStateOf("") }
     Column(
@@ -213,6 +217,39 @@ internal fun SettingsScreen(
                         modifier = Modifier.testTag("refund-overview-month"),
                     )
                 }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("账务 v2 / 证据分配", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "账户、覆盖区间、经济事件和 N:M 分配使用独立的可审计表。下面的统计是只读诊断，" +
+                    "不会自动回填、删除或改写旧账；确认分配仍需在事务校验通过后提交。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ledgerDiagnostics?.let { snapshot ->
+                Text(
+                    "账户 ${snapshot.accountCount} · 覆盖 ${snapshot.coverageCount} · 经济事件 ${snapshot.economicEventCount}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.testTag("ledger-v2-counts"),
+                )
+                Text(
+                    "来源分配 ${snapshot.recordAllocationCount} · 退款分配 ${snapshot.refundAllocationCount} · " +
+                        "转账腿 ${snapshot.transferLegCount} · 操作 ${snapshot.operationCount}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            PButtonSecondary(
+                onClick = onLoadLedgerDiagnostics,
+                modifier = Modifier.fillMaxWidth().testTag("ledger-v2-diagnostics-run"),
+            ) {
+                Text(if (ledgerDiagnostics == null) "读取账务模型状态" else "重新读取账务模型状态")
+            }
+            PButtonSecondary(
+                onClick = onOpenLedgerWorkbench,
+                modifier = Modifier.fillMaxWidth().testTag("open-ledger-workbench"),
+            ) {
+                Text("打开账务工作台")
             }
             PButtonSecondary(
                 onClick = onLoadOverview,

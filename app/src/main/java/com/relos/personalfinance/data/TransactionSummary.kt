@@ -542,6 +542,10 @@ object StatementFlowEligibility {
      */
     fun evaluateForSameTransaction(row: TransactionSummaryRow): EligibleFlow? {
         evaluate(row)?.let { return it }
+        // 钱包原付款在退款后常被导出为「已全额退款/已部分退款」。这描述的是
+        // 当前订单状态，不是否认先前发生过扣款；只要原始行仍是 OUT 且不是独立退款行，
+        // 跨来源配对应允许它与银行实际扣款建立证据关系。退款入账仍必须是 IN。
+        paymentWithCompletedRefundStatus(row)?.let { return it }
         if (!row.status.contains("关闭")) return null
         if (CONTRADICTORY_WORDS.any { it != "关闭" && row.status.contains(it) }) return null
         val direction = when (row.direction) {
@@ -553,6 +557,26 @@ object StatementFlowEligibility {
         if (amount.signum() <= 0) return null
         if (row.currency.isBlank()) return null
         return EligibleFlow(direction, amount)
+    }
+
+    /**
+     * 将“付款已完成、后来全额/部分退款”的订单状态与退款事件本身区分开。
+     * `RefundRecognition.isRefund` 会把这些状态识别为退款线索，这对 IN 退款行是正确的，
+     * 但不能因此把 OUT 原付款从跨来源支付事实中抹掉。
+     */
+    private fun paymentWithCompletedRefundStatus(row: TransactionSummaryRow): EligibleFlow? {
+        if (row.direction != "OUT" || row.eventType == RefundRecognition.REFUND_TYPE) return null
+        val status = row.status.trim()
+        if (status !in setOf("已退款", "已全额退款", "已部分退款", "全额退款", "部分退款")) return null
+        if (RefundRecognition.hasRefundLabel(row.merchant) ||
+            RefundRecognition.hasRefundLabel(row.product) ||
+            RefundRecognition.hasRefundLabel(row.note) ||
+            RefundRecognition.isRefundTypeWording(row.transactionType) ||
+            RefundRecognition.isRefundTypeWording(row.sourceCategory)
+        ) return null
+        val amount = parseAmount(row.amountDecimal) ?: return null
+        if (amount.signum() <= 0 || row.currency.isBlank()) return null
+        return EligibleFlow(FlowDirection.OUT, amount)
     }
 
     /** 状态是否代表「已发生的、可计入流水的资金移动」。 */

@@ -12,6 +12,15 @@ import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
+import com.relos.personalfinance.data.ledger.LedgerAccountEntity
+import com.relos.personalfinance.data.ledger.LedgerCoverageEntity
+import com.relos.personalfinance.data.ledger.LedgerDao
+import com.relos.personalfinance.data.ledger.LedgerDecisionEntity
+import com.relos.personalfinance.data.ledger.LedgerEventEntity
+import com.relos.personalfinance.data.ledger.LedgerOperationEntity
+import com.relos.personalfinance.data.ledger.LedgerRecordAllocationEntity
+import com.relos.personalfinance.data.ledger.LedgerRefundAllocationEntity
+import com.relos.personalfinance.data.ledger.LedgerTransferLegEntity
 
 @Dao
 interface FinanceDao {
@@ -78,6 +87,9 @@ interface FinanceDao {
     @Query("SELECT * FROM source_documents WHERE providerId = :providerId ORDER BY importedAtEpochMs ASC, documentId ASC")
     suspend fun documentsOfProvider(providerId: String): List<SourceDocumentEntity>
 
+    @Query("SELECT * FROM source_documents ORDER BY importedAtEpochMs ASC, documentId ASC")
+    suspend fun allDocuments(): List<SourceDocumentEntity>
+
     @Query(
         """
         SELECT e.* FROM normalized_events e
@@ -93,6 +105,10 @@ interface FinanceDao {
 
     @Query("SELECT * FROM normalized_events ORDER BY occurredAtText DESC, eventId ASC LIMIT :limit")
     suspend fun eventsOnce(limit: Int): List<NormalizedEventEntity>
+
+    /** Keyset-free offset page used only by read-only v2 diagnostics/backfill preview. */
+    @Query("SELECT * FROM normalized_events ORDER BY occurredAtText DESC, eventId ASC LIMIT :limit OFFSET :offset")
+    suspend fun eventsPage(limit: Int, offset: Int): List<NormalizedEventEntity>
 
     @Query(
         """
@@ -735,11 +751,15 @@ interface FinanceDao {
     @Query(
         """
         SELECT linkId AS linkId, kind AS kind, primaryEventId AS primaryEventId,
-               secondaryEventId AS secondaryEventId
+               secondaryEventId AS secondaryEventId, origin AS origin
         FROM event_links
         """,
     )
     suspend fun allEventLinks(): List<EventLinkRow>
+
+    /** 在重建事务中只删除预览明确列出的自动关联，人工/来源不明关联始终保留。 */
+    @Query("DELETE FROM event_links WHERE linkId IN (:linkIds)")
+    suspend fun deleteEventLinksByIds(linkIds: List<String>): Int
 
     /** 全部退款关联的紧凑投影（金额为原始十进制文本，绝不用 REAL）。 */
     @Query(
@@ -1149,12 +1169,21 @@ interface FinanceDao {
         EventAmountSplitEntity::class,
         EventLinkEntity::class,
         EventValidityEntity::class,
+        LedgerAccountEntity::class,
+        LedgerCoverageEntity::class,
+        LedgerEventEntity::class,
+        LedgerRecordAllocationEntity::class,
+        LedgerRefundAllocationEntity::class,
+        LedgerTransferLegEntity::class,
+        LedgerDecisionEntity::class,
+        LedgerOperationEntity::class,
     ],
-    version = 7,
+    version = 9,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
     abstract fun dao(): FinanceDao
+    abstract fun ledgerDao(): LedgerDao
 
     companion object {
         const val MAIN_DATABASE_NAME = "finance_hub.db"
@@ -1168,7 +1197,7 @@ abstract class FinanceDatabase : RoomDatabase() {
 
         fun open(context: Context, databaseName: String): FinanceDatabase =
             Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 .build()
 
         /**
@@ -1189,7 +1218,7 @@ abstract class FinanceDatabase : RoomDatabase() {
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 .allowMainThreadQueries()
                 .build()
     }
@@ -1407,5 +1436,49 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
                 "`reason` TEXT NOT NULL DEFAULT '', `updatedAtEpochMs` INTEGER NOT NULL, " +
                 "PRIMARY KEY(`eventId`))",
         )
+    }
+}
+
+/**
+ * 7 -> 8：为关联补充可追溯写入来源。
+ *
+ * 旧关联无法从历史数据可靠区分自动/手动，因此统一标成 UNKNOWN 并在重建时保护；
+ * 只有新代码明确写入 AUTO 的关联才允许被自动重建替换。原有关联、事件和用户决定均保留。
+ */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `event_links` ADD COLUMN `origin` TEXT NOT NULL DEFAULT 'UNKNOWN'")
+    }
+}
+
+/**
+ * 8 -> 9：建立可逐步回填的账务 v2 表。
+ *
+ * 迁移只增加空表、索引和约束，不改写 normalized_events、event_links 或用户决定；
+ * v2 回填由 LedgerMutationRepository/诊断作业显式执行并保留 operation 审计。
+ */
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `ledger_accounts_v2` (`id` TEXT NOT NULL, `providerId` TEXT NOT NULL, `accountType` TEXT NOT NULL, `cardLast4` TEXT, `displayName` TEXT NOT NULL, `ownership` TEXT NOT NULL, `verifiedByUser` INTEGER NOT NULL, `stableKey` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_accounts_v2_providerId_accountType_cardLast4` ON `ledger_accounts_v2` (`providerId`, `accountType`, `cardLast4`)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_ledger_accounts_v2_stableKey` ON `ledger_accounts_v2` (`stableKey`)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `ledger_coverage_v2` (`id` TEXT NOT NULL, `accountId` TEXT NOT NULL, `dataKind` TEXT NOT NULL, `dateStart` TEXT NOT NULL, `dateEnd` TEXT NOT NULL, `certainty` TEXT NOT NULL, `sourceDocumentId` TEXT, `gapNote` TEXT, PRIMARY KEY(`id`))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_coverage_v2_accountId_dataKind_dateStart_dateEnd` ON `ledger_coverage_v2` (`accountId`, `dataKind`, `dateStart`, `dateEnd`)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `ledger_events_v2` (`id` TEXT NOT NULL, `kind` TEXT NOT NULL, `currency` TEXT NOT NULL, `amountMinor` INTEGER NOT NULL, `occurredDate` TEXT, `postingTruth` TEXT NOT NULL, `orderStatus` TEXT NOT NULL, `reviewState` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_events_v2_kind_occurredDate` ON `ledger_events_v2` (`kind`, `occurredDate`)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `ledger_record_allocations_v2` (`id` TEXT NOT NULL, `rawEventId` TEXT NOT NULL, `economicEventId` TEXT NOT NULL, `accountId` TEXT, `role` TEXT NOT NULL, `allocatedMinor` INTEGER NOT NULL, `origin` TEXT NOT NULL, `evidenceJson` TEXT NOT NULL, `ruleVersion` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_record_allocations_v2_rawEventId` ON `ledger_record_allocations_v2` (`rawEventId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_record_allocations_v2_economicEventId` ON `ledger_record_allocations_v2` (`economicEventId`)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_ledger_record_allocations_v2_rawEventId_economicEventId_role` ON `ledger_record_allocations_v2` (`rawEventId`, `economicEventId`, `role`)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `ledger_refund_allocations_v2` (`id` TEXT NOT NULL, `refundEventId` TEXT NOT NULL, `purchaseEventId` TEXT NOT NULL, `currency` TEXT NOT NULL, `allocatedMinor` INTEGER NOT NULL, `origin` TEXT NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_refund_allocations_v2_purchaseEventId` ON `ledger_refund_allocations_v2` (`purchaseEventId`)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_ledger_refund_allocations_v2_refundEventId_purchaseEventId` ON `ledger_refund_allocations_v2` (`refundEventId`, `purchaseEventId`)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `ledger_transfer_legs_v2` (`id` TEXT NOT NULL, `economicEventId` TEXT NOT NULL, `accountId` TEXT NOT NULL, `role` TEXT NOT NULL, `direction` TEXT NOT NULL, `amountMinor` INTEGER NOT NULL, `currency` TEXT NOT NULL, `rawEventId` TEXT, `coverageState` TEXT NOT NULL, `origin` TEXT NOT NULL, PRIMARY KEY(`id`))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_transfer_legs_v2_economicEventId` ON `ledger_transfer_legs_v2` (`economicEventId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_transfer_legs_v2_accountId` ON `ledger_transfer_legs_v2` (`accountId`)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `ledger_decisions_v2` (`id` TEXT NOT NULL, `subjectType` TEXT NOT NULL, `subjectId` TEXT NOT NULL, `decisionKey` TEXT NOT NULL, `decisionValue` TEXT NOT NULL, `origin` TEXT NOT NULL, `reasonJson` TEXT NOT NULL, `active` INTEGER NOT NULL, `supersedesId` TEXT, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_decisions_v2_subjectType_subjectId_decisionKey_active` ON `ledger_decisions_v2` (`subjectType`, `subjectId`, `decisionKey`, `active`)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `ledger_operations_v2` (`operationId` TEXT NOT NULL, `operationKind` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, `origin` TEXT NOT NULL, `beforeJson` TEXT NOT NULL, `afterJson` TEXT NOT NULL, `ruleVersion` TEXT NOT NULL, `status` TEXT NOT NULL, PRIMARY KEY(`operationId`))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_operations_v2_createdAtMs` ON `ledger_operations_v2` (`createdAtMs`)")
     }
 }

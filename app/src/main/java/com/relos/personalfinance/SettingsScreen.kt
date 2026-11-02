@@ -65,6 +65,13 @@ internal fun SettingsScreen(
     ledgerDiagnostics: LedgerDiagnosticsSnapshot? = null,
     onLoadLedgerDiagnostics: () -> Unit = {},
     onOpenLedgerWorkbench: () -> Unit = {},
+    /**
+     * 规格 §4.2「只读诊断导出 JSON」。
+     *
+     * 刻意**没有**默认值：业务回调给 `{}` 会让按钮点了没反应却看不出来，
+     * 调用方必须显式接上（`MainActivity` → `MainViewModel.exportSourceProvenanceDiagnostics`）。
+     */
+    onExportSourceProvenance: () -> Unit,
 ) {
     var diagnosisQuery by rememberSaveable { mutableStateOf("") }
     Column(
@@ -410,6 +417,26 @@ internal fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("只读源记录溯源", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "导出当前月（没有筛选时取最近 200 条）每条记录的原始证据：源文件、文件哈希、原始行号、" +
+                    "解析器版本、指纹、双向关联、被拒原因和实际计入的金额。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "卡号和订单号默认只留后四位，文件哈希只留前 12 位；文件只写到本机缓存目录，不上传任何服务器。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            // 规格 §4.2：只读导出。没有这一步，就无法证明「两条记录是不是同一张 PDF 的同一物理行」。
+            PButtonSecondary(
+                onClick = onExportSourceProvenance,
+                modifier = Modifier.fillMaxWidth().testTag("diagnostics-export-provenance"),
+            ) {
+                Text("导出只读诊断 JSON")
             }
         }
 

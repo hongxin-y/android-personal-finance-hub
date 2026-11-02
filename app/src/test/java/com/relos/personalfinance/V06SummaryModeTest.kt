@@ -339,7 +339,7 @@ class V06SummaryModeTest {
         )
         var checks = 0
         // 既有源码调用形式（尾随 lambda = 取消钩子）必须继续编译并按 PERSONAL 口径计算。
-        val summary = TransactionSummaryCalculator.calculate(rows, excludeSelfTransfers = false) { checks++ }
+        val summary = TransactionSummaryCalculator.calculate(rows, excludeSelfTransfers = false, checkCancellation = { checks++ })
         assertTrue(checks >= 1)
         assertEquals(1, summary.excludedCapitalTransferCount)
         assertEquals(0, summary.includedCount)

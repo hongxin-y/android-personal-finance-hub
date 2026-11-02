@@ -319,11 +319,49 @@ class TransactionSummaryTest {
     }
 
     @Test
+    fun reviewPendingRowsAreCountedButNeverSilentlyTreatedAsPosted() {
+        // spec §3.3 / §6：交易关闭且无资金证据 = 待核对，既不独占 0 贡献，也不能凭空算成已入账。
+        val summary = TransactionSummaryCalculator.calculate(
+            listOf(
+                row("posted", "支付成功", amount = "12.00"),
+                row("closed", "交易关闭", amount = "99.00"),
+            ),
+            excludeSelfTransfers = false,
+        )
+
+        assertEquals(1, summary.needsReviewCount)
+        assertEquals(0, summary.notPostedCount)
+        assertEquals("12.00", summary.currencies.single().expenseDecimal)
+    }
+
+    @Test
+    fun userConfirmedMissingRowsContributeZeroAndAreCountedSeparately() {
+        // 用户确认没有发生（INVALID + 人工来源）→ 0 贡献，且单独计入 notPosted，不是待核对。
+        val summary = TransactionSummaryCalculator.calculate(
+            listOf(
+                row("posted", "支付成功", amount = "12.00"),
+                row(
+                    "cancelled",
+                    "交易关闭",
+                    amount = "2596.52",
+                    validityDecision = com.relos.personalfinance.data.InvalidTransactionDecision.INVALID.name,
+                    validityOrigin = com.relos.personalfinance.data.DeterminationOrigin.MANUAL.name,
+                ),
+            ),
+            excludeSelfTransfers = false,
+        )
+
+        assertEquals(1, summary.notPostedCount)
+        assertEquals(0, summary.needsReviewCount)
+        assertEquals("12.00", summary.currencies.single().expenseDecimal)
+    }
+
+    @Test
     fun aggregationChecksCancellationCooperatively() {
         val rows = (1..1_000).map { row("bulk-$it", "支付成功", amount = "1.00") }
         var checks = 0
 
-        val summary = TransactionSummaryCalculator.calculate(rows, excludeSelfTransfers = false) { checks++ }
+        val summary = TransactionSummaryCalculator.calculate(rows, excludeSelfTransfers = false, checkCancellation = { checks++ })
 
         // 每 256 行检查一次：1000 行 -> 4 次（0 / 256 / 512 / 768）。
         assertEquals(4, checks)
@@ -519,6 +557,8 @@ class TransactionSummaryTest {
         eventType: String = "TRANSACTION",
         amount: String = "10.00",
         currency: String = "CNY",
+        validityDecision: String? = null,
+        validityOrigin: String? = null,
     ) = TransactionSummaryRow(
         eventId = id,
         providerId = provider.name,
@@ -529,6 +569,8 @@ class TransactionSummaryTest {
         eventType = eventType,
         quality = quality.name,
         selfTransferDecision = null,
+        validityDecision = validityDecision,
+        validityOrigin = validityOrigin,
     )
 
     /** A：本人账户线索（未确认），转账支出 100.00。 */

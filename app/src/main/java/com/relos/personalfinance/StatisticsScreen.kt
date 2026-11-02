@@ -136,10 +136,11 @@ internal fun StatisticsScreen(
     onOpenMerchantConfig: () -> Unit = {},
     customCategories: List<CustomCategory> = emptyList(),
     listState: LazyListState? = null,
-    // 审计 S-03：统计页与账单页共用同一个 LedgerViewOptions 单源状态（互转/退款三态），
-    // 各自可以保存自己的偏好，但组件与语义完全一致。
-    viewOptions: LedgerViewOptions = LedgerViewOptions.DEFAULT,
-    onViewOptions: (LedgerViewOptions) -> Unit = {},
+    // 规格 §2.2：这两个参数是**生产必填**，不再给静默 DEFAULT / {} 默认值 ——
+    // 默认值正是「统计页按了没反应」的根因（事件被空回调吞掉）。
+    // 需要无交互预览时请用 [StatisticsScreenPreview]，而不是在组件上留空回调。
+    viewOptions: LedgerViewOptions,
+    onViewOptions: (LedgerViewOptions) -> Unit,
 ) {
     val snapshot = feed.snapshot
     val filters = feed.filters
@@ -328,6 +329,31 @@ private fun HeatmapControls(
     }
 }
 
+/**
+ * **仅用于 Compose Preview / 静态截图**的包装器（规格 §2.2）。
+ *
+ * 生产组件 [StatisticsScreen] 的 `viewOptions` / `onViewOptions` 是必填参数，
+ * 这样任何真实页面都必须把状态接回 ViewModel；预览需要「无交互」时用这个包装器，
+ * 让不回写状态的意图在调用点显式写出来，而不是靠组件上的空默认回调悄悄兜底。
+ */
+@Composable
+internal fun StatisticsScreenPreview(
+    feed: StatisticsFeed,
+    viewOptions: LedgerViewOptions = LedgerViewOptions.DEFAULT,
+    onFilters: (StatisticsFilters) -> Unit = {},
+    onReset: () -> Unit = {},
+    onOpenMerchant: (String) -> Unit = {},
+) {
+    StatisticsScreen(
+        feed = feed,
+        onFilters = onFilters,
+        onReset = onReset,
+        onOpenMerchant = onOpenMerchant,
+        viewOptions = viewOptions,
+        // 预览没有 ViewModel：显示规则的切换不回写任何业务状态。
+        onViewOptions = {},
+    )
+}
 /** 汇总图的分组维度。 */
 @Composable
 private fun FilterCard(
@@ -339,8 +365,8 @@ private fun FilterCard(
     onFilters: (StatisticsFilters) -> Unit,
     onReset: () -> Unit,
     customCategories: List<CustomCategory> = emptyList(),
-    viewOptions: LedgerViewOptions = LedgerViewOptions.DEFAULT,
-    onViewOptions: (LedgerViewOptions) -> Unit = {},
+    viewOptions: LedgerViewOptions,
+    onViewOptions: (LedgerViewOptions) -> Unit,
 ) {
     var advancedOpen by rememberSaveable { mutableStateOf(false) }
     Surface(
@@ -456,6 +482,7 @@ private fun FilterCard(
                 options = viewOptions,
                 onSelfTransfer = { onViewOptions(viewOptions.withSelfTransfer(it)) },
                 onRefund = { onViewOptions(viewOptions.withRefund(it)) },
+                onValidity = { onViewOptions(viewOptions.withValidity(it)) },
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(

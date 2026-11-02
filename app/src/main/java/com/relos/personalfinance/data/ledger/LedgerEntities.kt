@@ -132,3 +132,47 @@ data class LedgerOperationEntity(
     val ruleVersion: String,
     val status: String,
 )
+
+/**
+ * 「重复来源」确认：`duplicateEventId` 这条记录与 `canonicalEventId` 描述的是同一笔钱。
+ *
+ * 这是**幂等的事实**而不是对某次导入的判断：同一条重复记录只能有一个决定（唯一索引），
+ * 确认后金额**只算一次**，并且不会写 `event_amount_splits`、不会创建 `event_links`、
+ * 不改金额、不改状态、不改原始记录。
+ */
+@Entity(
+    tableName = "duplicate_source_decisions",
+    indices = [
+        Index(value = ["duplicateEventId"], unique = true),
+        Index(value = ["canonicalEventId"]),
+    ],
+)
+data class DuplicateSourceDecisionEntity(
+    @PrimaryKey val decisionId: String,
+    val canonicalEventId: String,
+    val duplicateEventId: String,
+    val reason: String = "",
+    val origin: String,
+    val createdAtEpochMs: Long,
+)
+
+/**
+ * 一次「历史重算」的运行记录。
+ *
+ * [planJson] 是用户预览过的清单，[undoJson] 是回滚所需的原值与新建的 id；
+ * [operationId] 唯一，因此网络/ACK 丢失后的重试不会产生第二次改写。
+ */
+@Entity(
+    tableName = "historical_reanalysis_runs",
+    indices = [Index(value = ["operationId"], unique = true)],
+)
+data class HistoricalReanalysisRunEntity(
+    @PrimaryKey val runId: String,
+    val operationId: String,
+    val status: String,
+    val planFingerprint: String,
+    val planJson: String,
+    val undoJson: String,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+)

@@ -156,6 +156,8 @@ data class EventCategoryEntity(
     @PrimaryKey val eventId: String,
     val categoryId: String,
     val updatedAtEpochMs: Long,
+    /** v0.13.33：分类决定的来源（`MANUAL` / `AUTO` / `LEGACY_UNKNOWN`）。 */
+    val origin: String = DeterminationOrigin.MANUAL.name,
 )
 
 /**
@@ -175,6 +177,8 @@ data class EventTransferEntity(
     @PrimaryKey val eventId: String,
     val decision: String,
     val updatedAtEpochMs: Long,
+    /** v0.13.33：决定来源，见 [EventValidityEntity.origin]。 */
+    val origin: String = DeterminationOrigin.LEGACY_UNKNOWN.name,
 )
 
 /**
@@ -196,6 +200,13 @@ data class EventValidityEntity(
     val decision: String,
     val reason: String = "",
     val updatedAtEpochMs: Long,
+    /**
+     * v0.13.33：这条决定的来源（[DeterminationOrigin.name]）。
+     *
+     * 历史升级前写入的值无法证明是用户亲手点的还是旧版一键识别写下的，因此迁移时
+     * 一律标成 `LEGACY_UNKNOWN`（默认保护，历史重算不得自动覆盖）；新写入由仓库显式给出。
+     */
+    val origin: String = DeterminationOrigin.LEGACY_UNKNOWN.name,
 )
 
 /**
@@ -354,6 +365,10 @@ data class EventWithProvenance(
      * `com.relos.personalfinance.data.InvalidTransactionRules`。
      */
     val validityDecision: String? = null,
+    /** v0.13.33：无效交易决定的来源（`MANUAL` / `AUTO` / `LEGACY_UNKNOWN`）；null = 没有决定。 */
+    val validityOrigin: String? = null,
+    /** v0.13.33：本人互转决定的来源（`MANUAL` / `AUTO` / `LEGACY_UNKNOWN`）；null = 没有决定。 */
+    val selfTransferOrigin: String? = null,
 )
 
 /**

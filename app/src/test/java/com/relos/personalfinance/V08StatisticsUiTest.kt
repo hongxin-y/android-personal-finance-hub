@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.getOrNull
 import com.relos.personalfinance.data.CategoryOrigin
 import com.relos.personalfinance.data.DataQuality
 import com.relos.personalfinance.data.EventWithProvenance
+import com.relos.personalfinance.data.LedgerViewOptions
 import com.relos.personalfinance.data.StatisticsCalculator
 import com.relos.personalfinance.data.StatisticsAmount
 import com.relos.personalfinance.data.StatisticsDateRange
@@ -69,6 +70,7 @@ class V08StatisticsUiTest {
         compose.setContent {
             FinanceTheme {
                 StatisticsScreen(
+                    viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                     feed = StatisticsFeed(
                         demoMode = false,
                         filters = filters,
@@ -108,6 +110,7 @@ class V08StatisticsUiTest {
         compose.setContent {
             FinanceTheme {
                 StatisticsScreen(
+                    viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                     feed = StatisticsFeed(snapshot = snapshot, loading = false),
                     onFilters = {},
                     onReset = {},
@@ -155,6 +158,7 @@ class V08StatisticsUiTest {
         compose.setContent {
             FinanceTheme {
                 StatisticsScreen(
+                    viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                     feed = StatisticsFeed(snapshot = snapshot, loading = false),
                     onFilters = {}, onReset = {}, onOpenMerchant = {}, onOpenCategory = {},
                 )
@@ -189,6 +193,7 @@ class V08StatisticsUiTest {
         compose.setContent {
             FinanceTheme {
                 StatisticsScreen(
+                    viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                     feed = StatisticsFeed(snapshot = snapshot, loading = false),
                     onFilters = {}, onReset = {}, onOpenMerchant = {}, onOpenCategory = {},
                     statisticsFxResult = FxConversionResult(
@@ -228,6 +233,7 @@ class V08StatisticsUiTest {
         compose.setContent {
             FinanceTheme {
                 StatisticsScreen(
+                    viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                     feed = StatisticsFeed(
                         demoMode = false,
                         filters = filters,
@@ -252,6 +258,7 @@ class V08StatisticsUiTest {
         compose.setContent {
             FinanceTheme {
                 StatisticsScreen(
+                    viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                     feed = StatisticsFeed(
                         demoMode = false,
                         filters = StatisticsFilters(),
@@ -278,6 +285,7 @@ class V08StatisticsUiTest {
         compose.setContent {
             FinanceTheme {
                 TransactionsScreen(
+                    viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                     feed = sampleFeed(),
                     filters = TransactionFilters(),
                     enriching = false,
@@ -348,6 +356,7 @@ class V08StatisticsUiTest {
         compose.setContent {
             FinanceTheme {
                 TransactionsScreen(
+                    viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                     feed = sampleFeed(),
                     filters = TransactionFilters(),
                     enriching = false,
@@ -372,6 +381,7 @@ class V08StatisticsUiTest {
         compose.setContent {
             FinanceTheme {
                 TransactionsScreen(
+                    viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                     feed = sampleFeed(),
                     filters = TransactionFilters(),
                     enriching = false,
@@ -396,6 +406,7 @@ class V08StatisticsUiTest {
         compose.setContent {
             FinanceTheme {
                 TransactionsScreen(
+                    viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                     feed = sampleFeed(),
                     filters = TransactionFilters(merchant = "示例咖啡店", selfTransferOnly = true),
                     enriching = false,

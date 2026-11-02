@@ -96,9 +96,14 @@ object InvalidTransactionRules {
     /**
      * v0.13.18：还款类语义。账单把「已结清的额度」写成 `交易关闭`，
      * 但钱是真的扣走了，不能当成「没成交的订单」清理掉。
+     *
+     * v0.14（规格 §3.2 陷阱一）：**「信用借还」已移出白名单**。它是支付宝的**大类名称**，
+     * 不代表具体这笔钱一定动过 —— 真实的「美团金融 ¥2,596.52 交易关闭」就挂着这个分类，
+     * 而用户已确认该笔支付取消、没有扣款。大类文案不能单独当「资金已发生」的证据；
+     * 「关闭却已付款」的那类记录由资金证据 / 银行流水还原（见 [PostingFactResolver]）。
      */
     private val REPAYMENT_WORDS = listOf(
-        "还款", "还信用卡", "月付", "信用卡还", "信用借还", "主动还款", "自动还款",
+        "还款", "还信用卡", "月付", "信用卡还", "主动还款", "自动还款",
         "repay", "还款成功",
     )
 
@@ -176,7 +181,8 @@ object InvalidTransactionRules {
      * 还款 / 信用账还款语义：这些流水「钱是真的动了」，不该被判为无效交易。
      *
      * 覆盖支付宝「【美团月付】主动还款」「花呗自动还款」「信用卡还款」、
-     * 招行「信用卡还款」「美团月付还款」，以及分类「信用借还」「还信用卡」。
+     * 招行「信用卡还款」「美团月付还款」。**分类「信用借还」不再算数**（见 [REPAYMENT_WORDS]）：
+     * 它是支付宝的大类名，取消掉的支付也挂着它。
      */
     private fun hasRepaymentWording(
         merchant: String,
@@ -184,7 +190,9 @@ object InvalidTransactionRules {
         transactionType: String,
         sourceCategory: String,
     ): Boolean {
-        val text = listOf(merchant, product, transactionType, sourceCategory)
+        // v0.14（规格 §3.2）：分类是「大类名称」，只有交易对方 / 商品 / 交易类型这三处
+        // 描述**这笔交易本身**的文字才能当还款证据。
+        val text = listOf(merchant, product, transactionType)
             .joinToString(" ")
             .lowercase()
         if (text.isBlank()) return false

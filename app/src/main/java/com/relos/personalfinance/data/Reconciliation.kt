@@ -1190,7 +1190,13 @@ class ReconciliationRepository(
 
             LinkKind.SAME_TRANSACTION -> {
                 if (anchorEventId in sameParticipants) return@withContext emptyList()
-                if (ReconciliationRules.sameTransactionAmount(anchorRow) == null) {
+                // 规格 §4.4：候选与人工确认必须用**同一套**付款资金证据。
+                // 以前这里用严格版 sameTransactionAmount，而确认路径（匹配理由、
+                // 配对金额复核）用宽松版 sameTransactionPairAmount —— 于是
+                // 「钱包原付款后来变成交易关闭、银行侧真实扣款」的组合会「明明可确认但候选为空」
+                // （用户看到的 ¥996）。锚点放宽后，严格性由下面的同额 + 时间窗 + 方向校验保证。
+                val anchorAmount = ReconciliationRules.sameTransactionPairAmount(anchorRow)
+                if (anchorAmount == null) {
                     return@withContext emptyList()
                 }
                 when {
@@ -1276,7 +1282,9 @@ class ReconciliationRepository(
 
                 LinkKind.SAME_TRANSACTION -> {
                     if (row.eventId in sameParticipants) continue
-                    if (ReconciliationRules.sameTransactionAmount(candidateRow) == null) continue
+                    // 与锚点同样的放宽（规格 §4.4）：银行侧「交易关闭」的对副本也要能被找出来，
+                    // 否则用户点确认时看到的是「可确认但没有候选」。
+                    if (ReconciliationRules.sameTransactionPairAmount(candidateRow) == null) continue
                     if (row.providerId == ProviderKey.CMB.name && row.eventId in refundParticipants) continue
                     if (amount.compareTo(anchorAmount) != 0) continue
                     if (!candidateInstant.withinDays(anchorInstant, ReconciliationRules.SAME_TRANSACTION_WINDOW_DAYS)) continue

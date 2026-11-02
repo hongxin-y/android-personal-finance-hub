@@ -156,6 +156,11 @@ private fun FinanceHubApp(
     val sameTransactionRule by vm.sameTransactionRule.collectAsStateWithLifecycle()
     val refundRule by vm.refundRule.collectAsStateWithLifecycle()
     val autoRuleUndoAvailable by vm.autoRuleUndoAvailable.collectAsStateWithLifecycle()
+    val autoRuleMigrationNotice by vm.autoRuleMigrationNotice.collectAsStateWithLifecycle()
+    val reanalysisPlan by vm.reanalysisPlan.collectAsStateWithLifecycle()
+    val reanalysisBusy by vm.reanalysisBusy.collectAsStateWithLifecycle()
+    val reanalysisSelection by vm.reanalysisSelection.collectAsStateWithLifecycle()
+    val reanalysisResult by vm.reanalysisResult.collectAsStateWithLifecycle()
     val reconciliationUndoAvailable by vm.reconciliationUndoAvailable.collectAsStateWithLifecycle()
     val merchantUndoAvailable by vm.merchantUndoAvailable.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
@@ -358,6 +363,8 @@ private fun FinanceHubApp(
                             listState = statisticsListState,
                             onFxClear = { statisticsFxOpen = false; vm.clearStatisticsFx() },
                             onOpenMerchantConfig = { merchantConfigOpen = true },
+                            viewOptions = viewOptions,
+                            onViewOptions = vm::setViewOptions,
                         )
                     }
                     FinanceTab.ORGANIZE -> when {
@@ -367,6 +374,7 @@ private fun FinanceHubApp(
                             onReset = vm::resetAutoRules,
                             onUndo = vm::undoAutoRules,
                             undoAvailable = autoRuleUndoAvailable,
+                            migrationNotice = autoRuleMigrationNotice,
                             onClose = { autoRuleConfigOpen = false },
                         )
                         reconciliationRuleConfigOpen -> ReconciliationRuleConfigScreen(
@@ -477,6 +485,7 @@ private fun FinanceHubApp(
                             ledgerWorkbenchOpen = true
                             if (ledgerDiagnostics == null) vm.refreshLedgerDiagnostics()
                         },
+                        onExportSourceProvenance = vm::exportSourceProvenanceDiagnostics,
                     )
                     }
                 }
@@ -626,6 +635,17 @@ private fun FinanceHubApp(
             records = maintenanceLog,
             onDismiss = { maintenanceOpen = false },
             onRun = vm::runMaintenance,
+            reanalysisBusy = reanalysisBusy,
+            reanalysisPlan = reanalysisPlan,
+            reanalysisSelection = reanalysisSelection,
+            reanalysisResult = reanalysisResult,
+            onPreviewReanalysis = vm::previewHistoricalReanalysis,
+            onToggleReanalysis = vm::toggleReanalysisSelection,
+            onSelectAllReanalysis = vm::selectAllReviewableReanalysis,
+            onClearReanalysisSelection = vm::clearReanalysisSelection,
+            onDismissReanalysis = vm::dismissReanalysisPlan,
+            onApplyReanalysis = vm::applyHistoricalReanalysis,
+            onRestoreReanalysis = vm::restoreHistoricalReanalysis,
         )
     }
 }

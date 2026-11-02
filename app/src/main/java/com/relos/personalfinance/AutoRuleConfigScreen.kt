@@ -42,6 +42,11 @@ internal fun AutoRuleConfigScreen(
     onReset: () -> Unit,
     onUndo: () -> Unit = {},
     undoAvailable: Boolean = false,
+    /**
+     * v0.14（规格 §3.2 规则版本迁移）：读到旧配置时发现「默认规则被用户改过、因此没有
+     * 随本版口径升级」的提示。null 表示没有冲突。这只是**提示**，不改变任何规则。
+     */
+    migrationNotice: String? = null,
     onClose: () -> Unit,
 ) {
     var localRules by remember(rules) { mutableStateOf(rules) }
@@ -76,6 +81,15 @@ internal fun AutoRuleConfigScreen(
                 // 审计 R-10：文案点明撤销对象；审计 R-09：说明历史只存在内存里。
                 TextButton(onClick = onUndo, enabled = undoAvailable) { Text("撤销上一次规则修改") }
                 TextButton(onClick = { resetConfirm = true }) { Text("恢复新版规则") }
+            }
+            if (migrationNotice != null) {
+                // 规格 §3.2：被用户编辑过的规则不会被静默改写，但必须让用户看到「可能仍是旧口径」。
+                Text(
+                    migrationNotice,
+                    Modifier.fillMaxWidth().testTag("auto-rule-migration-notice"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
             Text(
                 "开关改动会立即保存；编辑规则内容需点「保存规则」才生效。撤销最多回退最近 10 步，且只在本次运行内有效，重启后不可回退。恢复新版规则会覆盖自定义规则。",

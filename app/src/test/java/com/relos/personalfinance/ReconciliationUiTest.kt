@@ -147,6 +147,7 @@ class ReconciliationUiTest {
         val merged = event("merged").copy(fundingProviderId = "CMB", fundingEventId = "bank", sameTransactionLinkId = "same", refundTotalDecimal = "20.00", netExpenseDecimal = "60.00")
         compose.setContent { FinanceTheme {
             TransactionsScreen(TransactionFeed(events = listOf(merged), matchingCount = 1, loading = false), TransactionFilters(), false, null, {}, {}, {}, {}, {},
+                viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                 stats = TransactionSummary(matchingCount = 1, includedCount = 1, currencies = listOf(CurrencySummary("CNY", "0.00", "60.00", 1)), deduplicatedSourceCount = 1))
         } }
         compose.onNodeWithText("支付宝*招商银行").assertIsDisplayed()
@@ -161,6 +162,7 @@ class ReconciliationUiTest {
         var editing by mutableStateOf(false)
         compose.setContent { FinanceTheme {
             TransactionsScreen(TransactionFeed(events = listOf(payment), matchingCount = 1, loading = false), TransactionFilters(), false, null, {}, {}, {}, {}, {},
+                viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                 onSelfTransfer = { editing = true })
             if (editing) SelfTransferSheet(payment, { editing = false }) { decision -> payment = payment.copy(selfTransferDecision = decision?.name); editing = false }
         } }

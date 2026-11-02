@@ -84,7 +84,7 @@ object DefaultLedgerRules {
         ),
         AutoRule(
             id = "self-credit-card-repay",
-            pattern = "信用卡.{0,16}还款|还款.{0,16}信用卡|还信用卡|信用借还|信用卡还款",
+            pattern = "信用卡.{0,16}还款|还款.{0,16}信用卡|还信用卡|信用卡还款",
             matchType = AutoRuleMatchType.REGEX,
             action = AutoRuleAction.SELF_TRANSFER,
             description = "信用卡还款：账户之间搬钱，不是新支出",
@@ -179,23 +179,59 @@ object DefaultLedgerRules {
      */
     val retiredRuleIds: Set<String> = setOf("expense-meituan-repay", "self-meituan-repay")
 
+    /** 当前默认规则表的版本号；每次改动 [all] 的语义都要 +1，并写进 [versionHistory]。 */
+    const val CURRENT_RULE_VERSION: Int = 2
+
     /**
-     * 把老版本存下来的规则表与当前默认表合并（v0.13.19）。
+     * 历史默认模板（v0.14 / 规格 §3.2「必须引入规则版本迁移」）。
+     *
+     * 为什么要它：`AutoRuleRegistry` 会把规则整表持久化到 SharedPreferences，**光改 Kotlin
+     * 默认表不会更新手机里已存的同 ID 旧正则**。只靠「当前默认值比较」又分不清
+     * 「用户没动过」和「用户动过但这版默认值恰好也长这样」—— 所以把**每一版**默认形态
+     * 都记下来：只有当存储的规则**逐字等于某个历史默认模板**时，才认定它是自动生成、
+     * 可以安全升级；只要不相等就视为用户编辑过，原样保留并在界面上提示可能冲突。
+     */
+    val versionHistory: Map<String, List<AutoRule>> = mapOf(
+        "self-credit-card-repay" to listOf(
+            // v1（≤0.13.x）：孤立「信用借还」也在正则里 —— 它是支付宝的**大类名称**，
+            // 不是「这笔钱是信用卡还款」的证据。真实的美团 ¥2,596.52 取消单就因此被误判成本人互转。
+            AutoRule(
+                id = "self-credit-card-repay",
+                pattern = "信用卡.{0,16}还款|还款.{0,16}信用卡|还信用卡|信用卡还款|信用借还",
+                matchType = AutoRuleMatchType.REGEX,
+                action = AutoRuleAction.SELF_TRANSFER,
+                description = "信用卡还款：账户之间搬钱，不是新支出",
+            ),
+        ),
+    )
+
+    /**
+     * 把老版本存下来的规则表与当前默认表合并（v0.13.19；v0.14 起带版本迁移）。
      *
      * 用户手机上已经存着一份旧规则（老版本只有 6 条），如果不合并，新加的
      * 「花呗还款 / 借呗还款」这些默认规则对老用户**永远不会生效**。
      *
      * 合并规则：
-     * - 与默认表同 id 的 → 保留用户的那份（他可能改过模式或表达式），只把开关状态沿用；
+     * - 与默认表同 id 的 → 默认保留用户那份（他可能改过模式或表达式）；
+     *   **但**如果它逐字等于某个历史默认模板（[versionHistory]），说明没人动过，
+     *   直接升级成当前默认值（这就是「规则版本迁移」）；
      * - 默认表里有、用户表里没有的 → 追加（这就是本次口径升级要补进来的规则）；
      * - 用户自己新建的（id 不在默认表里）→ 原样保留，追加在后面；
      * - [retiredRuleIds] 里的旧默认规则 → 丢弃（用户自己改过表达式的不丢，见下）。
      *
-     * 判断「用户自己改过」用 id 命中且内容与默认值一致；不一致就视为用户自定义并保留。
+     * @return 合并后的规则表；需要提示用户的冲突见 [migrateVersioned] 的 `conflicts`。
      */
-    fun merge(stored: List<AutoRule>): List<AutoRule> {
+    fun merge(stored: List<AutoRule>): List<AutoRule> = migrateVersioned(stored).rules
+
+    /**
+     * [merge] 的完整结果：合并后的表 + 被安全升级的旧默认规则 + 因为「被用户改过」
+     * 而没有升级的规则（界面上要提示「可能仍按旧口径」）。
+     */
+    fun migrateVersioned(stored: List<AutoRule>): RuleMigration {
         val defaults = all.associateBy { it.id }
         val kept = mutableListOf<AutoRule>()
+        val upgraded = mutableListOf<AutoRule>()
+        val conflicts = mutableListOf<AutoRule>()
         stored.forEach { rule ->
             val default = defaults[rule.id]
             when {
@@ -203,13 +239,37 @@ object DefaultLedgerRules {
                 default == null && rule.id in retiredRuleIds && rule != retiredTemplate(rule.id) -> kept += rule
                 // 没改过的退休规则：属于旧口径，丢掉。
                 default == null && rule.id in retiredRuleIds -> Unit
+                // 系统生成的旧默认模板：安全升级到当前默认值（沿用用户的开关与字段选择）。
+                default != null && isHistoricalTemplate(rule.id, rule) && rule != default -> {
+                    kept += default.copy(enabled = rule.enabled, field = rule.field)
+                    upgraded += rule
+                }
+                // 与当前默认同 id 但内容不同：用户编辑过，保留并提示可能冲突（禁止静默重写）。
+                default != null && rule != default -> {
+                    kept += rule
+                    conflicts += rule
+                }
                 else -> kept += rule
             }
         }
-        val storedIds = kept.map { it.id }.toSet()
-        val missingDefaults = all.filter { it.id !in storedIds }
-        return kept + missingDefaults
+        val keptIds = kept.map { it.id }.toSet()
+        val missingDefaults = all.filter { it.id !in keptIds }
+        return RuleMigration(kept + missingDefaults, upgraded, conflicts)
     }
+
+    /** 某个 id 的规则是否**逐字等于**某个历史默认模板（= 系统生成、用户没动过）。 */
+    private fun isHistoricalTemplate(id: String, rule: AutoRule): Boolean =
+        versionHistory[id]?.any { it == rule } == true
+
+    /** 当前默认表里的 id。 */
+    private val currentDefaultIds: Set<String> get() = all.map { it.id }.toSet()
+
+    /** [migrateVersioned] 的结果：合并后的表、被安全升级的旧默认、保留但可能冲突的用户编辑。 */
+    data class RuleMigration(
+        val rules: List<AutoRule>,
+        val upgraded: List<AutoRule> = emptyList(),
+        val conflicts: List<AutoRule> = emptyList(),
+    )
 
     /** 退休规则在旧版本里的默认形态；存的就是这个说明它没被用户改过。 */
     private fun retiredTemplate(id: String): AutoRule? = when (id) {

@@ -24,6 +24,7 @@ internal const val LEDGER_EVENT_JOINS: String = """
         LEFT JOIN event_links sl ON sl.kind = 'SAME_TRANSACTION' AND sl.primaryEventId = e.eventId
         LEFT JOIN normalized_events fp ON fp.eventId = sl.secondaryEventId
         LEFT JOIN event_validity iv ON iv.eventId = e.eventId
+        LEFT JOIN duplicate_source_decisions ds ON ds.duplicateEventId = e.eventId
 """
 
 /**
@@ -198,7 +199,11 @@ internal const val LEDGER_LIST_SELECT: String = """
                sl.linkId AS sameTransactionLinkId,
                '0.00' AS refundTotalDecimal, NULL AS netExpenseDecimal,
                NULL AS refundParentEventId,
-               iv.decision AS validityDecision
+               iv.decision AS validityDecision,
+               iv.origin AS validityOrigin,
+               t.origin AS selfTransferOrigin,
+               'DUPLICATE' AS duplicateSourceDecision,
+               ds.canonicalEventId AS duplicateSourceCanonicalId
 """
 
 /** 汇总投影（紧凑字段，避免把富文本全部读进内存）。 */
@@ -212,7 +217,11 @@ internal const val LEDGER_SUMMARY_SELECT: String = """
                e.transactionType AS transactionType, e.sourceCategory AS sourceCategory,
                e.paymentMethod AS paymentMethod,
                COALESCE(m.categoryId, e.suggestedCategory) AS effectiveCategory,
-               iv.decision AS validityDecision
+               iv.decision AS validityDecision,
+               iv.origin AS validityOrigin,
+               t.origin AS selfTransferOrigin,
+               'DUPLICATE' AS duplicateSourceDecision,
+               ds.canonicalEventId AS duplicateSourceCanonicalId
 """
 
 /** 「同一笔交易」的银行影子不进入常规列表/统计，只进独立参考计数。 */

@@ -20,8 +20,17 @@ import com.relos.personalfinance.data.TransactionSummary
 import com.relos.personalfinance.data.LinkCandidate
 import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.LedgerViewOptions
+import com.relos.personalfinance.data.LedgerSourceProvenanceRepository
 import com.relos.personalfinance.data.InvalidDetectionResult
 import com.relos.personalfinance.data.InvalidTransactionDecision
+import com.relos.personalfinance.data.reanalysis.HistoricalReanalysisRepository
+import com.relos.personalfinance.data.reanalysis.ReanalysisChange
+import com.relos.personalfinance.data.reanalysis.ReanalysisException
+import com.relos.personalfinance.data.reanalysis.ReanalysisModule
+import com.relos.personalfinance.data.reanalysis.ReanalysisPlan
+import com.relos.personalfinance.data.reanalysis.ReanalysisRequest
+import com.relos.personalfinance.data.reanalysis.ReanalysisResult
+import com.relos.personalfinance.data.reanalysis.ReanalysisTier
 import com.relos.personalfinance.data.VALIDITY_MODE_ALL
 import com.relos.personalfinance.data.RefundVisibility
 import com.relos.personalfinance.data.SelfTransferVisibility
@@ -293,6 +302,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _ledgerDiagnostics = MutableStateFlow<LedgerDiagnosticsSnapshot?>(null)
     val ledgerDiagnostics: StateFlow<LedgerDiagnosticsSnapshot?> = _ledgerDiagnostics.asStateFlow()
     private val ledgerDiagnosticsRepository by lazy { LedgerDiagnosticsRepository(mainDatabase) }
+    private val sourceProvenanceRepository by lazy { LedgerSourceProvenanceRepository(mainDatabase) }
     private var refundReviewJob: Job? = null
     private val _sameTransactions = MutableStateFlow(SameTransactionFeed())
     val sameTransactions: StateFlow<SameTransactionFeed> = _sameTransactions.asStateFlow()
@@ -309,6 +319,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 审计 U-16：维护与诊断记录（本次运行内最近 20 条，按时间倒序）。 */
     private val _maintenanceLog = MutableStateFlow<List<MaintenanceRecord>>(emptyList())
     val maintenanceLog: StateFlow<List<MaintenanceRecord>> = _maintenanceLog.asStateFlow()
+
+    /** v0.14 历史账单重算（规格 §5）：预览计划、勾选、执行结果。 */
+    private val _reanalysisPlan = MutableStateFlow<ReanalysisPlan?>(null)
+    private val _reanalysisSelection = MutableStateFlow<Set<String>>(emptySet())
+    private val _reanalysisBusy = MutableStateFlow(false)
+    private val _reanalysisResult = MutableStateFlow<ReanalysisResult?>(null)
     private var explanationJob: Job? = null
 
     /** v0.13.15：当前详情页的退款拆解（多笔部分退款逐条列出）。 */
@@ -342,6 +358,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
          * （用户报「压根找不到 1 月的退款」）。提到 20 000 后个人账本多年数据也能一次翻完。
          */
         const val MAX_TRANSACTION_LIMIT = 20_000
+
+        /**
+         * 溯源诊断单次导出的事件上限（规格 §4.2）。
+         *
+         * 溯源要连表取原始行/文档/关联，全库导出既慢又难读；200 条足够覆盖用户当天在看的账单，
+         * 且导出 JSON 仍然可以一次贴进对话。
+         */
+        const val SOURCE_PROVENANCE_PAGE = 200
     }
 
     private val _state = MutableStateFlow(MainUiState())
@@ -424,6 +448,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val merchantAliases: StateFlow<List<MerchantAliasGroup>> = _merchantAliases.asStateFlow()
     private val _autoRules = MutableStateFlow(loadAutoRules())
     val autoRules: StateFlow<List<AutoRule>> = _autoRules.asStateFlow()
+    /**
+     * v0.14（规格 §3.2「规则版本迁移」）：加载旧配置时发现「与新版默认同 id、但内容被用户改过」
+     * 的规则。这些规则**没有被升级**（禁止静默重写用户表达式），但新版口径可能和它冲突，
+     * 所以要在规则页明确提示用户去哪儿看。
+     */
+    private val _autoRuleMigrationNotice = MutableStateFlow(loadAutoRuleMigrationNotice())
+    val autoRuleMigrationNotice: StateFlow<String?> = _autoRuleMigrationNotice.asStateFlow()
 
     /**
      * v0.13.29：按商户记住分类（默认开启）。
@@ -847,8 +878,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scheduleFxRestore(false)
     }
 
-    private fun loadAutoRules(): List<AutoRule> {
-        val raw = autoRulePreferences.getString("rules", null) ?: return AutoRuleDefaults.rules
+    private fun loadAutoRules(): List<AutoRule> = readStoredAutoRules().first
+
+    private fun loadAutoRuleMigrationNotice(): String? = readStoredAutoRules().second
+
+    /**
+     * 读回持久化的规则表并做版本迁移，同时算出「规则页要提示的冲突」。
+     *
+     * v0.14（规格 §3.2）：`AutoRuleRegistry` 存的是整张表，所以只改 Kotlin 默认值
+     * **不会**更新手机里同 id 的旧正则。这里交给 [DefaultLedgerRules.migrateVersioned]：
+     * 逐字等于历史默认模板的 → 安全升级；被用户改过的 → 原样保留并进 [conflictNotice]。
+     */
+    private fun readStoredAutoRules(): Pair<List<AutoRule>, String?> {
+        val raw = autoRulePreferences.getString("rules", null)
+            ?: return AutoRuleDefaults.rules to null
         return runCatching {
             val array = org.json.JSONArray(raw)
             val parsed = (0 until array.length()).mapNotNull { index ->
@@ -887,8 +930,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.filter { it.id.isNotBlank() && it.pattern.isNotBlank() }
             // v0.13.19：老用户手机里存的是旧默认表（6 条），新默认规则必须合并进去，
             // 否则「花呗还款 / 美团还款 / 借呗还款 = 本人互转」对他们永远不生效。
-            DefaultLedgerRules.merge(parsed)
-        }.getOrElse { AutoRuleDefaults.rules }
+            // v0.14：合并时带规则版本迁移（见 DefaultLedgerRules.versionHistory）。
+            val migration = DefaultLedgerRules.migrateVersioned(parsed)
+            migration.rules to migration.conflictNotice()
+        }.getOrElse { AutoRuleDefaults.rules to null }
+    }
+
+    /** 规则冲突提示文案；没有冲突时返回 null（不打扰用户）。 */
+    private fun DefaultLedgerRules.RuleMigration.conflictNotice(): String? {
+        if (conflicts.isEmpty()) return null
+        val names = conflicts.joinToString("、") { it.description.ifBlank { it.id } }
+        return "有 ${conflicts.size} 条默认规则被你自己改过，本次口径调整不会覆盖它们：$names。" +
+            "如仍按旧口径处理，可到「自动分类规则」里核对。"
     }
 
     private fun saveAutoRules(rules: List<AutoRule>, recordUndo: Boolean = true) {
@@ -910,14 +963,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoRules.value = rules
     }
 
-    fun saveAutoRulesFromUi(rules: List<AutoRule>) = saveAutoRules(rules)
+    fun saveAutoRulesFromUi(rules: List<AutoRule>) = applyAutoRulesFromUi(rules)
 
-    fun resetAutoRules() = saveAutoRules(AutoRuleDefaults.rules)
+    fun resetAutoRules() {
+        applyAutoRulesFromUi(AutoRuleDefaults.rules)
+        // 「恢复默认」= 用户主动选择新版口径，冲突提示随之消失。
+        _autoRuleMigrationNotice.value = null
+    }
+
+    /**
+     * 规则页保存 / 恢复默认的统一入口。
+     *
+     * 与 [saveAutoRulesFromUi] 相同，但会清掉「旧配置可能仍按旧口径」的提示：
+     * 用户已经亲手确认过规则表，不能再继续挂着一条过期的警告。
+     */
+    private fun applyAutoRulesFromUi(rules: List<AutoRule>) {
+        saveAutoRules(rules)
+        _autoRuleMigrationNotice.value = null
+    }
 
     fun undoAutoRules() {
         val previous = autoRuleUndo.removeLastOrNull() ?: return
         saveAutoRules(previous, recordUndo = false)
         _autoRuleUndoAvailable.value = autoRuleUndo.isNotEmpty()
+        // 用户自己做的选择：冲突提示只在「刚读到旧配置」时有意义，撤销后不应继续挂着。
+        _autoRuleMigrationNotice.value = null
     }
 
     /**
@@ -2389,6 +2459,169 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun runMaintenance() {
         recordMaintenance("手动检查", "已手动触发：重新补全交易说明、复查招行信用卡年份、修复收支方向。")
         enrichTransactions(demoMode.value)
+    }
+
+    // ------------------------------------- v0.14 历史账单重算（规格 §5）
+
+    private val reanalysisRepository by lazy {
+        HistoricalReanalysisRepository(application, mainDatabase)
+    }
+
+    /** 当前预览中的重算计划；null 表示还没扫描过。 */
+    val reanalysisPlan: StateFlow<ReanalysisPlan?> = _reanalysisPlan.asStateFlow()
+    val reanalysisBusy: StateFlow<Boolean> = _reanalysisBusy.asStateFlow()
+
+    /** 用户逐项勾选的可应用项（默认一条都不勾：保护性结论必须显式确认）。 */
+    val reanalysisSelection: StateFlow<Set<String>> = _reanalysisSelection.asStateFlow()
+
+    val reanalysisResult: StateFlow<ReanalysisResult?> = _reanalysisResult.asStateFlow()
+
+    /**
+     * 历史账单重算预览（规格 §5）：**只读**扫描，不写库、不改任何决定，
+     * 把「哪里会变、变成什么、为什么」列出来交给用户逐项确认。
+     */
+    fun previewHistoricalReanalysis() {
+        if (_reanalysisBusy.value) return
+        _reanalysisBusy.value = true
+        viewModelScope.launch {
+            try {
+                val plan = reanalysisRepository.preview(ReanalysisRequest(modules = ReanalysisModule.ALL))
+                _reanalysisPlan.value = plan
+                _reanalysisSelection.value = plan.safeAutomatic.map { it.changeId }.toSet()
+                recordMaintenance(
+                    "历史账单重算预览",
+                    "扫描 ${plan.scannedEvents} 笔：可安全应用 ${plan.safeAutomatic.size} 项，" +
+                        "需你确认 ${plan.needsReview.size} 项，无需修改 ${plan.noChange.size} 项。",
+                )
+            } catch (error: Exception) {
+                recordMaintenance("历史账单重算预览", "预览失败：${error.message ?: "无法读取历史数据"}。已导入账单不受影响。")
+            } finally {
+                _reanalysisBusy.value = false
+            }
+        }
+    }
+
+    fun toggleReanalysisSelection(changeId: String) {
+        val plan = _reanalysisPlan.value ?: return
+        val change = plan.changes.firstOrNull { it.changeId == changeId } ?: return
+        if (change.tier == ReanalysisTier.NO_CHANGE || change.tier == ReanalysisTier.BLOCKED) return
+        val current = _reanalysisSelection.value
+        _reanalysisSelection.value = if (changeId in current) current - changeId else current + changeId
+    }
+
+    /** 把「需你确认」的项一次全勾上（仍然在对话框里二次确认后才写库）。 */
+    fun selectAllReviewableReanalysis() {
+        val plan = _reanalysisPlan.value ?: return
+        _reanalysisSelection.value = plan.applicable.map { it.changeId }.toSet()
+    }
+
+    fun clearReanalysisSelection() {
+        _reanalysisSelection.value = emptySet()
+    }
+
+    fun dismissReanalysisPlan() {
+        _reanalysisPlan.value = null
+        _reanalysisSelection.value = emptySet()
+    }
+
+    /** 应用已勾选项：备份 → 单事务写入 → 永久运行记录（可撤销）。 */
+    fun applyHistoricalReanalysis() {
+        val plan = _reanalysisPlan.value ?: return
+        if (_reanalysisBusy.value) return
+        val selected = _reanalysisSelection.value
+        if (selected.isEmpty()) return
+        _reanalysisBusy.value = true
+        viewModelScope.launch {
+            try {
+                val result = reanalysisRepository.apply(plan, selected)
+                _reanalysisResult.value = result
+                _reanalysisPlan.value = null
+                _reanalysisSelection.value = emptySet()
+                recordMaintenance("历史账单重算", result.message)
+            } catch (error: ReanalysisException) {
+                recordMaintenance("历史账单重算", "已中止：${error.message}")
+            } catch (error: Exception) {
+                recordMaintenance("历史账单重算", "已中止：${error.message ?: "无法写入修复结果"}。没有修改任何数据。")
+            } finally {
+                _reanalysisBusy.value = false
+            }
+        }
+    }
+
+    /**
+     * 撤销最近一次历史重算（规格 §5.5-6 / §5.6「撤销本次操作（可用时）」）。
+     *
+     * 只撤销**这一次**操作写下的内容；如果某项在本次修复之后又被人工改过，
+     * 仓库会整组拒绝回滚（`RESTORE_CONFLICT`），绝不盲目覆盖。
+     */
+    fun restoreHistoricalReanalysis() {
+        val operationId = _reanalysisResult.value?.operationId ?: return
+        // 已经撤销过一次：仓库会再返回 SameResult，但这里先省掉一次往返。
+        if (_reanalysisResult.value?.message?.startsWith("已撤销") == true) return
+        if (_reanalysisBusy.value) return
+        _reanalysisBusy.value = true
+        viewModelScope.launch {
+            try {
+                val restored = reanalysisRepository.restore(operationId)
+                val previous = _reanalysisResult.value
+                _reanalysisResult.value = previous?.copy(message = restored.message)
+                recordMaintenance("撤销历史账单重算", restored.message)
+            } catch (error: ReanalysisException) {
+                recordMaintenance("撤销历史账单重算", "已停止：${error.message}")
+            } catch (error: Exception) {
+                recordMaintenance("撤销历史账单重算", "已停止：${error.message ?: "未知错误"}")
+            } finally {
+                _reanalysisBusy.value = false
+            }
+        }
+    }
+
+    // -------------------------------------
+    fun recordReanalysisNotice(text: String) {
+        recordMaintenance("历史账单重算", text)
+    }
+
+    /**
+     * 规格 §4.2：导出「只读源记录溯源」诊断 JSON，写到 `cacheDir/diagnostics/source-provenance.json`。
+     *
+     * 为什么是导出而不是在界面里修：现在还证明不了「同一张 PDF 的同一行」，
+     * 任何自动去重都可能删掉两笔真实扣款（规格 §4.3）。先让用户能把证据带走，
+     * 再由人判断，比先写一条不可逆的合并规则安全。
+     *
+     * 安全边界：**只读**（不发任何写查询）、不联网、不读绝对路径；
+     * 写入位置是应用私有缓存目录，用户可随时清理。
+     */
+    fun exportSourceProvenanceDiagnostics() {
+        val month = _filters.value.month?.takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            try {
+                val written = withContext(Dispatchers.IO) {
+                    val dao = daoFor(demoMode.value)
+                    // 有月份筛选就按筛选导出；没有就取最近 200 条 —— 不扫全库，导出体积可控。
+                    val ids = if (month == null) {
+                        dao.eventsPage(SOURCE_PROVENANCE_PAGE, 0).map { it.eventId }
+                    } else {
+                        dao.transactionsForProvenance(month, SOURCE_PROVENANCE_PAGE)
+                    }
+                    val items = sourceProvenanceRepository.inspect(ids)
+                    val payload = sourceProvenanceRepository.exportJson(items)
+                    val directory = File(appContext.cacheDir, "diagnostics")
+                    if (!directory.exists() && !directory.mkdirs()) {
+                        error("无法创建诊断目录")
+                    }
+                    val file = File(directory, "source-provenance.json")
+                    file.writeText(payload)
+                    file to items.size
+                }
+                recordMaintenance(
+                    "源记录溯源",
+                    "已导出 ${written.second} 条${if (month.isNullOrBlank()) "（最近）" else "（$month）"}到 ${written.first.name}",
+                )
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                recordMaintenance("源记录溯源", "导出失败：${error.message ?: "未知错误"}")
+            }
+        }
     }
 
     private fun recordMaintenance(title: String, detail: String) {

@@ -108,6 +108,10 @@ data class TransactionSummary(
     val excludedCapitalTransferCount: Int = 0,
     /** v0.6 个人口径：未匹配退款线索的有效入账记录数（现金口径恒为 0）。 */
     val pendingRefundCount: Int = 0,
+    /** v0.13.33：被资金事实确认「没有发生」而独占 0 贡献的记录数（「只看无效」核对用）。 */
+    val notPostedCount: Int = 0,
+    /** v0.13.33：资金事实待核对（关闭单无证据 / 用户决定与资金证据冲突）的记录数。 */
+    val needsReviewCount: Int = 0,
 )
 
 /**
@@ -143,8 +147,32 @@ data class TransactionSummaryRow(
     val effectiveCategory: String = "",
     /** 原生订单号，仅供严格退款原单核对；不参与统计。 */
     val nativeId: String? = null,
+    /** v0.13.33：初版无效交易决定。它只影响资金贡献，不改变原始行或可见性。 */
+    val validityDecision: String? = null,
+    /** v0.13.33：无效交易决定的来源（`MANUAL` / `AUTO` / `LEGACY_UNKNOWN`）；null = 没有决定。 */
+    val validityOrigin: String? = null,
+    /** v0.13.33：本人互转决定的来源（`MANUAL` / `AUTO` / `LEGACY_UNKNOWN`）；null = 没有决定。 */
+    val selfTransferOrigin: String? = null,
+    /**
+     * v0.14（规格 §4.3 / §5.5「必须有稳定 ID 与证据引用」）：重复来源裁决。
+     *
+     * 两条都是**联表投影**（`duplicate_source_decisions`），因此必须写进共用的 SELECT：
+     * - [duplicateSourceDecision]：`DUPLICATE` = 这条是同一物理资金事实的重复来源行，
+     *   `CANONICAL` = 它是保留下来的权威表示；null = 没有裁决；
+     * - [duplicateSourceCanonicalId]：重复来源行对应的 canonical 事件 ID。
+     */
+    val duplicateSourceDecision: String? = null,
+    val duplicateSourceCanonicalId: String? = null,
 )
 
+
+/**
+ * 「事件 → 所属源文档」投影（历史重算预览统计涉及文件数用；不参与汇总）。
+ */
+data class EventDocumentId(
+    val eventId: String,
+    val documentId: String?,
+)
 
 /**
  * 流水汇总的纯计算器（无数据库、无 Android 依赖，便于逐条验证边界）。
@@ -201,6 +229,10 @@ object TransactionSummaryCalculator {
         mode: SummaryMode = SummaryMode.PERSONAL,
         selfTransferOnly: Boolean = false,
         checkCancellation: () -> Unit = {},
+        /** v0.13.33：按事件 ID 提供跨来源证据（默认没有证据，纯函数调用方无需提供）。 */
+        evidenceOf: (TransactionSummaryRow) -> EvidenceSnapshot = { EvidenceSnapshot.EMPTY },
+        /** v0.13.33：用户拆分（事件 ID → 分类金额），只有合计精确相等时才参与分类维度。 */
+        splitsOf: (String) -> Map<String, BigDecimal> = { emptyMap() },
     ): TransactionSummary {
         var included = 0
         var excludedSelf = 0
@@ -208,6 +240,8 @@ object TransactionSummaryCalculator {
         var reconciled = 0
         var capital = 0
         var pendingRefund = 0
+        var notPosted = 0
+        var needsReview = 0
         val byCurrency = sortedMapOf<String, CurrencyTotals>()
         val refundsByParent = refunds.groupBy { it.primaryEventId }
         val refundParentBySecondary = refunds.associate { it.secondaryEventId to it.primaryEventId }
@@ -216,6 +250,29 @@ object TransactionSummaryCalculator {
         for (index in rows.indices) {
             if (index % CANCELLATION_CHECK_INTERVAL == 0) checkCancellation()
             val row = rows[index]
+            val evidence = evidenceOf(row)
+            val isConfirmedRefund = refundParentBySecondary.containsKey(row.eventId)
+            val parentRefunds = refundsByParent[row.eventId]
+            // 资金发生事实先于显示筛选、本人互转和退款投影：确认没有发生的记录只保留审计展示，
+            // 有退款原付款 / 银行扣款等硬证据时按已发生处理；只是「状态写着关闭」仍然待核对，
+            // 不会自动变成 0，也不会自动变成已入账（v0.13.33 spec §3.3 / §6）。
+            val contribution = AccountingContributionResolver.resolve(
+                row = row,
+                evidence = evidence,
+                confirmedRefund = isConfirmedRefund,
+                refundParent = !parentRefunds.isNullOrEmpty(),
+                refundOffset = refundOffsetOf(parentRefunds.orEmpty(), row.currency),
+                splitCategories = splitsOf(row.eventId),
+            )
+            if (contribution.posting.requiresReview) needsReview++
+            if (contribution.posting.truth == com.relos.personalfinance.data.ledger.PostingTruth.NOT_POSTED) {
+                notPosted++
+                continue
+            }
+            if (evidence.isDuplicateSource) {
+                uncertain++
+                continue
+            }
             // v0.8：本人互转语义统一由 [SelfTransferProjection] 判定（手动 SELF 或朝朝宝自动语义）。
             // 勾选排除时：手动 SELF 两种口径都排除；朝朝宝自动语义只在个人收支口径排除，
             // 资金流水仍按原方向计入（见 excludedFromSummary）。
@@ -225,8 +282,6 @@ object TransactionSummaryCalculator {
                 continue
             }
             val totals = { byCurrency.getOrPut(row.currency.trim()) { CurrencyTotals() } }
-            val isConfirmedRefund = refundParentBySecondary.containsKey(row.eventId)
-            val parentRefunds = refundsByParent[row.eventId]
 
             if (cashFlow) {
                 // 资金流水：本金与退款都按原始方向计入，不做净额抵扣。
@@ -363,6 +418,8 @@ object TransactionSummaryCalculator {
             deduplicatedSourceCount = deduplicatedSourceCount,
             excludedCapitalTransferCount = capital,
             pendingRefundCount = pendingRefund,
+            notPostedCount = notPosted,
+            needsReviewCount = needsReview,
             currencies = byCurrency.map { (currency, totals) ->
                 CurrencySummary(
                     currency = currency,

@@ -21,6 +21,8 @@ import com.relos.personalfinance.data.ledger.LedgerOperationEntity
 import com.relos.personalfinance.data.ledger.LedgerRecordAllocationEntity
 import com.relos.personalfinance.data.ledger.LedgerRefundAllocationEntity
 import com.relos.personalfinance.data.ledger.LedgerTransferLegEntity
+import com.relos.personalfinance.data.ledger.DuplicateSourceDecisionEntity
+import com.relos.personalfinance.data.ledger.HistoricalReanalysisRunEntity
 
 @Dao
 interface FinanceDao {
@@ -1151,6 +1153,195 @@ interface FinanceDao {
     /** 与该 sha256 关联的剩余源文档数（用于判断原始文件是否仍被其他账单引用，决定是否删除文件）。 */
     @Query("SELECT COUNT(*) FROM source_documents WHERE sha256 = :sha256")
     suspend fun documentCountBySha(sha256: String): Int
+
+    // ------------------------------------- v0.14 重复来源裁决（规格 §4.3）
+
+    /** 所有「同一物理资金事实的重复来源」裁决；保留原记录，只影响资金贡献。 */
+    @Query("SELECT * FROM duplicate_source_decisions ORDER BY createdAtEpochMs ASC, decisionId ASC")
+    suspend fun allDuplicateSourceDecisions(): List<DuplicateSourceDecisionEntity>
+
+    @Query(
+        """
+        SELECT * FROM duplicate_source_decisions
+        WHERE canonicalEventId = :eventId OR duplicateEventId = :eventId
+        ORDER BY createdAtEpochMs ASC, decisionId ASC
+        """,
+    )
+    suspend fun duplicateSourceDecisionsOf(eventId: String): List<DuplicateSourceDecisionEntity>
+
+    @Query("SELECT * FROM duplicate_source_decisions WHERE decisionId = :decisionId")
+    suspend fun duplicateSourceDecision(decisionId: String): DuplicateSourceDecisionEntity?
+
+    /** 幂等写入：同一条重复记录只有一条裁决（唯一索引兜底）。 */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertDuplicateSourceDecision(decision: DuplicateSourceDecisionEntity): Long
+
+    @Query("DELETE FROM duplicate_source_decisions WHERE decisionId = :decisionId")
+    suspend fun deleteDuplicateSourceDecision(decisionId: String): Int
+
+    // ------------------------------------- v0.14 历史重算（规格 §5）
+
+    /** keyset 分页扫描：按 (eventId) 稳定升序，**不受任何 UI LIMIT 截断**。 */
+    @Query(
+        """
+        SELECT eventId FROM normalized_events
+        WHERE eventId > :afterEventId
+        ORDER BY eventId ASC
+        LIMIT :pageSize
+        """,
+    )
+    suspend fun eventIdsPage(afterEventId: String, pageSize: Int): List<String>
+
+    @Query("SELECT eventId FROM normalized_events ORDER BY eventId ASC")
+    suspend fun allEventIds(): List<String>
+
+    @Query("SELECT COUNT(*) FROM normalized_events WHERE eventId > :afterEventId")
+    suspend fun countEventsAfter(afterEventId: String): Int
+
+    /** 历史重算的运行记录（永久报告 / 可回滚凭证）。 */
+    @Query("SELECT * FROM historical_reanalysis_runs ORDER BY createdAtEpochMs DESC")
+    suspend fun allReanalysisRuns(): List<HistoricalReanalysisRunEntity>
+
+    @Query("SELECT * FROM historical_reanalysis_runs WHERE operationId = :operationId")
+    suspend fun reanalysisRun(operationId: String): HistoricalReanalysisRunEntity?
+
+    /** 幂等：同一个 operationId 只能有一条（唯一索引）。 */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertReanalysisRun(run: HistoricalReanalysisRunEntity): Long
+
+    @Query(
+        """
+        UPDATE historical_reanalysis_runs
+        SET status = :status, undoJson = :undoJson, updatedAtEpochMs = :updatedAtEpochMs
+        WHERE operationId = :operationId
+        """,
+    )
+    suspend fun updateReanalysisRun(operationId: String, status: String, undoJson: String, updatedAtEpochMs: Long): Int
+
+    /** 按 ID 批量取汇总行（历史重算分页读，用正式汇总 SELECT，口径与界面一致）。 */
+    @Query(
+        LEDGER_SUMMARY_SELECT + """
+        FROM normalized_events e
+""" + LEDGER_EVENT_JOINS + """
+        WHERE e.eventId IN (:eventIds)
+        """,
+    )
+    suspend fun summaryRowsByIds(eventIds: List<String>): List<TransactionSummaryRow>
+
+    /** 按 ID 批量取本人互转决定（历史重算判断「是否人工决定」用）。 */
+    @Query("SELECT * FROM event_transfers WHERE eventId IN (:eventIds)")
+    suspend fun eventTransfersOf(eventIds: List<String>): List<EventTransferEntity>
+
+    /** 按 ID 批量取所属源文档（历史重算预览统计「涉及多少份文件」用；汇总行不含该字段）。 */
+    @Query("SELECT eventId, documentId FROM normalized_events WHERE eventId IN (:eventIds)")
+    suspend fun eventDocumentIdsOf(eventIds: List<String>): List<EventDocumentId>
+
+    /**
+     * 规格 §4.2 只读源记录溯源：事件 + 原始行 + 源文档（单条参数化 `@Query`，绝不拼接输入）。
+     *
+     * 文档归属取 `COALESCE(e.documentId, r.documentId)`：旧事件可能只写了 `rawId`，
+     * 新事件两者都写；行号同理。`originalRange` 只来自源文档，是「原始页面/行」仅有的证据。
+     */
+    @Query(
+        """
+        SELECT e.eventId AS eventId, e.providerId AS providerId, e.accountId AS accountId,
+               e.eventType AS eventType, e.direction AS direction, e.amountDecimal AS amountDecimal,
+               e.currency AS currency, e.occurredAtText AS occurredAtText, e.status AS status,
+               e.quality AS quality, e.nativeId AS nativeId, e.eventFingerprint AS eventFingerprint,
+               e.rawId AS rawId,
+               COALESCE(e.sourceRowNumber, r.rowIndex) AS sourceRowNumber,
+               COALESCE(e.documentId, r.documentId) AS documentId,
+               d.fileName AS fileName, d.sha256 AS fileSha256, r.parserVersion AS parserVersion,
+               r.rawPayload AS rawPayload, d.originalRange AS originalRange,
+               e.merchant AS merchant, e.product AS product, e.note AS note,
+               e.paymentMethod AS paymentMethod, e.transactionType AS transactionType,
+               e.sourceCategory AS sourceCategory, e.suggestedCategory AS suggestedCategory,
+               e.categoryOrigin AS categoryOrigin,
+               t.decision AS selfTransferDecision
+        FROM normalized_events e
+        LEFT JOIN raw_records r ON r.rawId = e.rawId
+        LEFT JOIN source_documents d ON d.documentId = COALESCE(e.documentId, r.documentId)
+        LEFT JOIN event_transfers t ON t.eventId = e.eventId
+        WHERE e.eventId IN (:eventIds)
+        ORDER BY e.occurredAtText DESC, e.eventId ASC
+        """,
+    )
+    suspend fun eventsWithRawContext(eventIds: List<String>): List<SourceRawContextRow>
+
+    /**
+     * 规格 §4.2：按月份取事件 ID（与 [transactionsFlow] 的月份归一化**完全同一表达式**）。
+     *
+     * 只读：导出诊断时用它把范围限制在当前筛选月份，避免为了看几条记录扫全库。
+     */
+    @Query(
+        """
+        SELECT eventId FROM normalized_events e
+        WHERE (:month IS NULL OR :month = '' OR
+               CASE
+                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
+                        AND substr(e.occurredAtText, 5, 1) <> '-'
+                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2)
+                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 7)
+               END = :month)
+        ORDER BY e.occurredAtText DESC, e.eventId ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun transactionsForProvenance(month: String?, limit: Int): List<String>
+
+    /**
+     * 规格 §4.2：这些事件作为**任一端**参与的全部关联（含对端展示字段），只读。
+     *
+     * 用 UNION ALL 把每条关联展开成「本端一行、对端一行」：两端都在 :eventIds 时得到两行，
+     * 只有一端在时得到一行（本端那一行）。仓库层按 eventId 分组即可拿到双向关联，
+     * 不会把「对端」误当成本事件，也不需要第二套查询。
+     */
+    @Query(
+        """
+        SELECT l.linkId AS linkId, l.kind AS kind, l.origin AS origin,
+               l.primaryEventId AS primaryEventId, l.secondaryEventId AS secondaryEventId,
+               s.eventId AS eventId, p.providerId AS peerProviderId,
+               p.amountDecimal AS peerAmountDecimal, p.occurredAtText AS peerOccurredAtText,
+               p.status AS peerStatus
+        FROM event_links l
+        JOIN normalized_events s ON s.eventId = l.primaryEventId
+        JOIN normalized_events p ON p.eventId = l.secondaryEventId
+        WHERE l.primaryEventId IN (:eventIds)
+        UNION ALL
+        SELECT l.linkId AS linkId, l.kind AS kind, l.origin AS origin,
+               l.primaryEventId AS primaryEventId, l.secondaryEventId AS secondaryEventId,
+               s.eventId AS eventId, p.providerId AS peerProviderId,
+               p.amountDecimal AS peerAmountDecimal, p.occurredAtText AS peerOccurredAtText,
+               p.status AS peerStatus
+        FROM event_links l
+        JOIN normalized_events s ON s.eventId = l.secondaryEventId
+        JOIN normalized_events p ON p.eventId = l.primaryEventId
+        WHERE l.secondaryEventId IN (:eventIds)
+        ORDER BY linkId ASC
+        """,
+    )
+    suspend fun sourceProvenanceLinks(eventIds: List<String>): List<SourceProvenanceLinkRow>
+
+    @Query("SELECT * FROM event_validity WHERE eventId IN (:eventIds)")
+    suspend fun eventsValidityOf(eventIds: List<String>): List<EventValidityEntity>
+
+    @Query("SELECT * FROM event_categories WHERE eventId IN (:eventIds)")
+    suspend fun eventsCategoriesOf(eventIds: List<String>): List<EventCategoryEntity>
+
+    @Query("SELECT * FROM event_amount_splits WHERE eventId IN (:eventIds) ORDER BY eventId ASC, position ASC")
+    suspend fun eventsSplitsOf(eventIds: List<String>): List<EventAmountSplitEntity>
+
+    /** 卡尾号来源：账户表（`maskedRef`）；没有账户行时调用方写 UNKNOWN，不猜。 */
+    @Query("SELECT * FROM accounts WHERE accountId IN (:accountIds)")
+    suspend fun accountsOf(accountIds: List<String>): List<AccountEntity>
+
+    @Query(
+        """
+        SELECT * FROM duplicate_source_decisions
+        WHERE canonicalEventId IN (:eventIds) OR duplicateEventId IN (:eventIds)
+        """,
+    )
+    suspend fun duplicateDecisionsOfEvents(eventIds: List<String>): List<DuplicateSourceDecisionEntity>
 }
 
 @Database(
@@ -1177,8 +1368,10 @@ interface FinanceDao {
         LedgerTransferLegEntity::class,
         LedgerDecisionEntity::class,
         LedgerOperationEntity::class,
+        DuplicateSourceDecisionEntity::class,
+        HistoricalReanalysisRunEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -1197,7 +1390,7 @@ abstract class FinanceDatabase : RoomDatabase() {
 
         fun open(context: Context, databaseName: String): FinanceDatabase =
             Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .build()
 
         /**
@@ -1218,7 +1411,7 @@ abstract class FinanceDatabase : RoomDatabase() {
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .allowMainThreadQueries()
                 .build()
     }
@@ -1480,5 +1673,57 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_decisions_v2_subjectType_subjectId_decisionKey_active` ON `ledger_decisions_v2` (`subjectType`, `subjectId`, `decisionKey`, `active`)")
         db.execSQL("CREATE TABLE IF NOT EXISTS `ledger_operations_v2` (`operationId` TEXT NOT NULL, `operationKind` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, `origin` TEXT NOT NULL, `beforeJson` TEXT NOT NULL, `afterJson` TEXT NOT NULL, `ruleVersion` TEXT NOT NULL, `status` TEXT NOT NULL, PRIMARY KEY(`operationId`))")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_ledger_operations_v2_createdAtMs` ON `ledger_operations_v2` (`createdAtMs`)")
+    }
+}
+
+/**
+ * 9 -> 10：给既有决定补上**来源**，并新建「重复来源」与「历史重算」两张表。
+ *
+ * - `event_categories.origin` / `event_transfers.origin` / `event_validity.origin`
+ *   一律回填 `LEGACY_UNKNOWN`：升级前的行无法证明是用户亲手点的还是旧规则写下的，
+ *   因此历史重算只把它们列为待确认，**绝不**自动改写；
+ * - `duplicate_source_decisions` 只存幂等的事实：两条不同来源的记录描述的是同一笔钱；
+ * - `historical_reanalysis_runs` 存每一次重算的清单与回滚清单，`operationId` 唯一，
+ *   因此 ACK 丢失后重试是幂等的，回滚按 operationId 一次完成。
+ *
+ * 本迁移不改写任何事件、金额、状态、指纹、关联或用户已确认的值，也不提供破坏性回退。
+ */
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `event_categories` ADD COLUMN `origin` TEXT NOT NULL DEFAULT 'LEGACY_UNKNOWN'",
+        )
+        db.execSQL(
+            "ALTER TABLE `event_transfers` ADD COLUMN `origin` TEXT NOT NULL DEFAULT 'LEGACY_UNKNOWN'",
+        )
+        db.execSQL(
+            "ALTER TABLE `event_validity` ADD COLUMN `origin` TEXT NOT NULL DEFAULT 'LEGACY_UNKNOWN'",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `duplicate_source_decisions` (" +
+                "`decisionId` TEXT NOT NULL, `canonicalEventId` TEXT NOT NULL, " +
+                "`duplicateEventId` TEXT NOT NULL, `reason` TEXT NOT NULL DEFAULT '', " +
+                "`origin` TEXT NOT NULL, `createdAtEpochMs` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`decisionId`))",
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_duplicate_source_decisions_duplicateEventId` " +
+                "ON `duplicate_source_decisions` (`duplicateEventId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_duplicate_source_decisions_canonicalEventId` " +
+                "ON `duplicate_source_decisions` (`canonicalEventId`)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `historical_reanalysis_runs` (" +
+                "`runId` TEXT NOT NULL, `operationId` TEXT NOT NULL, `status` TEXT NOT NULL, " +
+                "`planFingerprint` TEXT NOT NULL, `planJson` TEXT NOT NULL, `undoJson` TEXT NOT NULL, " +
+                "`createdAtEpochMs` INTEGER NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`runId`))",
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_historical_reanalysis_runs_operationId` " +
+                "ON `historical_reanalysis_runs` (`operationId`)",
+        )
     }
 }

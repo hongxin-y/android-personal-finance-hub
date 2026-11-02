@@ -18,6 +18,9 @@ class V08InvalidTransactionRulesTest {
     fun meituanMonthlyPaymentRepaymentIsNotAnInvalidTransaction() {
         // 真实形状：支付宝「美团订单-【美团月付】主动还款2026年5月账单」，
         // 方向支出、状态「交易关闭」、分类「信用借还」。
+        //
+        // v0.14（规格 §3.2 陷阱一）：判据是**商品说明里的还款语义**，不是「信用借还」这个大类；
+        // 所以同一笔把商品说明换成普通订单后，它就回到「关闭待核对」，不再被白名单挡住。
         val candidate = InvalidTransactionRules.isCandidate(
             direction = "OUT",
             status = "交易关闭",
@@ -28,6 +31,23 @@ class V08InvalidTransactionRulesTest {
             sourceCategory = "信用借还",
         )
         assertFalse("还款流水不应被判为无效交易", candidate)
+    }
+
+    @Test
+    fun theCreditBorrowCategoryAloneIsNotPaymentEvidence() {
+        // 规格 §3.2：`信用借还` 是支付宝的大类名称，单独出现不能证明这笔钱真的动过。
+        // 真实的美团 ¥2,596.52 取消单就长这样：交易关闭 + 大类「信用借还」+ 用户确认未扣款。
+        assertTrue(
+            "只有大类「信用借还」、没有还款语义的关闭单只能进入待核对，不能当成真实付款",
+            InvalidTransactionRules.isCandidate(
+                direction = "OUT",
+                status = "交易关闭",
+                merchant = "美团金融",
+                product = "美团订单-2026年5月1日",
+                transactionType = "即时到账交易",
+                sourceCategory = "信用借还",
+            ),
+        )
     }
 
     @Test
@@ -111,13 +131,13 @@ class V08InvalidTransactionRulesTest {
     @Test
     fun repaymentRowWithRefundIsStillLeftAlone() {
         // 还款 + 退款：前面已经有退款语义挡住，这里再确认两条规则叠加也不会误判。
+        // v0.14：还款语义来自商品说明，不再依赖分类「信用借还」。
         assertFalse(
             InvalidTransactionRules.isCandidate(
                 direction = "OUT",
                 status = "交易关闭",
                 merchant = "美团金融",
                 product = "美团订单-【美团月付】主动还款2026年5月账单",
-                sourceCategory = "信用借还",
             ),
         )
     }

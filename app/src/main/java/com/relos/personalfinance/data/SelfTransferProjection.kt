@@ -43,7 +43,12 @@ enum class SelfTransferSource {
 data class SelfTransferStatus(
     val manual: SelfTransferDecision? = null,
     val autoReason: String? = null,
+    /** v0.13.33：手动决定的写入来源（[DeterminationOrigin]）；null = 没有手动决定。 */
+    val origin: DeterminationOrigin? = null,
 ) {
+    /** 手动决定来自升级前的旧数据（无法证明是用户亲手决定）：历史重算默认保护。 */
+    val historical: Boolean get() = manual != null && origin == DeterminationOrigin.LEGACY_UNKNOWN
+
     /** 语义来源：手动决定优先于自动语义。 */
     val source: SelfTransferSource
         get() = when {
@@ -135,7 +140,7 @@ object SelfTransferProjection {
         note = event.note,
         sourceCategory = event.sourceCategory,
         paymentMethod = event.paymentMethod,
-    )
+    ).withDecisionOrigin(event.selfTransferOrigin)
 
     fun of(row: TransactionSummaryRow): SelfTransferStatus = of(
         transactionType = row.transactionType,
@@ -146,7 +151,21 @@ object SelfTransferProjection {
         note = row.note,
         sourceCategory = row.sourceCategory,
         paymentMethod = row.paymentMethod,
-    )
+    ).withDecisionOrigin(row.selfTransferOrigin)
+
+    /**
+     * v0.13.33：把「决定的写入来源」带进语义投影。
+     *
+     * - 没有手动决定 → 原样返回；
+     * - 历史遗留（来源缺失或 `LEGACY_UNKNOWN`）→ 原样返回，但 [SelfTransferStatus.historical] 为 true，
+     *   历史重算只能把它列为待确认，**不得**自动改写成其它值；
+     * - 只有新代码明确写入 `AUTO` 的决定才允许被规则重算替换（见历史重算的 SELF_TRANSFER_RULE 模块）。
+     */
+    fun SelfTransferStatus.withDecisionOrigin(origin: String?): SelfTransferStatus {
+        val manual = manual ?: return this
+        val resolved = DeterminationOrigin.fromIdOrLegacy(origin)
+        return copy(origin = resolved)
+    }
 
     /**
      * 这条记录在当前口径下是否被「排除本人互转」排除（只有勾选时可能为 true）。

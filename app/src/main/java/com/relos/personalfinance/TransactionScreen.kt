@@ -213,17 +213,17 @@ internal fun TransactionsScreen(
     stats: TransactionSummary? = null,
     statsLoading: Boolean = false,
     /**
-     * 旧布尔入口（只读兼容，默认关闭）。
+     * 旧布尔入口（**只读**兼容，默认关闭）。
      *
      * v0.13 起显示规则只由 [viewOptions] 决定，这两个布尔仅在没有传入 viewOptions 的老调用点
      * 上折算成 HIDE / NET_FOLD 用于显示；界面切换**不会**再回调它们（否则「仅看 / 仅退款」
      * 会被 false 覆盖成「全部 / 原始行」，见用户反馈的两个 bug）。默认值必须是 false：
      * 若默认 true，任何只传默认参数的调用方都会平白无故进入「排除本人互转」。
+     * v0.14（规格 §2.2）：对应的 `onExcludeSelfTransfers` / `onExcludeReconciledRefunds`
+     * 写回调**已删除** —— 业务写操作只能走 [onViewOptions]，留着空回调只会让「点了没反应」复发。
      */
     excludeSelfTransfers: Boolean = false,
-    onExcludeSelfTransfers: (Boolean) -> Unit = {},
     excludeReconciledRefunds: Boolean = false,
-    onExcludeReconciledRefunds: (Boolean) -> Unit = {},
     onSelfTransfer: (EventWithProvenance) -> Unit = {},
     summaryMode: SummaryMode = SummaryMode.PERSONAL,
     onSummaryMode: (SummaryMode) -> Unit = {},
@@ -243,8 +243,8 @@ internal fun TransactionsScreen(
      * 「仅看本人互转 / 排除本人互转 / 排除已匹配退款」布尔，因此不可能出现
      * 「只看 A 又同时排除 A」这种结果必然为空的自相矛盾状态。
      */
-    viewOptions: LedgerViewOptions = LedgerViewOptions.DEFAULT,
-    onViewOptions: (LedgerViewOptions) -> Unit = {},
+    viewOptions: LedgerViewOptions,
+    onViewOptions: (LedgerViewOptions) -> Unit,
     /** 后台修复/复查诊断详情：首屏只显示一行摘要，详情按需展开（审计 L-09 / L-04）。 */
     diagnosticDetail: String? = null,
     /** v0.13.2：金额守恒的多分类拆分；交易行据此显示多个分类标签而不是原始分类。 */
@@ -274,8 +274,8 @@ internal fun TransactionsScreen(
     // 显示规则隐藏的条数：SQL 判定 + 自定义规则补充扣除（审计 P0-10 / P0-01）。
     val hiddenByDisplayRule = (feed.allMatchingCount - feed.matchingCount).coerceAtLeast(0) + feed.customRuleHiddenCount
     // 审计 P0-01：切换显示规则只改「一个」来源（viewOptions）。
-    // 这里**绝对不能**再用 `onExcludeSelfTransfers(..)` / `onExcludeReconciledRefunds(..)`
-    // 这类布尔回调去「顺手同步」，因为它们无法表达第三个状态：
+    // 这里**绝对不能**再用旧布尔回调（onExcludeSelfTransfers / onExcludeReconciledRefunds，已删除）
+    // 这类回调去「顺手同步」，因为它们无法表达第三个状态：
     // 选「仅看 / 仅退款」后回调会把 false 解释成「显示全部 / 原始行」，刚选的三态立刻被冲掉
     // （用户反馈的两个 bug 都源于此）。旧布尔参数因此只作为「只读兼容入口」保留。
     fun applySelfTransfer(next: SelfTransferVisibility) {
@@ -871,7 +871,7 @@ internal fun VisibilityRulesRow(
     options: LedgerViewOptions,
     onSelfTransfer: (SelfTransferVisibility) -> Unit,
     onRefund: (RefundVisibility) -> Unit,
-    onValidity: (ValidityVisibility) -> Unit = {},
+    onValidity: (ValidityVisibility) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(

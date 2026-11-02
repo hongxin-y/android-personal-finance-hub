@@ -58,7 +58,7 @@ class TransactionUiTest {
 
     @Test
     fun summaryCanBePulledUpAndExpandedWithoutLosingItsAmounts() {
-        compose.setContent { FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, stats = sampleSummary()) } }
+        compose.setContent { FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {}, stats = sampleSummary()) } }
         compose.onNodeWithContentDescription("收起统计与筛选").assertIsDisplayed()
         saveScreenshot("summary-expanded.png")
         compose.onNodeWithTag("transaction-list").performTouchInput { swipeUp() }
@@ -82,7 +82,7 @@ class TransactionUiTest {
     @Test
     fun scrollingTheListCollapsesAndReturningToTopRestoresTitleAndFilters() {
         compose.setContent {
-            FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, stats = sampleSummary(income = "120.00")) }
+            FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {}, stats = sampleSummary(income = "120.00")) }
         }
         // 展开态：完整标题、筛选、收入金额与滚动提示都在。
         compose.onNodeWithTag("summary-card-expanded").assertIsDisplayed()
@@ -116,7 +116,7 @@ class TransactionUiTest {
     @Test
     fun cardToggleRemainsAvailableAsAccessibilitySupplement() {
         compose.setContent {
-            FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, stats = sampleSummary()) }
+            FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {}, stats = sampleSummary()) }
         }
         compose.onNodeWithTag("summary-collapse-toggle").assertIsDisplayed()
         compose.onNodeWithTag("summary-collapse-toggle").performClick()
@@ -128,7 +128,7 @@ class TransactionUiTest {
     @Test
     fun merchantAndPurposeAreVisibleAndSpreadsheetDiagnosticsAreAbsent() {
         compose.setContent {
-            FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, stats = sampleSummary()) }
+            FinanceTheme { TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {}, stats = sampleSummary()) }
         }
         compose.onNodeWithText("示例咖啡店").assertIsDisplayed()
         compose.onNodeWithText("拿铁咖啡").assertIsDisplayed()
@@ -144,7 +144,7 @@ class TransactionUiTest {
         var selected: TransactionCategory? = TransactionCategory.OTHER
         compose.setContent {
             FinanceTheme {
-                TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, { edit = it }, {})
+                TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, { edit = it }, {}, viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {})
                 edit?.let { event -> CategoryPickerSheet(event, { edit = null }) { selected = it; edit = null } }
             }
         }
@@ -183,7 +183,7 @@ class TransactionUiTest {
     fun searchAndMonthSelectionPassTheUsersFilters() {
         var filters by mutableStateOf(TransactionFilters())
         compose.setContent {
-            FinanceTheme { TransactionsScreen(sampleFeed(), filters, false, null, { filters = it }, {}, {}, {}, {}) }
+            FinanceTheme { TransactionsScreen(sampleFeed(), filters, false, null, { filters = it }, {}, {}, {}, {}, viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {}) }
         }
         compose.onNodeWithContentDescription("搜索交易").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("拿铁")
@@ -202,7 +202,7 @@ class TransactionUiTest {
             FinanceTheme {
                 textLuminance = LocalContentColor.current.luminance()
                 backgroundLuminance = MaterialTheme.colorScheme.background.luminance()
-                TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, stats = sampleSummary())
+                TransactionsScreen(sampleFeed(), TransactionFilters(), false, null, {}, {}, {}, {}, {}, viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {}, stats = sampleSummary())
             }
         }
         compose.onNodeWithText("示例咖啡店").assertIsDisplayed()
@@ -284,6 +284,7 @@ class TransactionUiTest {
             FinanceTheme {
                 TransactionsScreen(
                     feed, TransactionFilters(), false, null, {}, {}, {}, {}, {},
+                    viewOptions = LedgerViewOptions.DEFAULT, onViewOptions = {},
                     stats = sampleSummary(), customCategories = listOf(custom),
                     splitsByEvent = mapOf(event.eventId to parts),
                 )
@@ -399,6 +400,8 @@ class TransactionUiTest {
                     onEvent = {},
                     onCategory = {},
                     onLoadMore = { loadMoreCalls++ },
+                    viewOptions = LedgerViewOptions.DEFAULT,
+                    onViewOptions = {},
                     stats = null,
                 )
             }

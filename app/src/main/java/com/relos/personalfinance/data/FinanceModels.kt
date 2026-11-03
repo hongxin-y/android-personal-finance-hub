@@ -158,6 +158,13 @@ data class EventCategoryEntity(
     val updatedAtEpochMs: Long,
     /** v0.13.33：分类决定的来源（`MANUAL` / `AUTO` / `LEGACY_UNKNOWN`）。 */
     val origin: String = DeterminationOrigin.MANUAL.name,
+    /**
+     * v0.14（规格 §5.3）：写下这条决定时使用的规则版本；手动决定为空串。
+     *
+     * 历史重算要能回答「这条是旧规则算的、还是用户自己点的」：只有 `AUTO` 且
+     * 规则版本过期的记录才可能被重新计算，`MANUAL` / `LEGACY_UNKNOWN` 一律只列建议。
+     */
+    val ruleVersion: String = "",
 )
 
 /**
@@ -179,6 +186,8 @@ data class EventTransferEntity(
     val updatedAtEpochMs: Long,
     /** v0.13.33：决定来源，见 [EventValidityEntity.origin]。 */
     val origin: String = DeterminationOrigin.LEGACY_UNKNOWN.name,
+    /** v0.14（规格 §5.3）：写下这条决定时的规则版本；手动决定为空串。 */
+    val ruleVersion: String = "",
 )
 
 /**
@@ -207,6 +216,8 @@ data class EventValidityEntity(
      * 一律标成 `LEGACY_UNKNOWN`（默认保护，历史重算不得自动覆盖）；新写入由仓库显式给出。
      */
     val origin: String = DeterminationOrigin.LEGACY_UNKNOWN.name,
+    /** v0.14（规格 §5.3）：写下这条决定时的规则版本；手动决定为空串。 */
+    val ruleVersion: String = "",
 )
 
 /**

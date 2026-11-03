@@ -103,6 +103,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
 import java.math.BigDecimal
@@ -267,6 +269,22 @@ data class MaintenanceRecord(
     val detail: String,
 )
 
+/**
+ * 规格 §4.2：只读诊断导出的**可查看结果**。
+ *
+ * 应用没有配置 `FileProvider`，因此不能直接把文件「分享」出去；改为把内容与路径放进状态，
+ * 界面提供「查看内容 / 复制路径」，用户能自己带走证据（不上传任何服务器）。
+ *
+ * @param path 导出文件绝对路径（应用私有缓存目录，用户可随时清理）
+ * @param count 导出条数
+ * @param payload 已脱敏的 JSON 原文
+ */
+data class ProvenanceExport(
+    val path: String,
+    val count: Int,
+    val payload: String,
+)
+
 /** 给整个数据库快照加上模式，切换时不展示另一数据库缓存的数据。 */
 data class LedgerSnapshot(
     val demoMode: Boolean = false,
@@ -317,7 +335,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val recordExplanation: StateFlow<RecordExplanationState?> = _recordExplanation.asStateFlow()
 
     /** 审计 U-16：维护与诊断记录（本次运行内最近 20 条，按时间倒序）。 */
-    private val _maintenanceLog = MutableStateFlow<List<MaintenanceRecord>>(emptyList())
+    private val _maintenanceLog = MutableStateFlow(loadMaintenanceLog())
+
+    /** 规格 §4.2：最近一次只读诊断导出的可查看结果；null = 本次没有导出。 */
+    private val _provenanceExport = MutableStateFlow<ProvenanceExport?>(null)
+    val provenanceExport: StateFlow<ProvenanceExport?> = _provenanceExport.asStateFlow()
+
+    fun dismissProvenanceExport() {
+        _provenanceExport.value = null
+    }
     val maintenanceLog: StateFlow<List<MaintenanceRecord>> = _maintenanceLog.asStateFlow()
 
     /** v0.14 历史账单重算（规格 §5）：预览计划、勾选、执行结果。 */
@@ -340,16 +366,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _transactionEdit = MutableStateFlow<EditResult>(EditResult.Idle)
     val transactionEdit: StateFlow<EditResult> = _transactionEdit.asStateFlow()
     private val summaryPreferences = application.getSharedPreferences("summary_preferences", android.content.Context.MODE_PRIVATE)
+    /** 规格 §2.4/U08：测试要断言「界面选择真的写进了偏好」，必须拿到 ViewModel 自己那一份。 */
+    internal fun viewOptionsPreferencesForTest(): android.content.SharedPreferences = summaryPreferences
+
     private val merchantAliasPreferences = application.getSharedPreferences("merchant_aliases", android.content.Context.MODE_PRIVATE)
     private val autoRulePreferences = application.getSharedPreferences("auto_rules", android.content.Context.MODE_PRIVATE)
+
+    /** 规格 §5.6：维护记录永久保留（重启后仍能在「数据维护与诊断」里回看）。 */
+    private val maintenancePreferences = application.getSharedPreferences("maintenance_log", android.content.Context.MODE_PRIVATE)
     private val categoryPreferences = application.getSharedPreferences("custom_categories", android.content.Context.MODE_PRIVATE)
     private val reconciliationRulePreferences = application.getSharedPreferences("reconciliation_rules", android.content.Context.MODE_PRIVATE)
     private val merchantCategoryPreferences = application.getSharedPreferences(MerchantCategoryRules.PREFERENCES_NAME, android.content.Context.MODE_PRIVATE)
     private val enrichingModes = mutableSetOf<Boolean>()
 
     private companion object {
+
         /** 账单列表每次「继续加载」的步长。 */
         const val TRANSACTION_PAGE_SIZE = 200
+
+        /** 规格 §5.6：永久维护记录保留的条数上限（按时间倒序，超出丢掉最旧的）。 */
+        const val MAINTENANCE_LOG_LIMIT = 100
+        const val MAINTENANCE_LOG_KEY = "records"
 
         /**
          * 列表上限。
@@ -2533,7 +2570,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _reanalysisBusy.value = true
         viewModelScope.launch {
             try {
-                val result = reanalysisRepository.apply(plan, selected)
+                // 规格 §5.2：走契约签名 apply(planId, approvedChangeIds) ——
+                // 仓库只认自己预览出来并登记过的计划，界面无法伪造/裁剪清单。
+                val result = reanalysisRepository.apply(plan.planId, selected)
                 _reanalysisResult.value = result
                 _reanalysisPlan.value = null
                 _reanalysisSelection.value = emptySet()
@@ -2611,8 +2650,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val file = File(directory, "source-provenance.json")
                     file.writeText(payload)
-                    file to items.size
+                    Triple(file, items.size, payload)
                 }
+                // 规格 §4.2：导出结果必须**用户能拿到**。应用没有配置 FileProvider，
+                // 因此把文件路径与内容放进状态，界面据此提供「复制路径 / 查看内容」，
+                // 用户可以直接贴到聊天或邮件里，而不必依赖 adb 或文件管理器。
+                _provenanceExport.value = ProvenanceExport(
+                    path = written.first.absolutePath,
+                    count = written.second,
+                    payload = written.third,
+                )
                 recordMaintenance(
                     "源记录溯源",
                     "已导出 ${written.second} 条${if (month.isNullOrBlank()) "（最近）" else "（$month）"}到 ${written.first.name}",
@@ -2624,10 +2671,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 记录一次维护动作，并**永久保留**（规格 §5.6「永久保留、不再重启即丢」）。
+     *
+     * 写入 SharedPreferences（JSON 数组），启动时由 [loadMaintenanceLog] 读回；
+     * 只保留最近 [MAINTENANCE_LOG_LIMIT] 条，避免无限增长，但不随进程退出清空。
+     */
     private fun recordMaintenance(title: String, detail: String) {
+        val record = MaintenanceRecord(System.currentTimeMillis(), title, detail)
         val records: List<MaintenanceRecord> = _maintenanceLog.value
-        _maintenanceLog.value = (listOf(MaintenanceRecord(System.currentTimeMillis(), title, detail)) + records).take(20)
+        val next = (listOf(record) + records).take(MAINTENANCE_LOG_LIMIT)
+        _maintenanceLog.value = next
+        persistMaintenanceLog(next)
     }
+
+    private fun persistMaintenanceLog(records: List<MaintenanceRecord>) {
+        runCatching {
+            val array = JSONArray()
+            records.forEach { record ->
+                array.put(
+                    JSONObject()
+                        .put("at", record.atEpochMs)
+                        .put("title", record.title)
+                        .put("detail", record.detail),
+                )
+            }
+            maintenancePreferences.edit().putString(MAINTENANCE_LOG_KEY, array.toString()).apply()
+        }
+    }
+
+    /** 启动时读回永久维护记录（解析失败视为没有记录，不影响任何业务数据）。 */
+    private fun loadMaintenanceLog(): List<MaintenanceRecord> = runCatching {
+        val raw = maintenancePreferences.getString(MAINTENANCE_LOG_KEY, null) ?: return emptyList()
+        val array = JSONArray(raw)
+        (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            MaintenanceRecord(
+                atEpochMs = item.optLong("at"),
+                title = item.optString("title"),
+                detail = item.optString("detail"),
+            )
+        }.take(MAINTENANCE_LOG_LIMIT)
+    }.getOrDefault(emptyList())
 
     /**
      * 审计 L-09：补全结果是一段说明，不是常驻横幅 —— 用户可以主动收起，

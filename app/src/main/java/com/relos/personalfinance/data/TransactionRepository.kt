@@ -381,6 +381,10 @@ class TransactionRepository(
                         decision = InvalidTransactionDecision.INVALID.name,
                         reason = "状态「${row.status.trim()}」且没有匹配到退款",
                         updatedAtEpochMs = now,
+                        // 一键识别是**规则**写下的决定，记下规则版本：规则变严/变宽之后，
+                        // 历史重算才能区分「旧规则误判」和「用户自己点的」。
+                        origin = DeterminationOrigin.AUTO.name,
+                        ruleVersion = InvalidTransactionRules.RULE_VERSION,
                     ),
                 )
                 marked++

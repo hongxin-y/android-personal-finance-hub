@@ -263,11 +263,18 @@ object StatisticsCalculator {
             val row = rows[index]
             if (index % CANCELLATION_CHECK_INTERVAL == 0) checkCancellation()
             val relevant = (refundsByParent[row.eventId].orEmpty() + refundsBySecondary[row.eventId].orEmpty()).distinct()
+            // v0.13.33（规格 §6）：图表与顶部汇总卡必须走同一套资金事实投影，
+            // 否则「无效/未扣款」的记录在汇总里是 0、在按天/分类/商户图里仍有金额。
+            val eventEvidence = TransactionSummaryCalculator.evidenceSnapshotOf(
+                row = row,
+                refundParentEventIds = if (refundsByParent[row.eventId].orEmpty().isNotEmpty()) listOf(row.eventId) else emptyList(),
+            )
             val one = TransactionSummaryCalculator.calculate(
                 rows = listOf(row),
                 excludeSelfTransfers = excludeSelfTransfers,
                 refunds = relevant,
                 mode = mode,
+                evidenceOf = { eventEvidence },
             )
             if (one.excludedSelfTransferCount > 0) {
                 val eligible = StatementFlowEligibility.evaluate(row)

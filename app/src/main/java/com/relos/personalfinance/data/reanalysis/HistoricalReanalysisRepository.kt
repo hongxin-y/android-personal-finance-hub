@@ -13,6 +13,7 @@ import com.relos.personalfinance.data.InvalidTransactionRules
 import com.relos.personalfinance.data.ledger.PostingTruth
 import com.relos.personalfinance.data.PostingFactResolver
 import com.relos.personalfinance.data.InvalidTransactionDecision
+import com.relos.personalfinance.data.SelfTransferDecision
 import com.relos.personalfinance.data.SummaryMode
 import com.relos.personalfinance.data.TransactionSummary
 import com.relos.personalfinance.data.TransactionSummaryCalculator
@@ -20,6 +21,9 @@ import com.relos.personalfinance.data.TransactionSummaryRow
 import com.relos.personalfinance.data.DecisionSnapshot
 import com.relos.personalfinance.data.EvidenceSnapshot
 import com.relos.personalfinance.data.ledger.HistoricalReanalysisRunEntity
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -55,11 +59,25 @@ class HistoricalReanalysisRepository(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
 
+    /**
+     * 已预览过的计划（规格 §5.2 `apply(planId, …)` 的查找表）。
+     *
+     * 只保存少量最近计划：计划本身就是「用户当时看到的清单」，不需要持久化 ——
+     * 重启后必须重新预览（也有利于强制用户重新确认）。写入前仍会校验库指纹。
+     */
+    private val registeredPlans = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, ReanalysisPlan>(16, 0.75f, false) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ReanalysisPlan>?): Boolean =
+                size > MAX_REGISTERED_PLANS
+        },
+    )
+
     // ------------------------------------------------------------------ 预览
 
     /** 只读扫描并生成差异清单。不写库、不备份、不改任何决定。 */
     suspend fun preview(request: ReanalysisRequest): ReanalysisPlan = withContext(Dispatchers.IO) {
         val errors = mutableListOf<String>()
+        var skippedSources = 0
         val revision = sourceRevision()
         val rows = scanRows(request, errors)
         val changes = ArrayList<ReanalysisChange>()
@@ -73,12 +91,38 @@ class HistoricalReanalysisRepository(
         if (ReanalysisModule.DUPLICATE_SOURCE_SCAN in request.modules) {
             changes += duplicateSourceSuggestions(rows)
         }
+        // 规格 §5.4：本人互转规则也只对**自动来源**的决定重算，人工决定只列建议。
+        if (ReanalysisModule.SELF_TRANSFER_RULE in request.modules) {
+            changes += selfTransferChanges(rows)
+        }
         if (ReanalysisModule.SOURCE_REPARSE in request.modules ||
             ReanalysisModule.DATE_DIRECTION_METADATA in request.modules
         ) {
             // 重新解析与元数据修复沿用现有的补全入口（`enrichStoredTransactions()`），
             // 那是按源文件 sha256 校验后的逐行改写，不在本仓库里重复实现一份。
-            // 这里只把「有多少记录可能需要复核来源」说清楚，绝不猜字段。
+            // 规格 §5.4 / R03：**源文件不在或哈希不符时必须明确记为 SKIPPED_SOURCE_UNAVAILABLE**，
+            // 不能以「修复 0 条」掩盖问题。这里只读校验，不改任何数据。
+            val sourceReport = verifySources(rows)
+            skippedSources = sourceReport.unavailable.size
+            if (sourceReport.unavailable.isNotEmpty()) {
+                changes += ReanalysisChange(
+                    changeId = changeId("SKIPPED_SOURCE", sourceReport.unavailable.sorted()),
+                    eventIds = emptyList(),
+                    changeKind = "SKIPPED_SOURCE_UNAVAILABLE",
+                    beforeJson = JSONObject()
+                        .put("unavailableDocuments", JSONArray(sourceReport.unavailable.sorted()))
+                        .put("events", sourceReport.unavailableEvents)
+                        .toString(),
+                    proposedAfterJson = JSONObject()
+                        .put("action", "REIMPORT_OR_REPAIR_SOURCE_FILE")
+                        .toString(),
+                    reasonCodes = listOf("SOURCE_FILE_UNAVAILABLE_OR_HASH_MISMATCH"),
+                    origin = DeterminationOrigin.LEGACY_UNKNOWN.name,
+                    conflict = false,
+                    requiresHumanApproval = true,
+                    tier = ReanalysisTier.BLOCKED,
+                )
+            }
             val unresolved = rows.count { (it.quality != "OK" || it.occurredAtText.isBlank()) }
             if (unresolved > 0) {
                 changes += ReanalysisChange(
@@ -108,7 +152,7 @@ class HistoricalReanalysisRepository(
                 append('|').append(revision)
             },
         ).take(16)
-        ReanalysisPlan(
+        val plan = ReanalysisPlan(
             planId = planId,
             sourceDbRevision = revision,
             policyVersion = request.policyVersion,
@@ -118,9 +162,13 @@ class HistoricalReanalysisRepository(
             summaryAfterPreview = after,
             scannedEvents = rows.size,
             scannedDocuments = documentCountOf(rows),
-            skippedSources = 0,
+            skippedSources = skippedSources,
             errors = errors,
         )
+        // 规格 §5.2：`apply(planId, …)` 只接受通过本仓库预览出来的计划。
+        // 只保留最近几个（用户可能反复预览），避免无限增长。
+        registeredPlans[planId] = plan
+        plan
     }
 
     /**
@@ -167,6 +215,61 @@ class HistoricalReanalysisRepository(
                 (request.dateStart.isNullOrBlank() || row.occurredAtText >= request.dateStart) &&
                 (request.dateEnd.isNullOrBlank() || row.occurredAtText <= request.dateEnd + "\uFFFF")
         }
+    }
+
+    /**
+     * 只读校验源文件（规格 §5.4 / R03「源文件缺失 / sha256 不符 → SKIPPED_SOURCE_UNAVAILABLE」）。
+     *
+     * 只核对两件事：文件还在不在、内容哈希是否仍是导入时的哈希。
+     * 任何一步不成立都**只记录、不猜测**：这些记录永远不会被自动重算，
+     * 用户必须先重新导入或修复源文件。
+     */
+    private suspend fun verifySources(rows: List<TransactionSummaryRow>): SourceReport {
+        if (rows.isEmpty()) return SourceReport(emptyList(), 0)
+        val documentIds = LinkedHashSet<String>()
+        rows.map { it.eventId }.chunked(400).forEach { chunk ->
+            runCatching { dao.eventDocumentIdsOf(chunk) }.getOrDefault(emptyList())
+                .mapNotNullTo(documentIds) { it.documentId }
+        }
+        val unavailable = ArrayList<String>()
+        documentIds.forEach { documentId ->
+            val document = runCatching { dao.documentById(documentId) }.getOrNull()
+            if (document == null) {
+                unavailable += documentId
+                return@forEach
+            }
+            val file = File(document.localPath)
+            val readable = file.isFile && file.length() > 0
+            if (!readable) {
+                unavailable += documentId
+                return@forEach
+            }
+            // 哈希校验失败同样视为「源不可复核」：内容变了就不能拿它推断任何字段。
+            val actual = runCatching { sha256OfFile(file) }.getOrNull()
+            if (actual == null || !actual.equals(document.sha256, ignoreCase = true)) {
+                unavailable += documentId
+            }
+        }
+        return SourceReport(unavailable, documentIds.size)
+    }
+
+    private fun sha256OfFile(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** 源文件校验结果：不可复核的文档 ID 与本次核对过的文档总数。 */
+    private class SourceReport(val unavailable: List<String>, val checked: Int) {
+        /** 受影响的事件数（用于报告文案）。 */
+        val unavailableEvents: Int get() = unavailable.size
     }
 
     /** 扫描范围内涉及的源文档数（汇总行不含 documentId，按批补查）。 */
@@ -317,6 +420,55 @@ class HistoricalReanalysisRepository(
         return changes
     }
 
+    /**
+     * 本人互转规则重算（规格 §3.2 陷阱一 / §5.4 `SELF_TRANSFER_RULE`）。
+     *
+     * 只处理**已经存在手动决定**的行，且只对来源为 `AUTO` 的决定提议改动：
+     * 用户亲手点的 `SELF` / `NOT_SELF`（`MANUAL`）和升级前来源不明的决定
+     * （`LEGACY_UNKNOWN`）一律只列成 `REVIEW_REQUIRED` 建议，必须逐项勾选。
+     *
+     * 典型场景：旧版 `self-credit-card-repay` 正则里含 `信用借还`，把支付宝的
+     * 「美团金融 · 信用借还 · 交易关闭」记成了本人互转。收紧规则后重算可以发现
+     * 「这条已经不是本人互转了」，但**绝不**自己改库。
+     */
+    private suspend fun selfTransferChanges(rows: List<TransactionSummaryRow>): List<ReanalysisChange> {
+        val transfers = rows.map { it.eventId }.chunked(400).flatMap { chunk ->
+            runCatching { dao.eventTransfersOf(chunk) }.getOrDefault(emptyList())
+        }.associateBy { it.eventId }
+        if (transfers.isEmpty()) return emptyList()
+        val changes = ArrayList<ReanalysisChange>()
+        rows.forEach { row ->
+            val transfer = transfers[row.eventId] ?: return@forEach
+            val manual = SelfTransferDecision.fromIdOrNull(transfer.decision) ?: return@forEach
+            // 规则重算只可能把「自动判成 SELF」的旧决定改回 NOT_SELF：
+            // 反过来（自动判成 NOT_SELF → SELF）从来不是规则写下的，不做推测。
+            if (manual != SelfTransferDecision.SELF) return@forEach
+            val status = com.relos.personalfinance.data.SelfTransferProjection.of(row)
+            if (status.autoReason != null) return@forEach
+            val origin = DeterminationOrigin.fromIdOrLegacy(transfer.origin)
+            changes += ReanalysisChange(
+                changeId = changeId("SELF_TRANSFER_RULE", listOf(row.eventId)),
+                eventIds = listOf(row.eventId),
+                changeKind = "SELF_TRANSFER_TO_NOT_SELF",
+                beforeJson = JSONObject()
+                    .put("decision", manual.name)
+                    .put("origin", transfer.origin)
+                    .put("ruleVersion", transfer.ruleVersion)
+                    .toString(),
+                proposedAfterJson = JSONObject()
+                    .put("decision", SelfTransferDecision.NOT_SELF.name)
+                    .put("origin", DeterminationOrigin.AUTO.name)
+                    .toString(),
+                reasonCodes = listOf("RULE_NO_LONGER_MATCHES_SELF_TRANSFER"),
+                origin = origin.name,
+                conflict = origin != DeterminationOrigin.AUTO,
+                requiresHumanApproval = true,
+                tier = ReanalysisTier.REVIEW_REQUIRED,
+            )
+        }
+        return changes
+    }
+
     private fun personalExpenseDeltaMinor(row: TransactionSummaryRow, staysValid: Boolean): Long {
         val amount = decimalToMinor(row.amountDecimal) ?: return 0
         if (row.direction != "OUT") return 0
@@ -326,14 +478,30 @@ class HistoricalReanalysisRepository(
     // ------------------------------------------------------------------ 应用
 
     /**
-     * 应用用户勾选的项。
+     * 应用用户勾选的项（规格 §5.2 契约签名：`apply(planId, approvedChangeIds)`）。
+     *
+     * 只认**已经通过 [preview] 生成并登记过**的计划：找不到就拒绝执行，避免拿着一个被
+     * 界面改造过（例如手工删掉受保护项）的计划来写库。计划本身是只读快照，
+     * 过期检查在真正写之前还会再做一次（[sourceRevision]）。
+     */
+    suspend fun apply(planId: String, approvedChangeIds: Set<String>): ReanalysisResult {
+        val plan = registeredPlans[planId]
+            ?: throw ReanalysisException("找不到这次预览的计划，请重新扫描。", "UNKNOWN_PLAN")
+        return apply(plan, approvedChangeIds)
+    }
+
+    /**
+     * 应用用户勾选的项（对象重载，仓库内部与测试使用）。
      *
      * 顺序很重要：**先备份，再事务**。备份失败直接中止（[ReanalysisException] `BACKUP_FAILED`），
      * 不允许「没备份也照改」。事务里逐条重新校验（计划过期、事件不存在、决定已变）——
      * 任何一条不满足就把整组标记为冲突跳过，而不是部分写入。
      */
     suspend fun apply(plan: ReanalysisPlan, approvedChangeIds: Set<String>): ReanalysisResult =
-        withContext(Dispatchers.IO) {
+        // 规格 §5.5-3：整体放在 NonCancellable 里，**每批开始前**手工检查取消。
+        // 直接用 withContext(Dispatchers.IO) 的话，协程一旦被取消，这个 lambda 根本不会执行，
+        // 连「这次操作存在过」的登记都写不下来 —— 事后无法追溯、也无法撤销已提交的批次。
+        withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
             if (plan.sourceDbRevision != sourceRevision()) {
                 throw ReanalysisException("数据在预览后发生了变化，请重新扫描。", "STALE_PLAN")
             }
@@ -362,52 +530,95 @@ class HistoricalReanalysisRepository(
             if (backupUri.isBlank()) {
                 throw ReanalysisException("数据库备份失败，已中止本次修复（没有修改任何数据）。", "BACKUP_FAILED")
             }
+            // 规格 §5.5-1 / R08：备份还必须**可恢复**。打不开或完整性检查不过一样中止。
+            backup.verifySnapshot(backupUri)?.let { reason ->
+                throw ReanalysisException(
+                    "数据库备份无法验证，已中止本次修复（没有修改任何数据）：$reason",
+                    "BACKUP_FAILED",
+                )
+            }
 
             val operationId = UUID.randomUUID().toString()
             val beforeHash = snapshotHash()
             var applied = 0
             var skipped = 0
             var conflicts = 0
+            // 规格 §5.5-3：**分批提交**。每一批是一个独立事务，提交后立刻把已完成的条数与
+            // 回滚清单写进运行记录（checkpoint）。这样：
+            // - 大账本不会长时间占着一个事务（断电/被杀进程时只丢当前批）；
+            // - 中途取消仍然是「可撤销的部分完成」，而不是全有或全无；
+            // - 重新进入时能从 checkpoint 看出到底写到了哪一项。
+            // 单批内的失败仍然整批回滚（规格 §5.5-4），不会出现半条改动。
             val undo = JSONArray()
-            try {
-                database.withTransaction {
-                    val nowMs = now()
-                    val run = HistoricalReanalysisRunEntity(
+            var processed = 0
+            // 先登记 RUNNING：这样即使进程在同一毫秒内被杀，也能看到「开始了但没完成」。
+            // 规格 §5.5-3：登记必须在**不可取消**的上下文里完成 —— 否则用户一点取消，
+            // 连「这次操作存在过」都记录不下来，事后无法追溯。
+            withContext(kotlinx.coroutines.NonCancellable) {
+                dao.insertReanalysisRun(
+                    HistoricalReanalysisRunEntity(
                         runId = operationId,
                         operationId = operationId,
-                        status = RUN_STATUS_APPLIED,
+                        status = RUN_STATUS_RUNNING,
                         planFingerprint = plan.planId,
                         planJson = planToJson(plan, approvedChangeIds),
                         undoJson = "[]",
-                        createdAtEpochMs = nowMs,
-                        updatedAtEpochMs = nowMs,
+                        createdAtEpochMs = now(),
+                        updatedAtEpochMs = now(),
+                    ),
+                )
+                // 登记之后再检查一次取消：如果用户在登记期间就点了取消，直接以 ABORTED 结束。
+                if (!currentCoroutineContext().isActive) {
+                    dao.updateReanalysisRun(operationId, RUN_STATUS_ABORTED, "[]", now())
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            try {
+                while (processed < selected.size) {
+                    // 协作取消：每次进入新批次前检查一次（取消不会破坏已经提交的批次）。
+                    currentCoroutineContext().ensureActive()
+                    val batch = selected.subList(
+                        processed,
+                        minOf(selected.size, processed + ReanalysisPolicy.APPLY_BATCH_SIZE),
                     )
-                    dao.insertReanalysisRun(run)
-                    selected.forEach { change ->
-                        val written = applyChange(change, undo)
-                        when (written) {
-                            Applied.APPLIED -> applied++
-                            Applied.SKIPPED -> skipped++
-                            Applied.CONFLICT -> conflicts++
+                    database.withTransaction {
+                        batch.forEach { change ->
+                            when (applyChange(change, undo)) {
+                                Applied.APPLIED -> applied++
+                                Applied.SKIPPED -> skipped++
+                                Applied.CONFLICT -> conflicts++
+                            }
                         }
+                        processed += batch.size
+                        // checkpoint：状态仍然是 RUNNING，但已写入的部分立即可见、可撤销。
+                        dao.updateReanalysisRun(operationId, RUN_STATUS_RUNNING, undo.toString(), now())
                     }
+                }
+                database.withTransaction {
                     dao.updateReanalysisRun(operationId, RUN_STATUS_APPLIED, undo.toString(), now())
                 }
             } catch (error: kotlinx.coroutines.CancellationException) {
                 withContext(kotlinx.coroutines.NonCancellable) {
-                    // 事务已经回滚；备份保留供人工核对，运行记录标记为未完成。
+                    // 已提交的批次保留，并把它们标成「部分完成」：用户能看到做了什么、也能撤销。
                     runCatching {
-                        dao.insertReanalysisRun(
-                            HistoricalReanalysisRunEntity(
-                                runId = operationId,
-                                operationId = operationId,
-                                status = RUN_STATUS_ABORTED,
-                                planFingerprint = plan.planId,
-                                planJson = planToJson(plan, approvedChangeIds),
-                                undoJson = "[]",
-                                createdAtEpochMs = now(),
-                                updatedAtEpochMs = now(),
-                            ),
+                        dao.updateReanalysisRun(
+                            operationId,
+                            if (applied + skipped + conflicts > 0) RUN_STATUS_PARTIAL else RUN_STATUS_ABORTED,
+                            undo.toString(),
+                            now(),
+                        )
+                    }
+                }
+                throw error
+            } catch (error: Exception) {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    // 某一批失败：这一批已回滚，之前已提交的批次仍然保留 → 部分完成。
+                    runCatching {
+                        dao.updateReanalysisRun(
+                            operationId,
+                            if (applied + skipped + conflicts > 0) RUN_STATUS_PARTIAL else RUN_STATUS_ABORTED,
+                            undo.toString(),
+                            now(),
                         )
                     }
                 }
@@ -489,6 +700,37 @@ class HistoricalReanalysisRepository(
                 undo.put(previousUndo)
                 Applied.APPLIED
             }
+            "SELF_TRANSFER_TO_NOT_SELF" -> {
+                val eventId = change.eventIds.firstOrNull() ?: return Applied.SKIPPED
+                if (dao.eventExists(eventId) == 0) return Applied.CONFLICT
+                val previous = dao.eventTransfersOf(listOf(eventId)).firstOrNull()
+                // 预览之后用户又改过这笔互转决定 → 冲突，绝不覆盖新的手动决定。
+                if (previous == null || previous.decision != SelfTransferDecision.SELF.name) {
+                    return Applied.CONFLICT
+                }
+                val writtenAt = now()
+                dao.upsertEventTransfers(
+                    listOf(
+                        EventTransferEntity(
+                            eventId = eventId,
+                            decision = SelfTransferDecision.NOT_SELF.name,
+                            updatedAtEpochMs = writtenAt,
+                            origin = DeterminationOrigin.AUTO.name,
+                            ruleVersion = InvalidTransactionRules.RULE_VERSION,
+                        ),
+                    ),
+                )
+                undo.put(
+                    JSONObject()
+                        .put("kind", UNDO_TRANSFER)
+                        .put("eventId", eventId)
+                        .put("decision", previous.decision)
+                        .put("origin", previous.origin)
+                        .put("ruleVersion", previous.ruleVersion)
+                        .put(UNDO_PREVIOUS_UPDATED_AT, writtenAt),
+                )
+                Applied.APPLIED
+            }
             else -> Applied.SKIPPED
         }
     }
@@ -518,7 +760,10 @@ class HistoricalReanalysisRepository(
         if (run.status == RUN_STATUS_RESTORED) {
             return@withContext RestoreResult(operationId = operationId, message = "这次修复已经撤销过。")
         }
-        if (run.status != RUN_STATUS_APPLIED) {
+        // 规格 §5.5-3：`PARTIAL`（中途取消 / 后续批次失败）同样可撤销 —— 已提交的批次
+        // 每一条都带有自己的逆操作，按顺序回滚即可，不需要整次操作都成功过。
+        // `RUNNING` 说明进程还在写，`ABORTED` 说明一条都没写成，两者都不允许回滚。
+        if (run.status != RUN_STATUS_APPLIED && run.status != RUN_STATUS_PARTIAL) {
             throw ReanalysisException("这次修复没有完成，无法回滚。", "NOT_APPLIED")
         }
         val undo = runCatching { JSONArray(run.undoJson) }.getOrElse {
@@ -548,6 +793,17 @@ class HistoricalReanalysisRepository(
                         return@withContext RestoreResult(operationId = operationId, message = "这次修复的重复来源裁决已经被撤销过。")
                     }
                 }
+                UNDO_TRANSFER -> {
+                    val eventId = entry.optString("eventId")
+                    val current = dao.eventTransfersOf(listOf(eventId)).firstOrNull()
+                    // 与 validity 同一套证据：时间戳必须仍然是本次修复写下的那个值。
+                    val writtenByThisRun = current != null &&
+                        entry.has(UNDO_PREVIOUS_UPDATED_AT) &&
+                        current.updatedAtEpochMs == entry.optLong(UNDO_PREVIOUS_UPDATED_AT, Long.MIN_VALUE)
+                    if (!writtenByThisRun) {
+                        throw ReanalysisException("「$eventId」的本人互转决定在本次修复后又被改过，已停止回滚。", "RESTORE_CONFLICT")
+                    }
+                }
             }
         }
         var restored = 0
@@ -575,6 +831,25 @@ class HistoricalReanalysisRepository(
                         dao.deleteDuplicateSourceDecision(entry.optString("decisionId"))
                         restored++
                     }
+                    UNDO_TRANSFER -> {
+                        val eventId = entry.optString("eventId")
+                        if (entry.isNull("decision") || entry.optString("decision").isBlank()) {
+                            dao.deleteEventTransfer(eventId)
+                        } else {
+                            dao.upsertEventTransfers(
+                                listOf(
+                                    EventTransferEntity(
+                                        eventId = eventId,
+                                        decision = entry.optString("decision"),
+                                        updatedAtEpochMs = now(),
+                                        origin = entry.optString("origin").ifBlank { DeterminationOrigin.LEGACY_UNKNOWN.name },
+                                        ruleVersion = entry.optString("ruleVersion"),
+                                    ),
+                                ),
+                            )
+                        }
+                        restored++
+                    }
                 }
             }
             dao.updateReanalysisRun(operationId, RUN_STATUS_RESTORED, run.undoJson, now())
@@ -597,6 +872,9 @@ class HistoricalReanalysisRepository(
             message = when (run.status) {
                 RUN_STATUS_RESTORED -> "这次修复已撤销。"
                 RUN_STATUS_ABORTED -> "这次修复没有完成（已回滚）。"
+                // 规格 §5.5-3：部分完成要说清楚「改了哪些、还能撤销」，不能笼统说成功/失败。
+                RUN_STATUS_PARTIAL -> "这次修复部分完成（中途取消或后续批次失败），已写入 ${undo.length()} 项，可以撤销。"
+                RUN_STATUS_RUNNING -> "这次修复正在进行，已写入 ${undo.length()} 项。"
                 else -> "这次修复已应用 ${undo.length()} 项。"
             },
         )
@@ -693,7 +971,15 @@ class HistoricalReanalysisRepository(
     companion object {
         const val RUN_STATUS_APPLIED = "APPLIED"
         const val RUN_STATUS_RESTORED = "RESTORED"
+
+        /** 规格 §5.5-3：还没有任何一批提交就被取消/失败。 */
         const val RUN_STATUS_ABORTED = "ABORTED"
+
+        /** 规格 §5.5-3：至少有一批已提交；进程内正在继续后续批次。 */
+        const val RUN_STATUS_RUNNING = "RUNNING"
+
+        /** 规格 §5.5-3：中途取消或后续批次失败，但已提交的批次仍可查看/撤销。 */
+        const val RUN_STATUS_PARTIAL = "PARTIAL"
         internal const val INVALID = "INVALID"
         internal const val VALID = "VALID"
         private const val CURRENCY_FOR_PREVIEW = "CNY"
@@ -705,8 +991,22 @@ class HistoricalReanalysisRepository(
         /** 本次修复写入该行的时间戳：回滚前用它证明这一行没有被别人改过。 */
         private const val UNDO_PREVIOUS_UPDATED_AT = "writtenAtEpochMs"
 
+        /** 撤销日志里「本人互转决定」那一类条目的 kind。 */
+        private const val UNDO_TRANSFER = "TRANSFER"
+
+        /** 规格 §5.2：同时在内存里保留的已预览计划上限（旧计划自动淘汰，需重新预览）。 */
+        internal const val MAX_REGISTERED_PLANS = 4
+
         internal fun sha256(text: String): String =
             MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+
+        /** 历史重算会改到的表：备份必须包含它们，恢复校验也逐张确认可读（规格 §5.5-1 / R08）。 */
+        internal val LOGIC_TABLES = listOf(
+            "event_validity",
+            "event_transfers",
+            "duplicate_source_decisions",
+            "historical_reanalysis_runs",
+        )
     }
 
     // ------------------------------------------------------------------ 备份边界
@@ -726,6 +1026,15 @@ class HistoricalReanalysisRepository(
 
         /** 已有备份的路径（没有则空串）。 */
         fun snapshotPath(planId: String): String
+
+        /**
+         * 规格 §5.5-1 / R08：**在独立连接上验证备份真的能恢复**。
+         *
+         * 只读：不写原库、不改备份文件。返回 null 表示验证通过，否则返回失败原因。
+         * 备份失败或不可恢复都必须中止本次修复（[ReanalysisException] `BACKUP_FAILED`），
+         * 而不是「备份了但没人知道它能不能用」。
+         */
+        suspend fun verifySnapshot(path: String): String?
     }
 
     internal class FileReanalysisBackup(
@@ -768,6 +1077,62 @@ class HistoricalReanalysisRepository(
         override fun snapshotPath(planId: String): String =
             directory().listFiles()?.firstOrNull { it.name.startsWith("reanalysis-$planId") }?.absolutePath.orEmpty()
 
+        /**
+         * 规格 §5.5-1 / R08：在**独立只读连接**上打开备份并做 `PRAGMA integrity_check`，
+         * 同时确认本次修复会改到的四张表都能读。
+         *
+         * 逻辑快照（内存库退路）是 JSON：解析一次并确认四个键都在。
+         */
+        override suspend fun verifySnapshot(path: String): String? = withContext(Dispatchers.IO) {
+            val file = File(path)
+            if (!file.isFile || file.length() == 0L) return@withContext "备份文件不存在或为空"
+            // 逻辑快照：JSON 文本，不是 SQLite 文件。
+            val head = runCatching { file.inputStream().use { it.read() } }.getOrNull()
+            if (head == 0x7B) {
+                return@withContext runCatching {
+                    val text = file.readText()
+                    val json = JSONObject(text)
+                    val missing = LOGIC_TABLES.filter { !json.has(it) }
+                    if (missing.isEmpty()) null else "逻辑备份缺少表：${missing.joinToString(",")}"
+                }.getOrElse { "逻辑备份无法解析：${it.javaClass.simpleName}" }
+            }
+            val sqliteCheck: () -> String? = {
+                val connection = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    file.absolutePath,
+                    null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+                )
+                try {
+                    val integrity = connection.rawQuery("PRAGMA integrity_check", null)
+                    val verdict = try {
+                        if (integrity.moveToFirst()) integrity.getString(0) else "备份完整性检查无结果"
+                    } finally {
+                        integrity.close()
+                    }
+                    if (!verdict.equals("ok", ignoreCase = true)) {
+                        "备份完整性检查失败：$verdict"
+                    } else {
+                        LOGIC_TABLES.firstNotNullOfOrNull { table -> countCheck(connection, table) }
+                    }
+                } finally {
+                    connection.close()
+                }
+            }
+            runCatching(sqliteCheck).getOrElse { "备份无法独立打开：${it.message ?: it.javaClass.simpleName}" }
+        }
+
+        /** 单表可读性检查：返回非 null 表示该表读不出来。 */
+        private fun countCheck(connection: android.database.sqlite.SQLiteDatabase, table: String): String? {
+            val cursor = connection.rawQuery("SELECT COUNT(*) FROM `$table`", null)
+            return try {
+                if (cursor.moveToFirst()) null else "备份中无法读取表：$table"
+            } catch (error: Exception) {
+                "备份中无法读取表：$table（${error.javaClass.simpleName}）"
+            } finally {
+                cursor.close()
+            }
+        }
+
         /** 逻辑快照：历史重算只改这几张表，整表导出即可恢复。 */
         private fun logicSnapshot(database: FinanceDatabase): String {
             val db = database.openHelper.readableDatabase
@@ -795,12 +1160,7 @@ class HistoricalReanalysisRepository(
                 }
                 append(']')
             }
-            return "{" + listOf(
-                "event_validity",
-                "event_transfers",
-                "duplicate_source_decisions",
-                "historical_reanalysis_runs",
-            ).joinToString(",") { dump(it) } + "}"
+            return "{" + LOGIC_TABLES.joinToString(",") { dump(it) } + "}"
         }
 
         private fun appendHandler(out: StringBuilder, value: String?) {

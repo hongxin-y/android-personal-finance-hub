@@ -229,8 +229,14 @@ object TransactionSummaryCalculator {
         mode: SummaryMode = SummaryMode.PERSONAL,
         selfTransferOnly: Boolean = false,
         checkCancellation: () -> Unit = {},
-        /** v0.13.33：按事件 ID 提供跨来源证据（默认没有证据，纯函数调用方无需提供）。 */
-        evidenceOf: (TransactionSummaryRow) -> EvidenceSnapshot = { EvidenceSnapshot.EMPTY },
+        /**
+         * v0.13.33：按事件 ID 提供**额外的**跨来源证据（银行扣款等）。
+         *
+         * 规格 §3.3 / §6：证据不能靠调用方自觉。退款原付款证据与重复来源裁决由本计算器
+         * 从传入的 `rows` / `refunds` 自己推导（见 [evidenceSnapshotOf]），调用方只需要补充
+         * 它独有的外部证据（例如同账户银行扣款）。默认 `null` = 没有额外证据。
+         */
+        evidenceOf: ((TransactionSummaryRow) -> EvidenceSnapshot)? = null,
         /** v0.13.33：用户拆分（事件 ID → 分类金额），只有合计精确相等时才参与分类维度。 */
         splitsOf: (String) -> Map<String, BigDecimal> = { emptyMap() },
     ): TransactionSummary {
@@ -250,9 +256,13 @@ object TransactionSummaryCalculator {
         for (index in rows.indices) {
             if (index % CANCELLATION_CHECK_INTERVAL == 0) checkCancellation()
             val row = rows[index]
-            val evidence = evidenceOf(row)
             val isConfirmedRefund = refundParentBySecondary.containsKey(row.eventId)
             val parentRefunds = refundsByParent[row.eventId]
+            val evidence = evidenceSnapshotOf(
+                row = row,
+                refundParentEventIds = if (!parentRefunds.isNullOrEmpty()) listOf(row.eventId) else emptyList(),
+                extra = evidenceOf?.invoke(row) ?: EvidenceSnapshot.EMPTY,
+            )
             // 资金发生事实先于显示筛选、本人互转和退款投影：确认没有发生的记录只保留审计展示，
             // 有退款原付款 / 银行扣款等硬证据时按已发生处理；只是「状态写着关闭」仍然待核对，
             // 不会自动变成 0，也不会自动变成已入账（v0.13.33 spec §3.3 / §6）。
@@ -299,7 +309,7 @@ object TransactionSummaryCalculator {
                 }
                 if (!parentRefunds.isNullOrEmpty()) {
                     // 已确认退款的原消费：按已支付原额计入（不显示净 OUT）。
-                    val gross = ReconciliationRules.refundParentAmount(row, allowNeedsReview = true)
+                    val gross = ReconciliationRules.refundParentAmount(row, allowNeedsReview = true, confirmedRefundLink = true)
                     if (gross == null) {
                         uncertain++
                         continue
@@ -347,7 +357,7 @@ object TransactionSummaryCalculator {
             }
             if (!parentRefunds.isNullOrEmpty()) {
                 // 有确认退款的原消费：净支出 = 原支出 − 累计退款（退款额归本期原消费月份）。
-                val gross = ReconciliationRules.refundParentAmount(row, allowNeedsReview = true)
+                val gross = ReconciliationRules.refundParentAmount(row, allowNeedsReview = true, confirmedRefundLink = true)
                 if (gross == null) {
                     uncertain++
                     continue
@@ -435,6 +445,26 @@ object TransactionSummaryCalculator {
             },
         )
     }
+
+    /**
+     * v0.13.33（规格 §3.3 / §6）：从**行本身**推导资金证据，调用方不需要知道细节。
+     *
+     * 1. 已确认退款的原付款 → `refundParentEventIds`：退款只可能发生在已经付款之后，
+     *    这是携程 ¥996「支付宝导出状态后来变成交易关闭，但钱确实扣了、也退了」的唯一证据链；
+     * 2. `duplicate_source_decisions` → `duplicateSourceCanonicalId`：同一物理资金事实的重复来源
+     *    只在列表里保留审计展示，不再贡献第二笔金额；
+     * 3. [extra] 由调用方补充的外部证据（例如银行同账户扣款），逐项合并、去重。
+     */
+    fun evidenceSnapshotOf(
+        row: TransactionSummaryRow,
+        refundParentEventIds: List<String> = emptyList(),
+        extra: EvidenceSnapshot = EvidenceSnapshot.EMPTY,
+    ): EvidenceSnapshot = EvidenceSnapshot(
+        bankPostedEventIds = extra.bankPostedEventIds.distinct(),
+        refundParentEventIds = (refundParentEventIds + extra.refundParentEventIds).distinct(),
+        crossSourceEqualAmountEventIds = extra.crossSourceEqualAmountEventIds.distinct(),
+        duplicateSourceCanonicalId = extra.duplicateSourceCanonicalId ?: row.duplicateSourceCanonicalId,
+    )
 
     /**
      * 现金口径下的已确认退款入账金额。

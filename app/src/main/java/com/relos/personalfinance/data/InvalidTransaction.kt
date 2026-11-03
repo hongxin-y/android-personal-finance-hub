@@ -69,6 +69,15 @@ data class InvalidDetectionResult(
  *   在净额口径里抵扣掉了，再标一次无效就会重复扣减。
  */
 object InvalidTransactionRules {
+    /**
+     * v0.14（规格 §5.3）：本规则表的版本号。
+     *
+     * v1 = 「交易关闭 + 有还款字样」即可判无效（`信用借还` 大类曾参与命中）；
+     * v2 = 收紧：`信用借还` 不再是付款证据，只有原始状态明确未成交才算候选。
+     * 自动写下的 `event_validity` 会带上这个版本，历史重算据此识别「旧规则误判」。
+     */
+    const val RULE_VERSION = "invalid-v2"
+
     /** 该决定串是否表示「已标为无效」（唯一的判定入口，UI 与仓库都走这里）。 */
     fun isInvalid(decision: String?): Boolean =
         decision == InvalidTransactionDecision.INVALID.name

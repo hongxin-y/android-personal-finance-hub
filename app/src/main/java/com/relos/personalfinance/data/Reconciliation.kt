@@ -868,13 +868,24 @@ object ReconciliationRules {
      * @param allowNeedsReview v0.6：仅在**明确退款线索**匹配（退款前缀 + 标准店名相同 +
      *   同平台 + 已完成退款措辞）时才允许 `NEEDS_REVIEW` 的原单参与净额/关联；
      *   失败/处理中/关闭等状态依旧拒绝，且**不抹去**原记录的 `NEEDS_REVIEW`。
+     * @param confirmedRefundLink v0.13.33（规格 §3.3-4）：用户**已经确认**的退款关联本身
+     *   就是「这笔钱确实发生过」的硬证据 —— 没付款就不可能退款。此时不再要求原单自己的
+     *   状态文案看像已付款：支付宝把已退款的携程订单导出成「交易关闭」，旧逻辑会因为
+     *   「关闭是矛盾词」把它判成未发生，于是退款凭空变成收入、原付款凭空消失。
+     *   仍然要求方向 OUT + 金额/币种可用，绝不放行失败/处理中等普通矛盾词以外的猜测。
      */
-    fun refundParentAmount(row: TransactionSummaryRow, allowNeedsReview: Boolean = false): BigDecimal? {
+    fun refundParentAmount(
+        row: TransactionSummaryRow,
+        allowNeedsReview: Boolean = false,
+        confirmedRefundLink: Boolean = false,
+    ): BigDecimal? {
         if (row.quality == DataQuality.NEEDS_REVIEW.name && !allowNeedsReview) return null
         if (row.direction != "OUT") return null
         val amount = amount(row.amountDecimal) ?: return null
         if (amount.signum() <= 0) return null
         if (row.currency.isBlank()) return null
+        // 已确认退款关联：证据来自关系而不是状态文案，直接放行。
+        if (confirmedRefundLink) return amount
         val status = row.status.trim()
         val completed = StatementFlowEligibility.isExplicitlyCompleted(status)
         val bankAbsentStatus = status == StatementFlowEligibility.CMB_ABSENT_STATUS &&

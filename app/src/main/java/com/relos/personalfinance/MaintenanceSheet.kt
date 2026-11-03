@@ -13,12 +13,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.reanalysis.ReanalysisChange
 import com.relos.personalfinance.data.reanalysis.ReanalysisPlan
 import com.relos.personalfinance.data.reanalysis.ReanalysisResult
+import com.relos.personalfinance.data.reanalysis.ReanalysisTier
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -97,10 +103,10 @@ internal fun MaintenanceSheet(
                 onApply = onApplyReanalysis,
                 onRestore = onRestoreReanalysis,
             )
-            Text("本次运行的处理记录", style = MaterialTheme.typography.titleMedium)
+            Text("处理记录（永久保留）", style = MaterialTheme.typography.titleMedium)
             if (records.isEmpty()) {
                 Text(
-                    "尚无记录。执行一次检查后，这里会保留最近 20 条结果，方便回看当时发生了什么。",
+                    "尚无记录。执行一次检查后，这里会保留最近 100 条结果，重启应用也不会清空。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("maintenance-empty"),
@@ -122,7 +128,7 @@ internal fun MaintenanceSheet(
                 }
             }
             Text(
-                "记录只在本次运行内保留；重启应用后清空。需要长期留存的凭证请保留原始账单文件。",
+                "记录会永久保留（最近 100 条），重启应用后仍可回看；长期凭证仍建议保留原始账单文件。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -216,6 +222,11 @@ private fun ReanalysisPlanBody(
     onSelectAll: () -> Unit,
     onClear: () -> Unit,
 ) {
+    var expandedKinds by remember { mutableStateOf(setOf<String>()) }
+    // 规格 §5.6「按问题类型展开」：分组是本地 UI 状态，不写库、不影响勾选。
+    val onToggleGroup: (String) -> Unit = { kind ->
+        expandedKinds = if (kind in expandedKinds) expandedKinds - kind else expandedKinds + kind
+    }
     Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("预览结果", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
@@ -254,20 +265,64 @@ private fun ReanalysisPlanBody(
                     modifier = Modifier.testTag("reanalysis-no-change"),
                 )
             } else {
-                applicable.take(MAX_LISTED_CHANGES).forEach { change ->
+                // 规格 §5.6「按问题类型展开」：先按改动类型分组，每组给出条数与可展开入口，
+                // 用户不必在几百行里翻找；展开后**全部**逐条列出（不再只显示前 20 条）。
+                val groups = applicable.groupBy { it.changeKind }.toList()
+                    .sortedByDescending { (_, items) -> items.size }
+                groups.forEach { (kind, items) ->
+                    val expanded = kind in expandedKinds
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ReanalysisChangeRow(change, change.changeId in selection, onToggle)
-                }
-                if (applicable.size > MAX_LISTED_CHANGES) {
-                    Text(
-                        "另有 ${applicable.size - MAX_LISTED_CHANGES} 项未列出；「全选可处理项」会一并勾上。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                changeKindLabel(kind),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.testTag("reanalysis-group-$kind"),
+                            )
+                            Text(
+                                "${items.size} 项 · ${tierLabel(items.first().tier)}" +
+                                    if (items.any { !it.conflict }) "" else " · 含受保护项",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = { onToggleGroup(kind) },
+                            modifier = Modifier.testTag("reanalysis-group-toggle-$kind"),
+                        ) { Text(if (expanded) "收起" else "展开") }
+                    }
+                    if (expanded) {
+                        items.forEach { change ->
+                            ReanalysisChangeRow(change, change.changeId in selection, onToggle)
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/** 规格 §5.6：问题类型的中文名（与实现种类一一对应，未知种类原样显示）。 */
+private fun changeKindLabel(kind: String): String = when (kind) {
+    "MARK_INVALID" -> "标为无效（不计入收支）"
+    "RESTORE_VALID" -> "恢复有效（重新计入收支）"
+    "DUPLICATE_SOURCE_CANDIDATE" -> "重复来源（保留一条贡献）"
+    "SELF_TRANSFER_TO_NOT_SELF" -> "本人互转改回「不是互转」"
+    "SELF_TRANSFER" -> "本人互转（不计入个人收支）"
+    "SKIPPED_SOURCE_UNAVAILABLE" -> "无法复核（源文件缺失或已变更）"
+    "POSTING_TRUTH" -> "资金是否真实发生（无需修改）"
+    else -> kind
+}
+
+private fun tierLabel(tier: ReanalysisTier): String = when (tier) {
+    ReanalysisTier.SAFE_AUTOMATIC -> "可安全应用"
+    ReanalysisTier.REVIEW_REQUIRED -> "需要你确认"
+    ReanalysisTier.BLOCKED -> "无法自动修复"
+    ReanalysisTier.NO_CHANGE -> "无需修改"
 }
 
 @Composable

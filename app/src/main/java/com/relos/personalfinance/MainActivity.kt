@@ -157,6 +157,8 @@ private fun FinanceHubApp(
     val refundRule by vm.refundRule.collectAsStateWithLifecycle()
     val autoRuleUndoAvailable by vm.autoRuleUndoAvailable.collectAsStateWithLifecycle()
     val autoRuleMigrationNotice by vm.autoRuleMigrationNotice.collectAsStateWithLifecycle()
+    // 规格 §4.2：只读诊断导出的结果（设置页可直接查看/复制，不依赖 FileProvider）。
+    val provenanceExport by vm.provenanceExport.collectAsStateWithLifecycle()
     val reanalysisPlan by vm.reanalysisPlan.collectAsStateWithLifecycle()
     val reanalysisBusy by vm.reanalysisBusy.collectAsStateWithLifecycle()
     val reanalysisSelection by vm.reanalysisSelection.collectAsStateWithLifecycle()
@@ -486,6 +488,8 @@ private fun FinanceHubApp(
                             if (ledgerDiagnostics == null) vm.refreshLedgerDiagnostics()
                         },
                         onExportSourceProvenance = vm::exportSourceProvenanceDiagnostics,
+                    // 规格 §4.2：导出结果在设置页直接可看/可复制，用户不必去找文件。
+                    provenanceExport = provenanceExport,
                     )
                     }
                 }

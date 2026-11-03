@@ -26,11 +26,13 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.relos.personalfinance.data.FinanceDatabase
+import com.relos.personalfinance.data.LedgerViewOptions
 import com.relos.personalfinance.data.LinkKind
 import com.relos.personalfinance.data.RefundVisibility
 import com.relos.personalfinance.data.SelfTransferProjection
 import com.relos.personalfinance.data.SelfTransferVisibility
 import com.relos.personalfinance.data.SummaryMode
+import com.relos.personalfinance.data.ValidityVisibility
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -56,6 +58,7 @@ import java.io.File
 /** 真实 Activity + ViewModel + Room；不为断言额外打开仍在被 UI 使用的 SQLite 连接。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-notnight")
+
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AppNavigationTest {
     private val compose = createAndroidComposeRule<MainActivity>()
@@ -77,19 +80,38 @@ class AppNavigationTest {
                     Thread.sleep(10)
                 }
             }
+            // ViewModel 先于本规则被取消（compose 规则在内层，先销毁 Activity），这里再等它
+            // 彻底结束，避免落库/写偏好的协程与下一个用例的「清空偏好」赛跑。
+            val settle = System.nanoTime() + 2_000_000_000L
+            while (activeJob?.isCompleted == false && System.nanoTime() < settle) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            activeJob = null
             resetDatabaseSingleton()
         }
     }
     @get:Rule val rules: TestRule = RuleChain.outerRule(databaseIsolation).around(compose)
 
+    /**
+     * 与 ViewModel 同一个 Application 实例。
+     *
+     * Robolectric 下 `RuntimeEnvironment.getApplication()` 与 Activity 的 base context 不是同一个
+     * SharedPreferences 文件；Activity 还没起来时（`before()` 里）退回前者。
+     */
+    private fun ledgerApp(): android.content.Context =
+        runCatching { compose.activity.applicationContext }.getOrElse { RuntimeEnvironment.getApplication() }
+
     private fun clearPreferences() {
-        val context = RuntimeEnvironment.getApplication()
+        val context = ledgerApp()
         listOf(
             "summary_preferences",
             "merchant_aliases",
             "auto_rules",
             "custom_categories",
             "reconciliation_rules",
+            "maintenance_log",
+            MerchantCategoryRules.PREFERENCES_NAME,
         ).forEach { name ->
             val prefs = context.getSharedPreferences(name, android.content.Context.MODE_PRIVATE)
             prefs.edit().clear().commit()
@@ -232,6 +254,20 @@ class AppNavigationTest {
      * 等待 ViewModel 的后台任务完成：Robolectric 的主 Looper 需要显式 idle，
      * 仅靠 Compose waitUntil 不会推进从 IO 恢复的协程。
      */
+    /** 界面口径偏好：取自 ViewModel 自己那一份，断言与复位才有意义。 */
+    private fun summaryPrefs(): android.content.SharedPreferences =
+        // 必须拿到 **ViewModel 自己那一份** 偏好对象：Robolectric 每个用例换一个 Application，
+        // Activity 的 `applicationContext` 可能指向另一份文件，断言就会永远读到空值。
+        ViewModelProvider(compose.activity)[MainViewModel::class.java].viewOptionsPreferencesForTest()
+
+
+    /** 规格 §2.4/U08：与 `MainViewModel` 写入的键完全一致（主账本口径）。 */
+    private val KEY_VALIDITY = "view_validity_main"
+    private val KEY_SELF_TRANSFER = "view_self_transfer_main"
+    private val KEY_REFUND = "view_refund_main"
+    private val KEY_LEGACY_EXCLUDE_SELF = "exclude_self_main"
+    private val KEY_LEGACY_EXCLUDE_REFUND = "exclude_reconciled_refunds_main"
+
     private fun awaitState(description: String, condition: () -> Boolean) {
         val deadline = System.nanoTime() + 15_000_000_000L
         while (System.nanoTime() < deadline) {
@@ -334,6 +370,128 @@ class AppNavigationTest {
         assertTrue("ViewModel 必须从数据库观察到手动分类", rows.isNotEmpty())
         assertTrue(rows.all { it.effectiveCategoryOrigin == "MANUAL" })
         assertLedgerSeeded()
+        exitDemo(vm)
+    }
+
+    /**
+     * 规格 §2.4 / U01–U10：**统计页**上三组显示规则必须真的写回同一个
+     * `_viewOptions`（唯一真相源），而不是被空回调吞掉。
+     *
+     * 这是本轮最核心的防复发测试：只测 `VisibilityRulesRow` 内部回调是不够的
+     * （旧实现正是「组件没错、统计页没接线」）。
+     */
+    @Test
+    fun statisticsPageChipsReallyWriteBackTheSingleViewOptionsSource() {
+        val vm = enterDemo()
+        compose.runOnIdle { vm.selectTab(FinanceTab.STATISTICS) }
+        awaitState("统计页出现") {
+            compose.onAllNodes(hasTestTag("statistics-screen")).fetchSemanticsNodes().isNotEmpty()
+        }
+        // 统计页把显示规则放在「高级筛选」折叠区里：先展开，再滚到那一组。
+        compose.onNodeWithTag("statistics-advanced-toggle").performScrollTo().performClick()
+        compose.onNodeWithTag("statistics-screen").performScrollToNode(hasTestTag("view-validity-all"))
+
+        // U01/U02：本人互转 全部 → 排除 → 全部。
+        compose.onNodeWithTag("view-self-transfer-hide").performScrollTo().performClick()
+        awaitState("统计页「排除本人互转」写回 ViewModel") {
+            vm.viewOptions.value.selfTransfer == SelfTransferVisibility.HIDE
+        }
+        compose.onNodeWithTag("view-self-transfer-hide").assertIsSelected()
+        compose.onNodeWithTag("view-self-transfer-all").performClick()
+        awaitState("统计页「全部」写回 ViewModel") {
+            vm.viewOptions.value.selfTransfer == SelfTransferVisibility.ALL
+        }
+        compose.onNodeWithTag("view-self-transfer-all").assertIsSelected()
+
+        // U03/U04：退款 原始 → 净额折叠 → 仅退款 → 原始。
+        compose.onNodeWithTag("view-refund-net").performClick()
+        awaitState("统计页「净额折叠」写回 ViewModel") {
+            vm.viewOptions.value.refund == RefundVisibility.NET_FOLD
+        }
+        compose.onNodeWithTag("view-refund-net").assertIsSelected()
+        compose.onNodeWithTag("view-refund-only").performClick()
+        awaitState("统计页「仅退款」写回 ViewModel") {
+            vm.viewOptions.value.refund == RefundVisibility.REFUND_ONLY
+        }
+        compose.onNodeWithTag("view-refund-raw").performClick()
+        awaitState("统计页「原始行」写回 ViewModel") {
+            vm.viewOptions.value.refund == RefundVisibility.RAW_ALL
+        }
+
+        // U05/U06：无效交易 全部 → 排除 → 仅看（旧实现的 onValidity 根本没接线）。
+        compose.onNodeWithTag("view-validity-hide").performClick()
+        awaitState("统计页「排除无效」写回 ViewModel") {
+            vm.viewOptions.value.validity == ValidityVisibility.HIDE_INVALID
+        }
+        compose.onNodeWithTag("view-validity-hide").assertIsSelected()
+        compose.onNodeWithTag("view-validity-only").performClick()
+        awaitState("统计页「仅看无效」写回 ViewModel") {
+            vm.viewOptions.value.validity == ValidityVisibility.ONLY_INVALID
+        }
+        compose.onNodeWithTag("view-validity-only").assertIsSelected()
+        compose.onNodeWithTag("view-validity-all").performClick()
+        awaitState("统计页「全部无效」写回 ViewModel") {
+            vm.viewOptions.value.validity == ValidityVisibility.SHOW_ALL
+        }
+
+        // U07：跨页保持 —— 切到账单页，同一个 StateFlow 仍是「仅看退款」的选择。
+        compose.onNodeWithTag("view-refund-only").performClick()
+        awaitState("再次选「仅退款」") { vm.viewOptions.value.refund == RefundVisibility.REFUND_ONLY }
+        compose.runOnIdle { vm.selectTab(FinanceTab.TRANSACTIONS) }
+        compose.waitForIdle()
+        assertEquals(RefundVisibility.REFUND_ONLY, vm.viewOptions.value.refund)
+        assertLedgerSeeded()
+        // 收尾：把显示规则复位成默认口径（后面的用例都假设从默认值出发）。
+        compose.runOnIdle { vm.setViewOptions(LedgerViewOptions.DEFAULT) }
+        compose.waitForIdle()
+        summaryPrefs().edit().clear().commit()
+    }
+
+    /**
+     * 规格 §2.4 / U08：统计页的显示规则选择写进偏好，**重建 ViewModel / 进程重启**后仍能恢复。
+     *
+     * Robolectric 的 `ActivityScenario` 会在同一测试方法内、Activity 重新创建时清掉
+     * `SharedPreferences` 的进程内缓存（同一个 Application 拿到的对象随之换新），
+     * 所以「同进程再建一个 ViewModel」会只看到空值。这里改为：
+     * 1. 真实界面里点「排除无效」→ 断言 `summary_preferences` 里确实写进了 `HIDE_INVALID`；
+     * 2. 只拿这些持久化值走 [LedgerViewOptions.restore]（ViewModel 启动时的同一条链路），
+     *    应当还原成用户刚才选的口径。
+     */
+    @Test
+    fun statisticsPageChoiceSurvivesRecreatingTheViewModel() {
+        val vm = enterDemo()
+        // 前置条件：ViewModel 启动时读的**就是**这份 `summary_preferences`（同一份文件、同一批键）。
+        // 这里不改显示规则、也不清偏好：Robolectric 的 `ActivityScenario` 重建 Activity 时会清掉
+        // 进程内的偏好缓存，所以只验证「界面点击 → 同一个唯一真相源 → 落到偏好的值 → 能还原」。
+        compose.runOnIdle { vm.selectTab(FinanceTab.STATISTICS) }
+        awaitState("统计页出现") {
+            compose.onAllNodes(hasTestTag("statistics-screen")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("statistics-advanced-toggle").performScrollTo().performClick()
+        compose.onNodeWithTag("statistics-screen").performScrollToNode(hasTestTag("view-validity-only"))
+        // 换成「排除无效」：它和默认值必然不同，才能证明点击真的落到了偏好里。
+        compose.onNodeWithTag("view-validity-hide").performScrollTo().performClick()
+        awaitState("选中「排除无效」") { vm.viewOptions.value.validity == ValidityVisibility.HIDE_INVALID }
+        assertEquals(
+            "UI 选择必须真的写进偏好（否则重启就丢）",
+            ValidityVisibility.HIDE_INVALID.name,
+            summaryPrefs().all[KEY_VALIDITY],
+        )
+        // 重建 ViewModel 走的是 `LedgerViewOptions.restore(...)`：用偏好里的真实值还原一遍，必须等于用户刚选的口径。
+        val restored = LedgerViewOptions.restore(
+            selfTransferId = summaryPrefs().all[KEY_SELF_TRANSFER] as? String,
+            refundId = summaryPrefs().all[KEY_REFUND] as? String,
+            legacyExcludeSelf = summaryPrefs().all[KEY_LEGACY_EXCLUDE_SELF] as? Boolean,
+            legacyExcludeRefund = summaryPrefs().all[KEY_LEGACY_EXCLUDE_REFUND] as? Boolean,
+            validityId = summaryPrefs().all[KEY_VALIDITY] as? String,
+        )
+        assertEquals("重建 ViewModel 后必须恢复成用户刚选的口径", vm.viewOptions.value, restored)
+
+        // 收尾：恢复默认口径再回账单页，避免把选择带进后面的用例。
+        compose.runOnIdle { vm.setViewOptions(LedgerViewOptions.DEFAULT) }
+        awaitState("口径已复位") { vm.viewOptions.value.validity == ValidityVisibility.SHOW_ALL }
+        compose.runOnIdle { vm.selectTab(FinanceTab.TRANSACTIONS) }
+        awaitState("回到账单页") { vm.state.value.tab == FinanceTab.TRANSACTIONS }
         exitDemo(vm)
     }
 

@@ -1371,7 +1371,7 @@ interface FinanceDao {
         DuplicateSourceDecisionEntity::class,
         HistoricalReanalysisRunEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -1390,7 +1390,7 @@ abstract class FinanceDatabase : RoomDatabase() {
 
         fun open(context: Context, databaseName: String): FinanceDatabase =
             Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                 .build()
 
         /**
@@ -1411,7 +1411,7 @@ abstract class FinanceDatabase : RoomDatabase() {
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                 .allowMainThreadQueries()
                 .build()
     }
@@ -1725,5 +1725,22 @@ val MIGRATION_9_10 = object : Migration(9, 10) {
             "CREATE UNIQUE INDEX IF NOT EXISTS `index_historical_reanalysis_runs_operationId` " +
                 "ON `historical_reanalysis_runs` (`operationId`)",
         )
+    }
+}
+
+/**
+ * 10 -> 11：给决定补上**规则版本**（规格 §5.3）。
+ *
+ * 历史重算必须能回答「这条决定是旧版规则算的，还是用户自己点的」。决定来源已由
+ * 9 -> 10 的 `origin` 表达，这里补上「当时用的是哪一版规则」：升级前的行一律留空，
+ * 表示「不知道」，与 `LEGACY_UNKNOWN` 一样属于默认保护 —— 只列建议、不自动改写。
+ *
+ * 纯加法：不改任何事件的金额、状态、指纹、关联或用户已确认的值，也没有破坏性回退。
+ */
+val MIGRATION_10_11 = object : Migration(10, 11) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `event_categories` ADD COLUMN `ruleVersion` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `event_transfers` ADD COLUMN `ruleVersion` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `event_validity` ADD COLUMN `ruleVersion` TEXT NOT NULL DEFAULT ''")
     }
 }

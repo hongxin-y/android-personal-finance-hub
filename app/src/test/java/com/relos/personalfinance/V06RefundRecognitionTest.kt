@@ -562,6 +562,38 @@ class V06RefundRecognitionTest {
         )
     }
 
+    /**
+     * 规格 §3.3-4 / §4.5 X01 / §6.3：**退款链证明原付款确实发生过**。
+     *
+     * 携程场景：支付宝导出状态后来变成「交易关闭」，但钱真的扣了、后来也真的退了。
+     * 因此原付款不能因为「关闭」被当成未发生（否则退款会被算成凭空收入），
+     * 个人消费净额 = 996 − 996 = 0，资金流水里也各计一次真相腿。
+     */
+    @Test
+    fun refundChainProvesTheClosedPaymentReallyHappened() = runBlocking {
+        val closedParent = event(
+            id = "out-closed-refunded",
+            direction = "OUT",
+            amount = "996.00",
+            status = "交易关闭",
+            quality = DataQuality.NEEDS_REVIEW,
+            merchant = "演示携程（虚构）",
+            occurredAt = "2026-01-07 23:16:20",
+        )
+        val refund = inRefundEvent("refund-996b", "996.00", "退款-演示携程（虚构）", occurredAt = "2026-01-21 17:54:27")
+        insert(closedParent, refund)
+        reconciliation.confirm(LinkKind.REFUND, closedParent.eventId, refund.eventId)
+
+        val personal = summary(SummaryMode.PERSONAL)
+        assertEquals("退款后个人净消费为 0", "0.00", personal.currencies.single().expenseDecimal)
+        assertEquals("退款不计收入", "0.00", personal.currencies.single().incomeDecimal)
+        assertEquals("有退款原付款证据 → 不是待核对", 0, personal.needsReviewCount)
+
+        val cash = summary(SummaryMode.CASH_FLOW)
+        assertEquals("资金流水里原付款真实流出", "996.00", cash.currencies.single().expenseDecimal)
+        assertEquals("资金流水里退款真实流入", "996.00", cash.currencies.single().incomeDecimal)
+    }
+
     // ---------------------------------------------------------------- 辅助
 
     private suspend fun summary(mode: SummaryMode): TransactionSummary =

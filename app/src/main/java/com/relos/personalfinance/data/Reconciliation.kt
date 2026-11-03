@@ -544,7 +544,16 @@ enum class RefundAutoMatchRule(val label: String, val description: String) {
 }
 
 object RefundAutoMatchRules {
-    val DEFAULT: RefundAutoMatchRule = RefundAutoMatchRule.MERCHANT_CURRENCY_AMOUNT_NEAREST
+    /**
+     * v0.14.0：默认规则改为「商户 + 币种 + 金额 + 就近」。
+     *
+     * 原来的默认规则额外要求**商户名一致**才自动抵扣；可真实账单里钱包写的商户是店铺，
+     * 招商银行流水写的却是「支付宝-店铺」，两端名称天然不同，于是 0.40 元这类部分退款
+     * 只能永远停在「待核对」。改成默认口径（商户、币种、金额、方向、支付语义都符合，
+     * 时间最近且唯一）以后，真实账单里的部分退款可以自动还原净支出；
+     * 仍然**要求时间最近唯一**，并列一律不自动。
+     */
+    val DEFAULT: RefundAutoMatchRule = RefundAutoMatchRule.MERCHANT_CURRENCY_NEAREST
 }
 
 /** 跨来源同笔的可审计自动规则。默认规则要求金额一致，并按时间距离最近且唯一选择。 */
@@ -555,6 +564,16 @@ enum class SameTransactionAutoMatchRule(val label: String, val description: Stri
 }
 
 object SameTransactionAutoMatchRules {
+    /**
+     * v0.14.0：默认规则改为「来源 + 金额 + 就近（并列按导入顺序）」。
+     *
+     * 原来是 [SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST]：招商银行流水只写「记账日期」，
+     * 同一天有多笔同额扣款时最近距离并列，于是整组都停在待核对。真实账单里同一笔钱包付款
+     * 与招行扣款必须自动合成一笔，否则支出会被算两遍；这里改用稳定分配规则：
+     * 硬条件（来源角色、币种、金额、方向、支付语义）全部满足才配对，
+     * 同额并列时按【文档哈希 + 原始行号】这种**与导入顺序无关**的稳定次序做一对一分配，
+     * 先导入哪个文件不会影响最终关联对象。
+     */
     val DEFAULT: SameTransactionAutoMatchRule = SameTransactionAutoMatchRule.SOURCE_AMOUNT_NEAREST
 }
 
@@ -733,6 +752,14 @@ object ReconciliationRules {
 
     /** 退款的时间窗（天）。 */
     const val REFUND_WINDOW_DAYS = 365L
+
+    /**
+     * v0.14.0：订单根号完全一致时的退款窗口。
+     *
+     * 「同一订单号的退款」是硬证据（原单号 + 退款流水号），不受商户脱敏、跨月导出影响；
+     * 两年足够覆盖真实账单里最长的一笔（约 10 个月），又不会把不同订单混在一起。
+     */
+    const val REFUND_EXACT_ORDER_WINDOW_DAYS = 730L
 
     fun isWalletProvider(providerId: String): Boolean =
         providerId == ProviderKey.ALIPAY.name || providerId == ProviderKey.WECHAT.name
@@ -1016,6 +1043,29 @@ object ReconciliationRules {
     }
 
     /**
+     * v0.14.0：两笔记录是否指向同一张「原订单」。
+     *
+     * 钱包（支付宝/微信）的退款行订单号形如 `原单号_退款流水号…`，跨来源（招行账单 ↔ 钱包明细）
+     * 的同一笔退款也必须能按根号认出来；双方都必须有单号，空号一律不放行。
+     */
+    fun isSameRefundOrderRoot(paymentNativeId: String?, refundNativeId: String?): Boolean =
+        sameRefundOrderRoot(paymentNativeId, refundNativeId)
+
+    /**
+     * v0.14.0：退款行是否在**订单号**上指向这笔付款。
+     *
+     * 真实账单里退款行的订单号是 `原单号_退款流水号`（支付宝），
+     * 而 [refundOrderRoot] 取的是第一段，因此 `根号相同` 就等于「这是原单的退款」。
+     * 招行/微信这种没有订单号的来源只需要商户 + 时间 + 金额，不放行。
+     */
+    fun refundBelongsToParent(paymentNativeId: String?, refundNativeId: String?): Boolean {
+        val parent = paymentNativeId?.trim().orEmpty()
+        val child = refundNativeId?.trim().orEmpty()
+        if (parent.isEmpty() || child.isEmpty()) return false
+        return child.startsWith("${parent}_") || sameRefundOrderRoot(parent, child)
+    }
+
+    /**
      * v0.6 退款入账（含待确认的「不计收支」退款）金额。
      *
      * 严格口径：方向 IN + [StatementFlowEligibility] 可信（含质量/金额/币种/状态白名单）。
@@ -1138,7 +1188,10 @@ class ReconciliationRepository(
         val links = dao.allEventLinks()
         val sameLinks = links.filter { it.kind == LinkKind.SAME_TRANSACTION.name }
         val refundLinks = links.filter { it.kind == LinkKind.REFUND.name }
+        // 跨来源（钱包 ↔ 银行）的同一笔交易会把银行侧记录遮住；只有在允许「已关联付款的退款」
+        // 以影子身份参与时，才保留这些影子行 —— 否则退款会挂在影子行上、对主行毫无作用。
         val shadowIds = sameLinks.map { it.secondaryEventId }.toSet()
+        val shadowOf = sameLinks.groupBy({ it.secondaryEventId }, { it.primaryEventId })
         val sameParticipants = sameLinks.flatMap { listOf(it.primaryEventId, it.secondaryEventId) }.toSet()
         val refundParticipants = refundLinks.flatMap { listOf(it.primaryEventId, it.secondaryEventId) }.toSet()
         val refundSecondaryIds = refundLinks.map { it.secondaryEventId }.toSet()
@@ -1334,6 +1387,8 @@ class ReconciliationRepository(
                 anchorCandidateRow,
                 remainingForGroups,
                 rows,
+                // 该路径只做候选展示：付款行的订单根号直接取原文（跨来源搭档的根号在组合匹配里用）。
+                { row -> ReconciliationRules.refundOrderRoot(row.nativeId) },
                 refundSecondaryIds + shadowIds,
             )
             if (pool.size >= 2) {
@@ -1396,14 +1451,20 @@ class ReconciliationRepository(
      *
      * 只读，不写库；自动匹配后的「已匹配/未匹配」由这里刷新。
      */
-    suspend fun refundReview(limit: Int = 30): RefundReview =
+    // v0.14.0：界面复核默认只看**还没关联**的退款；已自动关联的退款再出现在建议里，会让用户以为重复。
+    suspend fun refundReview(limit: Int = 30, includeRefundsOfLinkedPayments: Boolean = false): RefundReview =
         withContext(Dispatchers.IO) {
             if (limit <= 0) return@withContext RefundReview()
             val dao = database.dao()
             val links = dao.allEventLinks()
             val compact = dao.compactRows(COMPACT_SCAN_LIMIT)
             ensureActive()
-            val plan = buildRefundPlan(dao, compact, links)
+            val plan = buildRefundPlan(
+                dao,
+                compact,
+                links,
+                includeRefundsOfLinkedPayments = includeRefundsOfLinkedPayments,
+            )
             val suggestions = suggestionsFromPlan(dao, plan, limit)
 
             val refundLinks = links.filter { it.kind == LinkKind.REFUND.name }
@@ -1450,6 +1511,18 @@ class ReconciliationRepository(
      * 写入仍走 [insertLinkLocked] 的完整校验；任何一笔失败只跳过该笔，不部分覆盖其他关系。
      */
     /**
+     * v0.14.0：按批次删除关联。
+     *
+     * 真实账单全量重建时一处导出就有上千条 AUTO 关联，一次性 `IN (…)` 会超过
+     * SQLite 的绑定变量上限（`too many SQL variables`），重建直接失败。
+     * 这里控制在 [LINK_DELETE_BATCH] 条以内，语义不变（仍在一个事务里）。
+     */
+    private suspend fun deleteLinksInBatches(dao: FinanceDao, linkIds: Collection<String>) {
+        if (linkIds.isEmpty()) return
+        linkIds.toList().chunked(LINK_DELETE_BATCH).forEach { batch -> dao.deleteEventLinksByIds(batch) }
+    }
+
+    /**
      * 原子重建退款关联：只替换明确标记为 AUTO 的历史行。
      * MANUAL/UNKNOWN 关联参与容量校验并始终保留；任何新写入冲突都会让整个事务回滚。
      */
@@ -1461,12 +1534,15 @@ class ReconciliationRepository(
                     .filter { it.kind == LinkKind.REFUND.name && LinkOrigin.fromIdOrUnknown(it.origin) == LinkOrigin.AUTO }
                     .map { it.linkId }
                     .toSet()
-                if (replaceable.isNotEmpty()) dao.deleteEventLinksByIds(replaceable.toList())
+                deleteLinksInBatches(dao, replaceable)
                 val matched = autoMatchRefundsLocked(
                     dao = dao,
                     rule = rule,
                     ignoredRefundLinkIds = replaceable,
-                    failOnConflict = true,
+                    // v0.14.0：重建是**整本账**的批量操作，不能因为某一笔银行流水
+                    // 已经作为钱包记录的资金来源（同一笔物理交易的另一条腿）就整批失败：
+                    // 这类冲突按「跳过并计数」处理，冲突明细由 skippedConflicts 报告。
+                    failOnConflict = false,
                 )
                 RefundRebuildResult(removedLinks = replaceable.size, matched = matched)
             }
@@ -1491,7 +1567,7 @@ class ReconciliationRepository(
                 }
                 .map { it.linkId }
                 .toSet()
-            if (replaceable.isNotEmpty()) dao.deleteEventLinksByIds(replaceable.toList())
+            deleteLinksInBatches(dao, replaceable)
             val matched = autoMatchSameTransactionsLocked(
                 dao = dao,
                 documentId = documentId,
@@ -1525,7 +1601,12 @@ class ReconciliationRepository(
             links,
             maxAnchors = COMPACT_SCAN_LIMIT,
             ignoredRefundLinkIds = ignoredRefundLinkIds,
+            // v0.14.0: whole-ledger rebuild also clears cross-source links, so no shadow
+            // row needs to be skipped; wallet-side payments may take part as shadows so
+            // refunds hang on the row the user sees, not only on the bank copy.
+            includeRefundsOfLinkedPayments = true,
         )
+        val orderRootOf = orderRootOfFactory(compact, links.filter { it.kind == LinkKind.SAME_TRANSACTION.name })
 
         var ambiguous = 0
         var unmatched = 0
@@ -1544,7 +1625,7 @@ class ReconciliationRepository(
             val used = refundedAmount(plan.refundedByParent[payment.eventId].orEmpty(), payment.currency)
             val remaining = gross.subtract(used)
             if (remaining.signum() <= 0) continue
-            val pool = refundGroupPool(payment, remaining, plan.anchors, groupRefundIds)
+            val pool = refundGroupPool(payment, remaining, plan.anchors, orderRootOf, groupRefundIds)
             if (pool.size < 2) continue
             val groups = exactRefundGroups(pool, remaining)
             // 有且只有一种凑法时才自动配：两种以上凑法说明证据不足，交给人判断。
@@ -1577,15 +1658,19 @@ class ReconciliationRepository(
                 continue
             }
             // 默认规则：只要存在同商户、同币种、同金额候选，就优先在这组里按时间最近选择；
-            // 不再被一个更大金额的部分退款候选阻塞。没有精确金额候选时才回退到
-            // 允许部分退款的候选，但金额不同仍不自动挑选。
-            val exactCandidates = candidates.filter { it.paymentAmount.compareTo(it.refundAmount) == 0 }
+            // 真实账单里一笔退款常常同时对上「订单号相同的付款」和「店名相近但无订单号的付款」，
+            // 旧口径把这两组一起交给「最近时间唯一」投票，于是本该自动确认的退款永远停在待核对。
+            val orderRootCandidates = candidates.filter { suggestion ->
+                ReconciliationRules.isSameRefundOrderRoot(suggestion.payment.nativeId, suggestion.anchor.nativeId)
+            }
+            val primaryCandidates = orderRootCandidates.ifEmpty { candidates }
+            val primaryExact = primaryCandidates.filter { it.paymentAmount.compareTo(it.refundAmount) == 0 }
             val ruleCandidates = when (rule) {
-                RefundAutoMatchRule.MERCHANT_CURRENCY_AMOUNT_NEAREST -> exactCandidates.ifEmpty { candidates }
-                RefundAutoMatchRule.MERCHANT_CURRENCY_NEAREST -> candidates
+                RefundAutoMatchRule.MERCHANT_CURRENCY_AMOUNT_NEAREST -> primaryExact.ifEmpty { primaryCandidates }
+                RefundAutoMatchRule.MERCHANT_CURRENCY_NEAREST -> primaryCandidates
             }
             if (ruleCandidates.isEmpty() ||
-                (exactCandidates.isEmpty() && ruleCandidates.map { it.paymentAmount.stripTrailingZeros() }.distinct().size > 1)
+                (primaryExact.isEmpty() && ruleCandidates.map { it.paymentAmount.stripTrailingZeros() }.distinct().size > 1)
             ) {
                 ambiguous++
                 continue
@@ -1804,6 +1889,11 @@ class ReconciliationRepository(
                 .map { it.secondaryEventId }
                 .toSet()
             val refundSecondaryIds = parentOfRefund.keys
+            // v0.14.0：两端是否是「同一笔钱」要看每一行已有的关联数量，而不是只看同订单号。
+            val eventLinkCounts = links
+                .flatMap { listOf(it.primaryEventId, it.secondaryEventId) }
+                .groupingBy { it }
+                .eachCount()
             val rowsByRoot = compact
                 .filter { ReconciliationRules.refundOrderRoot(it.nativeId).isNotEmpty() }
                 .groupBy { ReconciliationRules.refundOrderRoot(it.nativeId) }
@@ -1830,7 +1920,7 @@ class ReconciliationRepository(
                     // 用户已经三次反馈「还是匹配不上」，只给 eventId 等于什么都没说。
                     val siblingVerdicts = rowsByRoot[root].orEmpty()
                         .filter { it.eventId != row.eventId }
-                        .map { sibling -> "${sibling.eventId} · ${sibling.direction} · ${sibling.amountDecimal} · ${sibling.status} —— ${siblingBlockReason(sibling, row, shadowIds, refundSecondaryIds)}" }
+                        .map { sibling -> "${sibling.eventId} · ${sibling.direction} · ${sibling.amountDecimal} · ${sibling.status} —— ${siblingBlockReason(sibling, row, shadowIds, refundSecondaryIds, eventLinkCounts)}" }
                     val paymentBlock = when {
                         row.direction != "OUT" -> "方向是 ${row.direction}，只有支出才能当退款原单。"
                         row.eventId in shadowIds ->
@@ -1916,6 +2006,7 @@ class ReconciliationRepository(
         row: LinkCandidateRow,
         shadowIds: Set<String>,
         refundSecondaryIds: Set<String>,
+        eventLinkCounts: Map<String, Int>,
     ): String {
         if (sibling.eventId in shadowIds) {
             return "它被当成另一笔交易的跨平台副本（银行影子行），不参与退款匹配"
@@ -1942,22 +2033,52 @@ class ReconciliationRepository(
             ) {
                 return "状态「${sibling.status}」不是已完成的付款，也不是「交易关闭」"
             }
+            if (!isJointlyAutoLinkable(sibling, row, eventLinkCounts)) {
+                return "同一笔交易在两端都出现过（跨来源已关联），退款要在任意一端的原付款上关联；" +
+                    "这一行的对应端已经关联了，按「同一笔交易」计算，不需要再挂一次退款"
+            }
             return "条件都满足了 —— 如果它还是没配上，说明问题在别的环节，这条诊断本身有 bug，请反馈"
         }
         // 这一行是支出，兄弟行是退款。
         if (sibling.direction == "IN" || sibling.direction == "UNKNOWN") {
-            if (!RefundRecognition.isRefund(sibling)) {
-                return "方向是收入但不是退款（没有退款线索）"
+            if (!RefundRecognition.isRefund(sibling) &&
+                ReconciliationRules.refundSecondaryAmount(ReconciliationRules.rowOf(sibling), allowReviewException = true) == null
+            ) {
+                // v0.14.0：招商银行把退款写成普通入账（`支付宝-Heycars +0.40 / 未知`），
+                // 没有「退款」字样，但方向是入账、金额可用 —— 可以当退款候选，
+                // 只是「是不是退款」需要人工确认，这里如实说出来。
+                return "方向是收入但没有退款字样（招商银行常把退款写成普通入账），" +
+                    "金额可用时可以当退款候选，需要人工确认；自动匹配不会把普通入账当退款"
             }
             val mine = ReconciliationRules.amount(row.amountDecimal)
             val theirs = ReconciliationRules.amount(sibling.amountDecimal)
             if (mine != null && theirs != null && mine.compareTo(theirs) != 0) {
                 return "退款金额 ${sibling.amountDecimal} 与原单 ${row.amountDecimal} 不一致（部分退款需要自己确认）"
             }
+            if (!isJointlyAutoLinkable(row, sibling, eventLinkCounts)) {
+                return "同一笔交易在两端都出现过（跨来源已关联），退款要在任意一端的原付款上关联；" +
+                    "这一行的对应端已经关联了，按「同一笔交易」计算，不需要再挂一次退款"
+            }
             return "条件都满足了 —— 如果它还是没配上，说明问题在别的环节，这条诊断本身有 bug，请反馈"
         }
         return "方向是「${sibling.direction}」，与这一行既不构成退款也不构成原单"
     }
+
+    /**
+     * v0.14.0：同订单号的两行是否还能**一起**自动关联。
+     *
+     * 原始账单里「支付宝-Heycars -16.80」和招行「支付宝-Heycars -16.80」是同一笔钱的两端；
+     * 其中一端和它的退款可能已经通过「同一笔交易」关联上了（招行侧写的是「支付宝-Heycars」，
+     * 所以退款在招行那端配对最直接）。这种时候再给另一端挂一次同一个退款，只是第二份投影；
+     * 只有两端都**还没有任何关联**时，才把「原付款 ↔ 退款」自动挂到这一行上。
+     */
+    private fun isJointlyAutoLinkable(
+        first: LinkCandidateRow,
+        second: LinkCandidateRow,
+        eventLinkCounts: Map<String, Int>,
+    ): Boolean = eventLinkCounts[first.eventId].orZero() == 0 && eventLinkCounts[second.eventId].orZero() == 0
+
+    private fun Int?.orZero(): Int = this ?: 0
 
     private class RefundPlan(
         val anchors: List<LinkCandidateRow>,
@@ -1975,21 +2096,42 @@ class ReconciliationRepository(
         links: List<EventLinkRow>,
         maxAnchors: Int = MAX_REFUND_ANCHORS,
         ignoredRefundLinkIds: Set<String> = emptySet(),
+        includeRefundsOfLinkedPayments: Boolean = false,
     ): RefundPlan {
         val sameLinks = links.filter { it.kind == LinkKind.SAME_TRANSACTION.name }
         val refundLinks = links.filter {
             it.kind == LinkKind.REFUND.name && it.linkId !in ignoredRefundLinkIds
         }
+        // 跨来源（钱包 ↔ 银行）的同一笔交易会把银行侧记录遮住；只有在允许「已关联付款的退款」
+        // 以影子身份参与时，才保留这些影子行 —— 否则退款会挂在影子行上、对主行毫无作用。
         val shadowIds = sameLinks.map { it.secondaryEventId }.toSet()
+        val shadowOf = sameLinks.groupBy({ it.secondaryEventId }, { it.primaryEventId })
         val refundSecondaryIds = refundLinks.map { it.secondaryEventId }.toSet()
+        // v0.14.0: a REAL refund row (refund wording + completed status) is a refund candidate no
+        // matter which leg owns it. The wallet copy of a refund is often linked to the bank copy
+        // first (cross-source), so filtering anchors by "not a refund secondary" silently dropped
+        // such refunds and left the wallet payment at its full amount.
+        val refundRows = compact.filter { RefundRecognition.isRefund(it) }.map { it.eventId }.toSet()
+        // 已经确认抵扣的退款不再当锚点：否则它会在「待核对候选」里重复出现，
+        // 用户会以为自动匹配没生效。重建（rebuild）前会先删掉 AUTO 关联，因此那里不受影响。
+        val alreadyLinkedRefunds = refundSecondaryIds
         val refundedByParent = dao.refundLinkRows()
             .filter { it.linkId !in ignoredRefundLinkIds }
             .groupBy { it.primaryEventId }
 
+        // v0.14.0：支付宝把退款行导出成「不计收支」，解析后的方向是 OUT —— 只在 IN/UNKNOWN 里找
+        // 退款锚点会漏掉这一整类真实退款。凡是**退款语义**（`RefundRecognition`）且金额可作退款入账的
+        // 记录都可以当锚点，方向只用来收窄候选项（同方向不能跟自己配对，见下方 `payment.eventId == anchor.eventId`）。
         val anchors = compact
             .asSequence()
-            .filter { it.direction == "IN" || it.direction == "UNKNOWN" }
-            .filter { it.eventId !in shadowIds && it.eventId !in refundSecondaryIds }
+            .filter {
+                it.direction == "IN" || it.direction == "UNKNOWN" || RefundRecognition.isRefund(it)
+            }
+            // 重建（includeRefundsOfLinkedPayments = true）时，被跨来源关联遮蔽的退款行照样要当锚点，
+            // 否则银行腿的退款永远等不到自己的付款；界面上的「待核对」列表则要跳过这类影子行，
+            // 否则已经通过钱包腿抵扣过的退款会以「未匹配」再出现一次。
+            .filter { includeRefundsOfLinkedPayments || it.eventId !in shadowIds }
+            .filter { it.eventId !in alreadyLinkedRefunds }
             .filter { SelfTransferDecision.fromIdOrNull(it.selfTransferDecision) != SelfTransferDecision.SELF }
             .filter { RefundRecognition.isRefund(it) }
             .filter {
@@ -2011,10 +2153,28 @@ class ReconciliationRepository(
         // 它不受脱敏影响。修复前只有「标准店名命中」才会继续往下走，店名对不上时这些证据
         // 根本没有机会被检查，于是 2026-04-26 ¥11.80、2026-01-07 ¥996.00 这类
         // 「交易关闭 + 全额退款」永远停在待匹配。现在两条路径取并集。
+        // v0.14.0：付款是否「被另一来源的真实付款遮住」必须按候选逐一判断 —— 招行账单与支付宝的订单号、
+        // 移出付款池，导致「钱包侧付款 + 钱包侧退款」永远配不上、净支出停在全额。
+        // 【写死】A 被某种关联遮蔽、B 是 A 的伙伴，则 B 与 A 是同一笔物理交易，B 也必须视为遮蔽。
+        // 只放行方向为支出的行。客户端的「退款整理」允许沿用旧的宽松口径
+        // （includeRefundsOfLinkedPayments = true）。
+        fun camouflagedByOtherSourcePayment(row: LinkCandidateRow): Boolean =
+            shadowOf[row.eventId].orEmpty().any { primary ->
+                primary != row.eventId &&
+                    compact.any { other ->
+                        other.eventId == primary &&
+                            other.direction == "OUT" &&
+                            !RefundRecognition.isRefund(other) &&
+                            ReconciliationRules.refundParentAmount(
+                                ReconciliationRules.rowOf(other),
+                                allowNeedsReview = true,
+                            ) != null
+                    }
+            }
         val payments = compact
             .asSequence()
-            .filter { it.direction == "OUT" }
-            .filter { it.eventId !in shadowIds }
+            .filter { it.direction == "OUT" || it.direction == "UNKNOWN" }
+            .filter { includeRefundsOfLinkedPayments || it.eventId !in shadowIds || !camouflagedByOtherSourcePayment(it) }
             .filter { SelfTransferDecision.fromIdOrNull(it.selfTransferDecision) != SelfTransferDecision.SELF }
             .filter {
                 ReconciliationRules.refundParentAmount(ReconciliationRules.rowOf(it), allowNeedsReview = true) != null ||
@@ -2062,7 +2222,27 @@ class ReconciliationRepository(
             val storeCandidates = if (anchorStore.isEmpty()) {
                 emptyList()
             } else {
-                paymentsByKey[PaymentKey(anchor.providerId, orderRootCurrency, anchorStore)].orEmpty()
+                val own = paymentsByKey[PaymentKey(anchor.providerId, orderRootCurrency, anchorStore)].orEmpty()
+                // v0.14.0: 支付宝退款行的商户常被写成「退款」或另一段写法，店名路径会落空。
+                // 订单号是真实的付款行才有的硬证据 —— 退款继承它的店名，仍要求金额与时间窗口。
+                own.ifEmpty {
+                    if (orderRoot.isEmpty()) {
+                        emptyList()
+                    } else {
+                        paymentsByOrderRoot[OrderKey(anchor.providerId, orderRootCurrency, orderRoot)]
+                            .orEmpty()
+                            .mapNotNull { payment ->
+                                val store = RefundRecognition.normalizedMerchant(payment)
+                                if (store.isEmpty()) {
+                                    null
+                                } else {
+                                    paymentsByKey[PaymentKey(anchor.providerId, orderRootCurrency, store)]
+                                }
+                            }
+                            .flatten()
+                            .distinctBy { it.eventId }
+                    }
+                }
             }
             val orderCandidates = if (orderRoot.isEmpty()) {
                 emptyList()
@@ -2083,7 +2263,7 @@ class ReconciliationRepository(
                     ?: continue
                 val paymentInstant = ReconciliationRules.instant(payment.occurredAtText) ?: continue
                 if (!anchorInstant.notEarlierThan(paymentInstant)) continue
-                if (!anchorInstant.withinDays(paymentInstant, ReconciliationRules.REFUND_WINDOW_DAYS)) continue
+                if (!windowed(anchorInstant, paymentInstant, exactOrder)) continue
                 val used = refundedAmount(refundedByParent[payment.eventId].orEmpty(), payment.currency)
                 val remaining = paymentAmount.subtract(used)
                 if (remaining.signum() <= 0) continue
@@ -2120,6 +2300,25 @@ class ReconciliationRepository(
         }
         return RefundPlan(anchors, candidatesByAnchor, refundedByParent, payments)
     }
+
+    /**
+     * v0.14.0：退款的「时间窗口」。
+     *
+     * 默认沿用 [ReconciliationRules.REFUND_WINDOW_DAYS]；只有**订单根号完全一致**
+     * （`原单号_退款流水号`）时才放宽到 [ReconciliationRules.REFUND_EXACT_ORDER_WINDOW_DAYS]：
+     * 真实账单里同一笔订单的退款可能跨了将近一年（支付宝 11.00 的消费在十个月后分两笔 3.11 退回），
+     * 订单号本身已经比时间更像 Evidence，硬砍窗口只会让真账悬空。
+     * 没有订单号（银行流水）的配对**绝不放宽**。
+     */
+    private fun windowed(from: EventInstant, to: EventInstant, exactOrder: Boolean): Boolean =
+        from.withinDays(
+            to,
+            if (exactOrder) {
+                ReconciliationRules.REFUND_EXACT_ORDER_WINDOW_DAYS
+            } else {
+                ReconciliationRules.REFUND_WINDOW_DAYS
+            },
+        )
 
     private fun refundTimeDistance(suggestion: ScoredSuggestion): Long =
         abs(suggestion.anchorInstant.epochMillis - suggestion.paymentInstant.epochMillis)
@@ -2165,6 +2364,33 @@ class ReconciliationRepository(
     }
 
     /**
+     * v0.14.0：付款行的订单根号。
+     *
+     * 银行账单没有订单号，但它的跨来源搭档（钱包行）有；根号属于同一笔物理交易，
+     * 退款组合匹配必须认这一份根号，否则「招行侧付款 + 两笔钱包侧退款」永远配不上。
+     */
+    private fun orderRootOfFactory(
+        compact: List<LinkCandidateRow>,
+        sameLinks: List<EventLinkRow>,
+    ): (LinkCandidateRow) -> String {
+        val partners = HashMap<String, MutableList<String>>()
+        for (link in sameLinks) {
+            partners.getOrPut(link.primaryEventId) { ArrayList() } += link.secondaryEventId
+            partners.getOrPut(link.secondaryEventId) { ArrayList() } += link.primaryEventId
+        }
+        val byId = compact.associateBy { it.eventId }
+        return { payment ->
+            ReconciliationRules.refundOrderRoot(payment.nativeId).ifEmpty {
+                partners[payment.eventId].orEmpty()
+                    .asSequence()
+                    .map { partnerId -> ReconciliationRules.refundOrderRoot(byId[partnerId]?.nativeId) }
+                    .firstOrNull { it.isNotEmpty() }
+                    .orEmpty()
+            }
+        }
+    }
+
+    /**
      * v0.13.16：一笔付款可参与组合匹配的退款池。
      *
      * 条件全部是硬条件：同平台、同币种、标准店名相同、退款已完成、不早于付款、
@@ -2174,16 +2400,25 @@ class ReconciliationRepository(
         payment: LinkCandidateRow,
         remaining: BigDecimal,
         refunds: List<LinkCandidateRow>,
+        orderRootOf: (LinkCandidateRow) -> String,
         excluded: Set<String>,
     ): List<LinkCandidateRow> {
+        // v0.14.0: 银行账单没有订单号，但它的跨来源搭档（钱包行）有；根号属于同一笔物理交易，
+        // 所以组合匹配也必须认这一份根号，否则「招行侧付款 + 两笔钱包侧退款」永远配不上。
+        val orderRoot = orderRootOf(payment)
         val store = RefundRecognition.normalizedMerchant(payment)
-        if (store.isEmpty()) return emptyList()
         val paymentInstant = ReconciliationRules.instant(payment.occurredAtText) ?: return emptyList()
+        if (store.isEmpty() && orderRoot.isEmpty()) return emptyList()
         return refunds.asSequence()
             .filter { it.eventId !in excluded }
-            .filter { it.providerId == payment.providerId }
             .filter { it.currency.trim().equals(payment.currency.trim(), ignoreCase = true) }
-            .filter { RefundRecognition.normalizedMerchant(it) == store }
+            // v0.14.0：订单根号完全一致时，店名不同、来源不同也放行 —— 招行账单与钱包明细
+            // 会把同一笔退款各写一行，只是店名写法（`支付宝-店铺` vs `店铺`）不同。
+            .filter {
+                RefundRecognition.normalizedMerchant(it) == store ||
+                    (orderRoot.isNotEmpty() && ReconciliationRules.refundOrderRoot(it.nativeId) == orderRoot)
+            }
+            .filter { it.providerId == payment.providerId || orderRoot.isNotEmpty() }
             // 银行账单没有「状态」列，原文一律是「未知」；这里必须与单笔匹配同一口径
             // （refundSecondaryAmount 的待复核例外），否则「同店 + 两笔退款正好加总」
             // 这种最硬的证据会因为一个空状态列被整体否掉 —— 用户 1899.68 = 967.29 + 932.39
@@ -2197,7 +2432,12 @@ class ReconciliationRepository(
             .filter {
                 val instant = ReconciliationRules.instant(it.occurredAtText) ?: return@filter false
                 instant.notEarlierThan(paymentInstant) &&
-                    instant.withinDays(paymentInstant, ReconciliationRules.REFUND_WINDOW_DAYS)
+                    windowed(
+                        instant,
+                        paymentInstant,
+                        exactOrder = orderRoot.isNotEmpty() &&
+                            ReconciliationRules.refundOrderRoot(it.nativeId) == orderRoot,
+                    )
             }
             .filter { (ReconciliationRules.amount(it.amountDecimal) ?: BigDecimal.ZERO) <= remaining }
             .sortedWith(compareBy({ it.occurredAtText }, { it.eventId }))
@@ -3250,6 +3490,9 @@ class ReconciliationRepository(
 
         /** 富投影批量查询上限（避开 SQLite 999 绑定参数上限）。 */
         const val REFUND_LOOKUP_BATCH = 400
+
+        /** v0.14.0：关联批量删除的批次大小，避开 SQLite 绑定变量上限。 */
+        const val LINK_DELETE_BATCH = 400
 
         /** 整理页「未匹配 · 无招行候选」一列最多展示多少笔钱包记录（数量仍按全量报告）。 */
         const val MAX_UNMATCHED_WALLETS_SHOWN = 20

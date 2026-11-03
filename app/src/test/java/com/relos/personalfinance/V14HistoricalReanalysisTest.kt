@@ -41,6 +41,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.math.BigDecimal
 
 /**
  * v0.14 验收：**历史账单安全重算**（规格 §5）。
@@ -161,9 +162,10 @@ class V14HistoricalReanalysisTest {
         assertTrue("受保护项不得出现在可安全应用里", plan.safeAutomatic.none { it.changeId == change.changeId })
         assertTrue("受保护项仍然出现在「需要你确认」里", plan.needsReview.any { it.changeId == change.changeId })
 
-        // 没有被批准 → 拒绝执行（而且还没到备份/写入那一步）。
-        val error = expectReanalysis { repository.apply(plan, emptySet()) }
-        assertEquals("APPROVAL_REQUIRED", error.reasonCode)
+        // 没勾选 → 一项都不改（规格 §5.4-1：勾选就是逐项确认，不会因为「有未勾选项」整单报错）。
+        val nothing = repository.apply(plan, emptySet())
+        assertEquals(0, nothing.applied)
+        assertEquals("没有勾选任何可应用的修复项。", nothing.message)
         assertEquals(0, db.dao().allReanalysisRuns().size)
         assertEquals(
             InvalidTransactionDecision.INVALID.name,
@@ -304,7 +306,16 @@ class V14HistoricalReanalysisTest {
         val again = repository.preview(ReanalysisRequest(modules = ReanalysisModule.ALL))
         val sameRow = again.changes.single { target.eventId in it.eventIds && it.changeKind == "POSTING_TRUTH" }
         assertEquals("修好之后再扫必须是 NO_CHANGE", ReanalysisTier.NO_CHANGE, sameRow.tier)
-        assertTrue(again.applicable.isEmpty())
+        // 重复来源是「建议」，同额同日不同单号本来就该继续列出来（规格 §4.3），
+        // 所以这里只断言**有效性/本人互转**类修复已经消失。
+        val remainingDecisions = again.applicable.filter {
+            it.changeKind in setOf("MARK_INVALID", "RESTORE_VALID", "SELF_TRANSFER_TO_NOT_SELF")
+        }
+        assertTrue(
+            "修好之后不应再有有效性/互转类的可应用项：" +
+                remainingDecisions.joinToString { it.changeKind + "/" + it.eventIds.joinToString(",") },
+            remainingDecisions.isEmpty(),
+        )
     }
 
     /**
@@ -440,10 +451,24 @@ class V14HistoricalReanalysisTest {
         val target = eventOf("wx-v14-bad")
         withValidity(target.eventId, InvalidTransactionDecision.INVALID.name, DeterminationOrigin.MANUAL)
         val plan = repository.preview(ReanalysisRequest(modules = ReanalysisModule.ALL))
-        // 恢复有效会把 32.00 重新计进个人支出 → 应用后支出必然变大。
+        val change = plan.changes.single { target.eventId in it.eventIds && it.changeKind.startsWith("RESTORE") }
+
+        // 规格 §5.4-6：默认勾选只有「可安全应用」的项，受保护项没勾就不该算进预计金额。
+        assertEquals(
+            "没有勾选任何可安全应用项时，预计金额必须等于改之前",
+            plan.summaryBefore.personalExpenseDecimal,
+            plan.summaryAfterPreview.personalExpenseDecimal,
+        )
+
+        // 显式勾上这一条之后，预计金额必须按同一套汇总口径把它算进去（32.00）。
         val before = plan.summaryBefore.personalExpenseDecimal.toBigDecimal()
-        val after = plan.summaryAfterPreview.personalExpenseDecimal.toBigDecimal()
-        assertTrue("恢复有效后个人支出应变大（before=$before after=$after）", after > before)
+        val after = repository.previewSummary(plan.planId, setOf(change.changeId))
+            .personalExpenseDecimal.toBigDecimal()
+        assertEquals(
+            "恢复有效后个人支出应正好多出这一笔（before=$before after=$after）",
+            BigDecimal("32.00"),
+            after - before,
+        )
         assertFalse(before.signum() < 0 || after.signum() < 0)
     }
 
@@ -526,9 +551,9 @@ class V14HistoricalReanalysisTest {
         )
     }
 
-    /** 规格 §5.5-2：受保护项没有勾选时必须拒绝执行，不能「顺便」改掉人工决定。 */
+    /** 规格 §5.4-1：只勾一项就只改这一项，另一项（哪怕是人工决定）保持原样。 */
     @Test
-    fun approvingOnlyOneOfTwoProtectedChangesIsRejected() = runBlocking {
+    fun approvingOnlyOneOfTwoProtectedChangesOnlyTouchesTheApprovedOne() = runBlocking {
         importRows(
             listOf(
                 Row("2026-09-01 12:00:00", "示例便利店", "12.00", "wx-guard-auto", "商户消费", "支出", "支付成功"),
@@ -545,13 +570,22 @@ class V14HistoricalReanalysisTest {
         )
         val plan = repository.preview(ReanalysisRequest(modules = setOf(ReanalysisModule.SELF_TRANSFER_RULE)))
         val autoChange = plan.changes.single { it.changeKind == "SELF_TRANSFER_TO_NOT_SELF" && auto.eventId in it.eventIds }
-        val error = expectReanalysis { repository.apply(plan, setOf(autoChange.changeId)) }
-        assertEquals("APPROVAL_REQUIRED", error.reasonCode)
-        // 一行都没写。
+        val manualChange = plan.changes.single { it.changeKind == "SELF_TRANSFER_TO_NOT_SELF" && manual.eventId in it.eventIds }
+
+        val result = repository.apply(plan, setOf(autoChange.changeId))
+        assertEquals(1, result.applied)
         assertEquals(
-            SelfTransferDecision.SELF.name,
+            "勾选的那条必须改掉",
+            SelfTransferDecision.NOT_SELF.name,
             db.dao().eventTransfersOf(listOf(auto.eventId)).single().decision,
         )
+        assertEquals(
+            "没勾选的人工决定必须原样保留",
+            SelfTransferDecision.SELF.name,
+            db.dao().eventTransfersOf(listOf(manual.eventId)).single().decision,
+        )
+        assertEquals(DeterminationOrigin.MANUAL.name, db.dao().eventTransfersOf(listOf(manual.eventId)).single().origin)
+        assertTrue("另一条仍在清单里等用户确认", manualChange.requiresHumanApproval)
     }
 
     /**

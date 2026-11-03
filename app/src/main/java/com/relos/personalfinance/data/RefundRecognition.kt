@@ -62,6 +62,7 @@ object RefundRecognition {
         sourceCategory = event.sourceCategory,
         eventType = event.eventType,
         status = event.status,
+        direction = event.direction,
     )
 
     /** 汇总紧凑投影重载（[TransactionSummaryRow] 已带展示元数据）。 */
@@ -73,6 +74,7 @@ object RefundRecognition {
         sourceCategory = row.sourceCategory,
         eventType = row.eventType,
         status = row.status,
+        direction = row.direction,
     )
 
     /** 候选紧凑投影重载（[LinkCandidateRow] 已带展示元数据）。 */
@@ -84,6 +86,7 @@ object RefundRecognition {
         sourceCategory = row.sourceCategory,
         eventType = row.eventType,
         status = row.status,
+        direction = row.direction,
     )
 
     /**
@@ -103,10 +106,16 @@ object RefundRecognition {
         sourceCategory: String = "",
         eventType: String = "",
         status: String = "",
+        direction: String = "",
     ): Boolean {
         if (hasRefundLabel(merchant) || hasRefundLabel(product) || hasRefundLabel(note)) return true
         if (transactionType.trim() in REFUND_TYPES) return true
         if (sourceCategory.trim() in REFUND_TYPES) return true
+        // v0.14.0：OUT 方向的「已退款」「已全额退款」「已退款(¥0.54)」是**支出进度**，不是退款入账。
+        // 把它当退款会同时压掉真实支出、让退款父单找不到，并让跨源关联少一端。
+        // 「退款成功」不算进度措辞：支付宝/微信把退款行本身导出成「支出 + 退款成功」。
+        val progressOnly = direction == "OUT" && status.contains("退款") && !status.contains("成功")
+        if (progressOnly) return false
         if (status.trim() in REFUND_COMPLETED_STATUS) return true
         return eventType.trim() == REFUND_TYPE
     }

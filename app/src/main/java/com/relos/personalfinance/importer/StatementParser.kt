@@ -335,9 +335,15 @@ object StatementParser {
         val currencyResolution = resolveCurrency(values, rowIndex, warnings)
         if (currencyResolution.needsReview) needsReview = true
         val nativeId = resolveNativeId(first(values, *NATIVE_ID_HEADERS), rowIndex, warnings)
+        val typeWording = first(values, "交易类型", "摘要", "交易分类")
         val eventType = when {
-            status.contains("退款") || first(values, "交易类型").contains("退款") -> "REFUND"
-            first(values, "交易类型", "摘要", "交易分类").contains("转账") -> "TRANSFER"
+            // 「交易类型/摘要」写退款才是真的退款行（整笔记录就是一次退款）。
+            typeWording.contains("退款") -> "REFUND"
+            // v0.14.0：「已退款」「已全额退款」这类进度措辞只说明**这笔支出被退过**，
+            // 它仍然是那笔支出（退款另有独立入账行）。eventType 仍按既有口径记 REFUND，
+            // 但退款识别（[RefundRecognition]）不再把 OUT 方向的进度措辞当成退款入账。
+            status.contains("退款") -> "REFUND"
+            typeWording.contains("转账") -> "TRANSFER"
             else -> "TRANSACTION"
         }
         if (status.contains("失败") || status.contains("关闭") || status.contains("撤销")) {

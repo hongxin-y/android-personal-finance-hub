@@ -31,6 +31,19 @@ enum class ReanalysisModule(val label: String) {
     companion object {
         /** 默认全集：用户不做选择时就是「全量只读扫描」。 */
         val ALL: Set<ReanalysisModule> = entries.toSet()
+
+        /**
+         * 规格 §5.4-4：这些模块还没有接进历史重算。
+         *
+         * 它们必须在预览里以 `NOT_IMPLEMENTED` 明确报告，**不能**显示「扫描成功」
+         * 而实际什么都没做。退款 / 跨来源重建目前走对账页的 `rebuildRefundLinks()` /
+         * `rebuildSameTransactionLinks()`；分类统计是投影，不产生需要修复的决定。
+         */
+        val NOT_IMPLEMENTED: Set<ReanalysisModule> = setOf(
+            REFUND_RECONCILIATION,
+            CROSS_SOURCE_RECONCILIATION,
+            CATEGORY_STATISTICS,
+        )
     }
 }
 

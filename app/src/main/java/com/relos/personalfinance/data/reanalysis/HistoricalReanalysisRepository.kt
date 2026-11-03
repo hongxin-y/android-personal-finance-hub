@@ -72,6 +72,14 @@ class HistoricalReanalysisRepository(
         },
     )
 
+    /** 计划对应的扫描范围（规格 §5.4-6：预览金额要按同一范围、按勾选集合重算）。 */
+    private val registeredRequests = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, ReanalysisRequest>(16, 0.75f, false) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ReanalysisRequest>?): Boolean =
+                size > MAX_REGISTERED_PLANS
+        },
+    )
+
     // ------------------------------------------------------------------ 预览
 
     /** 只读扫描并生成差异清单。不写库、不备份、不改任何决定。 */
@@ -80,6 +88,9 @@ class HistoricalReanalysisRepository(
         var skippedSources = 0
         val revision = sourceRevision()
         val rows = scanRows(request, errors)
+        // 规格 §5.4-7：候选卡片要能显示「来自哪个文件」，汇总行本身不含文档字段，
+        // 这里一次性取好 事件 → (文档, 文件名) 的映射，供证据 JSON 使用。
+        val sourceOf = sourceFilesOf(rows)
         val changes = ArrayList<ReanalysisChange>()
 
         if (ReanalysisModule.POSTING_TRUTH in request.modules ||
@@ -89,12 +100,36 @@ class HistoricalReanalysisRepository(
             changes += postingChanges(rows)
         }
         if (ReanalysisModule.DUPLICATE_SOURCE_SCAN in request.modules) {
-            changes += duplicateSourceSuggestions(rows)
+            changes += duplicateSourceSuggestions(rows, sourceOf)
         }
         // 规格 §5.4：本人互转规则也只对**自动来源**的决定重算，人工决定只列建议。
         if (ReanalysisModule.SELF_TRANSFER_RULE in request.modules) {
             changes += selfTransferChanges(rows)
         }
+        // 规格 §5.4-4：退款/跨来源重新对账还没有接入历史重算。**必须明确报告
+        // NOT_IMPLEMENTED**，绝不能显示「扫描成功」而实际什么都没处理。
+        request.modules
+            .filter { it in ReanalysisModule.NOT_IMPLEMENTED }
+            .sortedBy { it.name }
+            .forEach { module ->
+                changes += ReanalysisChange(
+                    changeId = changeId("MODULE_NOT_IMPLEMENTED", listOf(module.name)),
+                    eventIds = emptyList(),
+                    changeKind = "MODULE_NOT_IMPLEMENTED",
+                    beforeJson = JSONObject().put("module", module.name).put("label", module.label).toString(),
+                    proposedAfterJson = JSONObject()
+                        .put("module", module.name)
+                        .put("status", "NOT_IMPLEMENTED")
+                        .put("action", "USE_RECONCILIATION_REBUILD")
+                        .toString(),
+                    reasonCodes = listOf("NOT_IMPLEMENTED"),
+                    origin = DeterminationOrigin.LEGACY_UNKNOWN.name,
+                    conflict = false,
+                    requiresHumanApproval = false,
+                    tier = ReanalysisTier.BLOCKED,
+                )
+                errors += "模块「${module.label}」尚未接入历史重算（NOT_IMPLEMENTED），请用对账页的重建入口处理。"
+            }
         if (ReanalysisModule.SOURCE_REPARSE in request.modules ||
             ReanalysisModule.DATE_DIRECTION_METADATA in request.modules
         ) {
@@ -141,7 +176,9 @@ class HistoricalReanalysisRepository(
         }
 
         val before = summarize(rows, emptyMap())
-        val after = summarize(rows, changes.filter { it.tier != ReanalysisTier.BLOCKED }.associateBy { it.changeId })
+        // 规格 §5.4-5/6：预览金额用**正式汇总口径**（同一个 TransactionSummaryCalculator），
+        // 且按「默认勾选集合」重算 —— 不是把全部候选的假设效果都算成已选。
+        val after = summarize(rows, defaultSelection(changes).associateBy { it.changeId })
         val planId = sha256(
             buildString {
                 append(request.providers.sorted().joinToString(","))
@@ -168,25 +205,53 @@ class HistoricalReanalysisRepository(
         // 规格 §5.2：`apply(planId, …)` 只接受通过本仓库预览出来的计划。
         // 只保留最近几个（用户可能反复预览），避免无限增长。
         registeredPlans[planId] = plan
+        registeredRequests[planId] = request
         plan
     }
 
+    /** 默认勾选：可安全应用的项全部选中；需要人工确认的一律**不**默认选中。 */
+    private fun defaultSelection(changes: List<ReanalysisChange>): List<ReanalysisChange> =
+        changes.filter { it.tier == ReanalysisTier.SAFE_AUTOMATIC }
+
     /**
-     * 库指纹：事件数 / 文档数 / 最新 decidedAt / 最高流水号。
+     * 规格 §5.4-6：预览金额必须按**本次勾选的修复集合**重算。
      *
-     * 任何一个变了就认为用户在预览与提交之间动过数据 —— 这是规格 §5.4「数据已变化，
-     * 请重新扫描」的判据。刻意不用文件 mtime（不可靠且会被 WAL checkpoint 改变）。
+     * 用户勾掉某项之后，界面上的「预计金额」必须立刻回到只含已勾选项的口径，
+     * 不能继续显示「全部候选都生效」的假设结果。范围沿用原计划的扫描条件。
+     */
+    suspend fun previewSummary(planId: String, selectedChangeIds: Set<String>): ReanalysisSummary =
+        withContext(Dispatchers.IO) {
+            val plan = registeredPlans[planId]
+                ?: throw ReanalysisException("找不到这次预览的计划，请重新扫描。", "UNKNOWN_PLAN")
+            val request = registeredRequests[planId] ?: ReanalysisRequest()
+            val errors = mutableListOf<String>()
+            val rows = scanRows(request, errors)
+            val selected = plan.changes
+                .filter { it.changeId in selectedChangeIds && it.tier != ReanalysisTier.BLOCKED }
+                .associateBy { it.changeId }
+            summarize(rows, selected)
+        }
+
+    /**
+     * 库指纹：事件数 / 文档数 / 各类决定（有效性、本人互转、分类、重复来源）的条数与最后修改时间 / 关联数。
+     *
+     * 任何一个变了就认为用户在预览与提交之间动过数据 —— 这是规格 §5.4-8「数据已变化，
+     * 请重新扫描」的判据：**交易、分类、关联、人工决定**任何一处改动都要作废旧计划。
+     * 刻意不用文件 mtime（不可靠且会被 WAL checkpoint 改变）。
      */
     suspend fun sourceRevision(): String {
-        val eventCount = dao.eventCount()
-        val documentCount = dao.documentCount()
         val validity = dao.allEventValidity()
         val hash = sha256(
             buildString {
-                append(eventCount).append('|').append(documentCount)
+                append(dao.eventCount()).append('|').append(dao.documentCount())
                 append('|').append(validity.size)
                 append('|').append(validity.maxOfOrNull { it.updatedAtEpochMs } ?: 0L)
                 append('|').append(dao.allEventLinks().size)
+                append('|').append(dao.eventCategoryCount())
+                append('|').append(dao.eventCategoryLatestUpdate())
+                append('|').append(dao.eventTransferCount())
+                append('|').append(dao.eventTransferLatestUpdate())
+                append('|').append(dao.duplicateSourceDecisionCount())
             },
         )
         return hash.take(20)
@@ -378,12 +443,26 @@ class HistoricalReanalysisRepository(
      * 人工决定、都没有关联任何关系。**绝不自动标重**——规格明确「同日同额也不足以证实
      * 同一物理行」。用户必须逐条确认，确认后才写 `duplicate_source_decisions`。
      */
-    private suspend fun duplicateSourceSuggestions(rows: List<TransactionSummaryRow>): List<ReanalysisChange> {
+    private suspend fun duplicateSourceSuggestions(
+        rows: List<TransactionSummaryRow>,
+        sourceOf: Map<String, SourceFile>,
+    ): List<ReanalysisChange> {
         val decided = dao.allDuplicateSourceDecisions().map { it.duplicateEventId }.toSet()
-        val linked = dao.allEventLinks().flatMap { listOf(it.primaryEventId, it.secondaryEventId) }.toSet()
-        val validity = dao.allEventValidity().associateBy { it.eventId }
+        // 规格 §5.4-2：已经建立退款/跨来源关联的交易**照样可以作为重复参照**。
+        // 旧版把「已关联」整类排除，导致同一笔银行扣款重复导入后（其中一条已参与跨源关联）
+        // 永远发现不了重复。这里只排除「已经做过重复来源决定」的行，其余照常参与分组。
+        val sameTransactionPairs = dao.allEventLinks()
+            .filter { it.kind == "SAME_TRANSACTION" }
+            .map { setOf(it.primaryEventId, it.secondaryEventId) }
+            .toSet()
+        // 已经被用户判为「无效」的行本来就不计入收支，再报重复只会制造噪音；
+        // 这里**只**排除无效行 —— 已关联的行照样参与（规格 §5.4-2）。
+        val invalidRows = dao.allEventValidity()
+            .filter { it.decision == InvalidTransactionDecision.INVALID.name }
+            .map { it.eventId }
+            .toSet()
         val groups = rows
-            .filter { it.eventId !in decided && it.eventId !in linked && validity[it.eventId] == null }
+            .filter { it.eventId !in decided && it.eventId !in invalidRows }
             .groupBy { "${it.providerId}|${it.direction}|${it.currency}|${it.amountDecimal}|${it.occurredAtText.take(10)}" }
         val changes = ArrayList<ReanalysisChange>()
         groups.forEach { (key, group) ->
@@ -398,14 +477,21 @@ class HistoricalReanalysisRepository(
                 ) {
                     return@forEach
                 }
+                // 两条已经被判为「同一笔交易的两种来源」（钱包 + 银行）时，它们不是重复，
+                // 是同一笔的两个物理来源 —— 这类交给跨来源关联，不能报成重复来源。
+                if (setOf(canonical.eventId, duplicate.eventId) in sameTransactionPairs) return@forEach
                 changes += ReanalysisChange(
                     changeId = changeId("DUPLICATE_SOURCE", listOf(canonical.eventId, duplicate.eventId)),
                     eventIds = listOf(canonical.eventId, duplicate.eventId),
                     changeKind = "DUPLICATE_SOURCE_CANDIDATE",
-                    beforeJson = JSONObject().put("duplicate", duplicate.eventId).toString(),
+                    beforeJson = evidenceJson(duplicate, "duplicate", key, sourceOf),
                     proposedAfterJson = JSONObject()
                         .put("duplicate", duplicate.eventId)
                         .put("canonical", canonical.eventId)
+                        .put("canonicalMerchant", canonical.merchant)
+                        .put("canonicalNativeId", canonical.nativeId)
+                        .put("canonicalDocumentId", sourceOf[canonical.eventId]?.documentId.orEmpty())
+                        .put("canonicalFileName", sourceOf[canonical.eventId]?.fileName.orEmpty())
                         .toString(),
                     reasonCodes = listOf("SAME_PROVIDER", "SAME_DAY", "SAME_AMOUNT", key),
                     evidenceIds = listOf(canonical.eventId),
@@ -418,6 +504,49 @@ class HistoricalReanalysisRepository(
             }
         }
         return changes
+    }
+
+    /**
+     * 规格 §5.4-7：每条候选都要能回答「哪来的一笔、什么时候、多少钱、来自哪个文件」，
+     * 而不是只给一个事件 ID 尾号。这里把界面要展示的证据固化进计划 JSON，
+     * 这样预览面板不必再查库，撤销时也能还原当时的判断依据。
+     */
+    private fun evidenceJson(
+        row: TransactionSummaryRow,
+        role: String,
+        key: String,
+        sourceOf: Map<String, SourceFile> = emptyMap(),
+    ): String = JSONObject()
+        .put("role", role)
+        .put("eventId", row.eventId)
+        .put("providerId", row.providerId)
+        .put("occurredAt", row.occurredAtText)
+        .put("merchant", row.merchant)
+        .put("product", row.product)
+        .put("direction", row.direction)
+        .put("amount", row.amountDecimal)
+        .put("currency", row.currency)
+        .put("status", row.status)
+        .put("nativeId", row.nativeId.orEmpty())
+        .put("documentId", sourceOf[row.eventId]?.documentId.orEmpty())
+        .put("fileName", sourceOf[row.eventId]?.fileName.orEmpty())
+        .put("dedupeKey", key)
+        .toString()
+
+    /** 事件所属源文档（规格 §5.4-7 的「原始文件」证据）。 */
+    internal data class SourceFile(val documentId: String, val fileName: String)
+
+    private suspend fun sourceFilesOf(rows: List<TransactionSummaryRow>): Map<String, SourceFile> {
+        if (rows.isEmpty()) return emptyMap()
+        val names = dao.allDocuments().associate { it.documentId to it.fileName }
+        val result = HashMap<String, SourceFile>(rows.size)
+        rows.map { it.eventId }.chunked(400).forEach { chunk ->
+            dao.eventDocumentIdsOf(chunk).forEach { link ->
+                val documentId = link.documentId ?: return@forEach
+                result[link.eventId] = SourceFile(documentId, names[documentId].orEmpty())
+            }
+        }
+        return result
     }
 
     /**
@@ -505,15 +634,11 @@ class HistoricalReanalysisRepository(
             if (plan.sourceDbRevision != sourceRevision()) {
                 throw ReanalysisException("数据在预览后发生了变化，请重新扫描。", "STALE_PLAN")
             }
-            // 顺序是契约：先把「需要人工确认」的拦截做完，再谈「有没有勾选」。
-            // 反过来的话，一个全部由受保护项组成的计划在空勾选时会错误地得到
-            // 「没有勾选任何可应用的修复项」，而不是明确的「需要你逐项确认」。
+            // 规格 §5.4-1：勾选本身就是「逐项确认」。只批准 2 项就只处理这 2 项，
+            // **不能**因为另外 200 项没勾就整单拒绝 —— 旧实现把「存在未勾选项」
+            // 当成错误，导致选择性应用根本不可用。
             val applicable = plan.changes.filter {
                 it.tier != ReanalysisTier.NO_CHANGE && it.tier != ReanalysisTier.BLOCKED
-            }
-            val unapproved = applicable.filter { it.requiresHumanApproval && it.changeId !in approvedChangeIds }
-            if (unapproved.isNotEmpty()) {
-                throw ReanalysisException("有 ${unapproved.size} 项需要你逐项确认后才能修改。", "APPROVAL_REQUIRED")
             }
             val selected = applicable.filter { it.changeId in approvedChangeIds }
             if (selected.isEmpty()) {

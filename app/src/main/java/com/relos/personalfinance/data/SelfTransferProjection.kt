@@ -12,7 +12,7 @@ package com.relos.personalfinance.data
  * - 列表筛选、统计分桶、界面标签**共用同一个**判定，避免三处各写一套规则。
  *
  * 判定优先级（保守）：
- * 1. 用户手动决定优先：`SELF` = 本人互转；`NOT_SELF` = 不是本人互转（**覆盖**自动语义）；
+ * 1. 用户手动决定优先：`SELF` = 本人互转；`NOT_SELF` = 不是本人互转（**覆盖**自动语义，同时取消自动的「已排除」状态）；
  * 2. 没有手动决定时，才看自动语义：结构化摘要命中「朝朝宝转入/朝朝宝转出」→ 本人互转；
  *    摘要里是独立费用（手续费…）或独立收益（收益/利息…）时**不是**本人互转（真实收支）；
  * 3. 其余一律不是本人互转：普通「转账」、同名商户、金额/时间相同都不是证据。
@@ -67,6 +67,16 @@ data class SelfTransferStatus(
 
     /** 只有自动语义（没有手动决定）时才为 true：这些记录的 `event_transfers` 仍是空的。 */
     val isAutomaticOnly: Boolean get() = manual == null && autoReason != null
+
+    /**
+     * v0.14.0（黄金用例 S02）：用户**亲手**否认过本人互转（`NOT_SELF` 且来源是 `MANUAL`）。
+     *
+     * 旧版本的自动规则也会写 `NOT_SELF`，与用户手写的无法区分；只有 `MANUAL` 才能证明
+     * 「用户说了不是本人互转」，本金/理财语义据此让位
+     * （见 [com.relos.personalfinance.data.AccountingContributionResolver.resolve] 第 6 步）。
+     */
+    val userRejectedSelfTransfer: Boolean
+        get() = manual == SelfTransferDecision.NOT_SELF && origin == DeterminationOrigin.MANUAL
 
     /** 界面标签：说清来源，避免用户以为数据库被改写。 */
     val label: String?
@@ -179,6 +189,9 @@ object SelfTransferProjection {
         mode: SummaryMode,
     ): Boolean {
         if (!excludeSelfTransfers || !status.isSelf) return false
+        // v0.14.0：用户手动说「不是本人互转」时，自动规则（朝朝宝/基金申赎）的
+        // 「已排除」状态必须一起作废，否则用户的选择只是在标签上生效、金额照旧不计。
+        if (status.source == SelfTransferSource.MANUAL && status.manual == SelfTransferDecision.NOT_SELF) return false
         return when (status.source) {
             SelfTransferSource.MANUAL -> true
             SelfTransferSource.AUTO_CHAOCHAOBAO -> mode == SummaryMode.PERSONAL

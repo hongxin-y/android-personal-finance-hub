@@ -1,5 +1,6 @@
 package com.relos.personalfinance.data
 
+import com.relos.personalfinance.data.ledger.PostingTruth
 import java.math.BigDecimal
 
 /**
@@ -266,11 +267,16 @@ object TransactionSummaryCalculator {
             // 资金发生事实先于显示筛选、本人互转和退款投影：确认没有发生的记录只保留审计展示，
             // 有退款原付款 / 银行扣款等硬证据时按已发生处理；只是「状态写着关闭」仍然待核对，
             // 不会自动变成 0，也不会自动变成已入账（v0.13.33 spec §3.3 / §6）。
+            // v0.14.0：有确认退款的原付款必须以「已付款」作为资金事实——
+            // 支付宝把「支付后全额退款」的原单导出成「不计收支/交易关闭」，
+            // 若先按关闭判定就会落到 NOT_POSTED，原消费和退款两笔一起消失（现金口径也看不到）。
             val contribution = AccountingContributionResolver.resolve(
                 row = row,
                 evidence = evidence,
                 confirmedRefund = isConfirmedRefund,
                 refundParent = !parentRefunds.isNullOrEmpty(),
+                refundParentConfirmed = !parentRefunds.isNullOrEmpty(),
+                confirmedRefundLink = !parentRefunds.isNullOrEmpty(),
                 refundOffset = refundOffsetOf(parentRefunds.orEmpty(), row.currency),
                 splitCategories = splitsOf(row.eventId),
             )
@@ -279,7 +285,7 @@ object TransactionSummaryCalculator {
                 notPosted++
                 continue
             }
-            if (evidence.isDuplicateSource) {
+            if (evidence.isDuplicateSource && evidence.duplicateSourceCanonicalId != row.eventId) {
                 uncertain++
                 continue
             }
@@ -355,6 +361,11 @@ object TransactionSummaryCalculator {
                 reconciled++
                 continue
             }
+            // v0.14.0：被候选「重复来源」标记、但尚未确认的记录按不确定处理（不计金额）。
+            if (contribution.isDuplicateSource) {
+                uncertain++
+                continue
+            }
             if (!parentRefunds.isNullOrEmpty()) {
                 // 有确认退款的原消费：净支出 = 原支出 − 累计退款（退款额归本期原消费月份）。
                 val gross = ReconciliationRules.refundParentAmount(row, allowNeedsReview = true, confirmedRefundLink = true)
@@ -384,26 +395,33 @@ object TransactionSummaryCalculator {
                 uncertain++
                 continue
             }
-            if (CapitalTransferRules.isCapitalTransfer(row)) {
-                if (eligible != null) {
-                    capital++
-                    val currencyTotals = totals()
-                    when (eligible.direction) {
-                        FlowDirection.IN -> currencyTotals.capitalIn = currencyTotals.capitalIn.add(eligible.amount)
-                        FlowDirection.OUT -> currencyTotals.capitalOut = currencyTotals.capitalOut.add(eligible.amount)
+            // v0.14.0（黄金用例 S02）：个人口径的本金/理财判定统一交给 [AccountingContributionResolver]——
+            // 它已经处理了「用户亲手标了『不是本人互转』→ 本金语义让位」与「方向未知的本金单列」，
+            // 旧分支只看摘要文字，会把用户的决定覆盖掉。
+            if (contribution.isCapitalTransfer) {
+                when {
+                    contribution.cashIn.signum() != 0 -> {
+                        capital++
+                        totals().capitalIn = totals().capitalIn.add(contribution.cashIn)
                     }
-                    continue
+                    contribution.cashOut.signum() != 0 -> {
+                        capital++
+                        totals().capitalOut = totals().capitalOut.add(contribution.cashOut)
+                    }
+                    else -> {
+                        // 摘要明确是本金划转，但账单没给方向：单列本金、金额单独解释，不猜方向。
+                        // 金额是否可核由 [unknownDirectionCapitalAmount] 自己把关
+                        // （失败状态、非法日期、零金额、空币种一律拒绝，留在待核对里）。
+                        val unknownAmount = unknownDirectionCapitalAmount(row)
+                        if (unknownAmount != null) {
+                            capital++
+                            totals().capitalUnknown = totals().capitalUnknown.add(unknownAmount)
+                        } else {
+                            // 什么都没记入，就不要凭空建一个币种分桶（否则会出现金额全零的空桶）。
+                            uncertain++
+                        }
+                    }
                 }
-                // 摘要明确是本金划转，但账单没给方向：单列本金、金额单独解释，不猜方向。
-                // 原 NEEDS_REVIEW 质量与原因保留（本金桶只说明它不是个人消费）。
-                val unknownAmount = unknownDirectionCapitalAmount(row)
-                if (unknownAmount != null) {
-                    capital++
-                    val currencyTotals = totals()
-                    currencyTotals.capitalUnknown = currencyTotals.capitalUnknown.add(unknownAmount)
-                    continue
-                }
-                uncertain++
                 continue
             }
             if (eligible == null) {

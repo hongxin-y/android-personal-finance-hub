@@ -98,7 +98,10 @@ object DefaultLedgerRules {
         ),
         AutoRule(
             id = "self-douyin-monthly-repay",
-            pattern = "抖音.{0,8}(月付|放心借).{0,8}还款|还款.{0,8}(月付|放心借)",
+            // v0.14.0：只认抖音自己的月付/放心借。**美团月付还款是支出**（用户口径：
+            // 美团消费明细不在账单里，还款是唯一能记账的地方），不能被这条规则吃掉，
+            // 所以这里刻意不写裸「月付」。
+            pattern = "抖音.{0,8}(月付|放心借).{0,8}还款|(月付|放心借).{0,8}还款.{0,8}抖音|放心借.{0,8}还款",
             matchType = AutoRuleMatchType.REGEX,
             action = AutoRuleAction.SELF_TRANSFER,
             description = "抖音月付/放心借还款：消费已记支出，还款不再算支出",

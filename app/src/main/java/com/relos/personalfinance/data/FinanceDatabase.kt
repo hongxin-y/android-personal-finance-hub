@@ -1232,6 +1232,22 @@ interface FinanceDao {
     @Query("SELECT * FROM event_transfers WHERE eventId IN (:eventIds)")
     suspend fun eventTransfersOf(eventIds: List<String>): List<EventTransferEntity>
 
+    /**
+     * 决定类数据的**变更指纹**（规格 §5.4-8：预览之后分类/本人互转/有效性/重复来源
+     * 任何一处被改动，旧计划都必须作废）。
+     *
+     * 只聚合「条数 + 最后修改时间」这类廉价可比的标量，不读全表内容：
+     * 计划过期检查每次应用前都要跑一次，不能因为它把整库读进内存。
+     */
+    @Query("SELECT COALESCE(MAX(updatedAtEpochMs), 0) FROM event_categories")
+    suspend fun eventCategoryLatestUpdate(): Long
+
+    @Query("SELECT COALESCE(MAX(updatedAtEpochMs), 0) FROM event_transfers")
+    suspend fun eventTransferLatestUpdate(): Long
+
+    @Query("SELECT COUNT(*) FROM duplicate_source_decisions")
+    suspend fun duplicateSourceDecisionCount(): Int
+
     /** 按 ID 批量取所属源文档（历史重算预览统计「涉及多少份文件」用；汇总行不含该字段）。 */
     @Query("SELECT eventId, documentId FROM normalized_events WHERE eventId IN (:eventIds)")
     suspend fun eventDocumentIdsOf(eventIds: List<String>): List<EventDocumentId>

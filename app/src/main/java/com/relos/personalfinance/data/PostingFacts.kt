@@ -108,7 +108,14 @@ data class EvidenceSnapshot(
             refundParentEventIds.isNotEmpty() ||
             crossSourceEqualAmountEventIds.isNotEmpty()
 
-    val isDuplicateSource: Boolean get() = duplicateSourceCanonicalId != null
+    /**
+     * v0.14.0：只有「指向另一笔事件的重复来源决定」才算重复来源。
+     *
+     * 历史重算在候选卡上会先把 `canonicalEventId` 填成本事件自身（还没配对成功），
+     * 那种占位绝不能把记录本身判成重复、直接从账本里扣掉。
+     */
+    val isDuplicateSource: Boolean
+        get() = duplicateSourceCanonicalId?.isNotBlank() == true
 
     fun evidenceIds(): List<String> =
         (bankPostedEventIds + refundParentEventIds + crossSourceEqualAmountEventIds + listOfNotNull(duplicateSourceCanonicalId))
@@ -169,6 +176,28 @@ object PostingFactResolver {
     /** 旧数据里的「有效」：**不**等于「已发生」（`VALID` 只否认无效）。 */
     const val LEGACY_VALID_NOT_EVIDENCE = "LEGACY_VALID_NOT_EVIDENCE"
 
+    /** 还款语义（月付/信用卡/花呗/借呗/白条主动还款）本身就走资金。 */
+    const val REPAYMENT_SEMANTICS_POSTED = "REPAYMENT_SEMANTICS_POSTED"
+
+    /** 还款类措辞：与 [InvalidTransactionRules] 的还款白名单保持一致（只认具体动作，不认「信用借还」大类）。 */
+    private val REPAYMENT_ACTIONS = listOf(
+        "主动还款", "自动还款", "预约还款", "信用卡还款", "还信用卡", "信用还款", "还款",
+        "信贷业务待还款", "待还款账户", "花呗", "借呗", "月付", "白条",
+    )
+
+    private fun repaymentEvidence(raw: TransactionSummaryRow): String? {
+        // 费用性质优先：还款手续费是真实现金流，但它的资金事实由上层费用口径解释，
+        // 不在这里被「还款」二字带成「本金已发生」。
+        val parts = listOf(raw.transactionType, raw.product, raw.note, raw.merchant)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        for (part in parts) {
+            val phrase = REPAYMENT_ACTIONS.firstOrNull { part.contains(it) } ?: continue
+            return phrase
+        }
+        return null
+    }
+
     fun resolve(
         raw: TransactionSummaryRow,
         decisions: DecisionSnapshot = DecisionSnapshot.of(raw),
@@ -197,7 +226,25 @@ object PostingFactResolver {
         // 3. 「可能没发生」的文案 + 完全没有资金证据 + 没有用户写下任何确认 → 待核对。
         //    注意：`VALID` 不是资金证据，它只否认「无效」，所以美团那种
         //    「交易关闭 + 历史 VALID」仍然落在这里，由预览标成冲突等人决定。
+        //    v0.14.0 修正：状态明确写着「关闭 / 已关闭 / 已取消 / 已失效」时，连「还款」语义
+        //    都不能把它判成已发生 —— 额度还款在关闭后可能被撤销或改从另一渠道扣款（真实账单里
+        //    美团月付 2596.52 就是用户确认取消的那一笔），必须停在待核对等人工或资金证据。
         if (looksCancelled(raw.status) && !evidence.hasPostedEvidence) {
+            // 3a. v0.14.0：信用类「还款」语义本身就走资金。
+            //
+            //     真实账单里「美团订单-【美团月付】主动还款2026年5月账单」这类记录，
+            //     支付宝把**已结清的额度**导出成「交易关闭」——钱确实已经扣了，只是这笔订单
+            //     不再是「待完成」状态。还款只有一种发生方式：先把钱付出去。
+            //     因此还款语义本身可作为「已发生」的证据（不是 NOT_POSTED，也不是待核对），
+            //     与「信用借还」这种**大类名称**不同：大类不代表这笔钱动过。
+            val repayment = if (looksCancelled(raw.status)) null else repaymentEvidence(raw)
+            if (repayment != null) {
+                return PostingDecision(
+                    truth = PostingTruth.POSTED,
+                    origin = DeterminationOrigin.AUTO,
+                    reasonCodes = setOf(REPAYMENT_SEMANTICS_POSTED),
+                )
+            }
             val reasons = linkedSetOf(CLOSED_WITHOUT_FUNDING_EVIDENCE)
             if (decisions.isValid) reasons += LEGACY_VALID_NOT_EVIDENCE
             return PostingDecision(

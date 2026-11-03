@@ -27,6 +27,16 @@ data class AccountingContribution(
     val displayAmount: BigDecimal = BigDecimal.ZERO,
     /** 决定来源（资金事实 / 本人互转），供界面与预览区分「你定的」和「旧数据」。 */
     val origin: DeterminationOrigin = DeterminationOrigin.AUTO,
+    /**
+     * v0.14.0：这条记录已被判定为「重复来源记录」——只保留审计展示，不贡献任何金额。
+     * 与 [posting] 无关：重复来源行本身可能确实发生过（所以不能在统计里再加一次）。
+     */
+    val isDuplicateSource: Boolean = false,
+    /**
+     * v0.14.0：这条记录按「本金/账户间划转」处理（不是个人消费，资金流水口径照旧）。
+     * 只有第 6 步会置为 true——统计器据此把它计入本金桶，而不是普通支出。
+     */
+    val isCapitalTransfer: Boolean = false,
 ) {
     /** 是否有任何统计口径的贡献（全 0 表示只用于审计展示）。 */
     val contributes: Boolean
@@ -64,6 +74,11 @@ object AccountingContributionResolver {
      * @param evidence 跨来源证据；默认没有证据（纯函数调用方可以只给行）。
      * @param confirmedRefund 这条记录本身是否已被确认为退款入账（`REFUND` 关联的 secondary）。
      * @param refundParent 这条记录是否是被确认退款的原付款（`REFUND` 关联的 primary）。
+     * @param refundParentConfirmed v0.14.0：原付款的退款关联是否**已确认**（只算 AUTO/人工已确认的关联，
+     *   未确认候选不算）。确认退款链本身就是「钱真的走了」的硬证据：支付宝把
+     *   「支付后全额退款」的原单导出成「不计收支/交易关闭」，此时必须先按已付款处理，
+     *   否则原消费与退款会一起从账本消失。
+     * @param confirmedRefundLink 与 [refundParentConfirmed] 同义，保留可读的调用名。
      * @param refundOffset 已确认退款累计金额（只对原付款有意义，按原额封顶）。
      * @param splitCategories 用户拆分（分类 → 金额），合计等于原始金额时才参与。
      */
@@ -72,11 +87,22 @@ object AccountingContributionResolver {
         evidence: EvidenceSnapshot = EvidenceSnapshot.EMPTY,
         confirmedRefund: Boolean = false,
         refundParent: Boolean = false,
+        refundParentConfirmed: Boolean = false,
+        confirmedRefundLink: Boolean = false,
         refundOffset: BigDecimal = BigDecimal.ZERO,
         splitCategories: Map<String, BigDecimal> = emptyMap(),
     ): AccountingContribution {
         val decisions = DecisionSnapshot.of(row)
-        val posting = PostingFactResolver.resolve(row, decisions, evidence)
+        val refundChainProvesPosting = confirmedRefundLink || refundParentConfirmed
+        val posting = PostingFactResolver.resolve(
+            row,
+            decisions,
+            if (refundChainProvesPosting && !evidence.hasPostedEvidence) {
+                evidence.copy(refundParentEventIds = evidence.refundParentEventIds + row.eventId)
+            } else {
+                evidence
+            },
+        )
         val currency = row.currency.trim()
         val raw = parseAmount(row.amountDecimal) ?: BigDecimal.ZERO
         val base = AccountingContribution(
@@ -91,7 +117,7 @@ object AccountingContributionResolver {
         if (posting.truth == PostingTruth.NOT_POSTED) return base
 
         // 2. 重复来源记录：原始记录保留可查，但只允许规范事件贡献一次。
-        if (evidence.isDuplicateSource) return base.copy(origin = DeterminationOrigin.MANUAL)
+        if (evidence.isDuplicateSource) return base.copy(origin = DeterminationOrigin.MANUAL, isDuplicateSource = true)
 
         // 3. 已确认抵扣的退款：不计收入，抵扣额挂到原付款。
         if (confirmedRefund) {
@@ -99,21 +125,26 @@ object AccountingContributionResolver {
         }
 
         // 4. 本人互转：不计个人消费，但资金确实移动了。
+        // v0.14.0：只有**用户明确确认**（或旧数据里已经落库的决定）才算本人互转；
+        // 自动规则给出的语义只是猜测——用户把它标成「不是本人互转」之后，
+        // 这条记录必须回到普通收支而不是继续被自动语义排除。
+        // 证据不足（待核对 / 方向未知）时也不猜：资金是否移动先由第 7 步处理。
+        // 本金动作（基金申购/赎回、余额宝转出等）在这里也要**保留本金标记**：
+        // 用户标了本人互转的记录仍然属于「资金搬运」，统计器要把它记进本金桶而不是普通支出。
         val selfStatus = SelfTransferProjection.of(row)
-        if (selfStatus.isSelf) {
+        val capitalPure = CapitalTransferRules.isCapitalTransfer(row)
+        if (selfStatus.isSelf && (selfStatus.manual == SelfTransferDecision.SELF || posting.truth == PostingTruth.POSTED)) {
             val flow = StatementFlowEligibility.evaluate(row)
             if (flow != null) {
                 return when (flow.direction) {
-                    FlowDirection.IN -> base.copy(cashIn = flow.amount)
-                    FlowDirection.OUT -> base.copy(cashOut = flow.amount)
+                    FlowDirection.IN -> base.copy(cashIn = flow.amount, isCapitalTransfer = capitalPure)
+                    FlowDirection.OUT -> base.copy(cashOut = flow.amount, isCapitalTransfer = capitalPure)
                 }
             }
-            val amount = if (posting.truth == PostingTruth.POSTED) raw else BigDecimal.ZERO
-            return when (row.direction) {
-                "IN" -> base.copy(cashIn = amount)
-                "OUT" -> base.copy(cashOut = amount)
-                else -> base
-            }
+            // v0.14.0：流不成立（失败状态、非法日期、零金额、空币种、方向未知）时**不许**按
+            // 原始金额硬造一笔资金移动——那会让坏数据被本金桶悄悄收下。只保留本金标记，
+            // 让汇总器把它交给「方向未注明的本金」或待核对处理。
+            return base.copy(isCapitalTransfer = capitalPure)
         }
 
         // 5. 原付款：个人消费按净额（原额 − 累计退款，退款按原额封顶）。
@@ -133,13 +164,18 @@ object AccountingContributionResolver {
         }
 
         // 6. 本金/账户间划转：不是个人消费。
+        // v0.14.0：本金语义**不因**用户把某条标成「不是本人互转」而消失。
+        // 「不是本人互转」只否认「这两条是我自己的账户对倒」，不否认「这是把钱挪进/挪出投资账户」；
+        // 真实账单里余额宝→银行卡、黄金买入、朝朝宝转出都属于本金搬运，
+        // 把它们改判成消费会把存款搬家算成花掉了（规格 manifest S02/S05）。
         if (CapitalTransferRules.isCapitalTransfer(row)) {
+
             val flow = StatementFlowEligibility.evaluate(row)
             val amount = flow?.amount ?: BigDecimal.ZERO
             return when (row.direction) {
-                "IN" -> base.copy(cashIn = amount)
-                "OUT" -> base.copy(cashOut = amount)
-                else -> base
+                "IN" -> base.copy(cashIn = amount, isCapitalTransfer = true)
+                "OUT" -> base.copy(cashOut = amount, isCapitalTransfer = true)
+                else -> base.copy(isCapitalTransfer = true)
             }
         }
 
@@ -162,6 +198,10 @@ object AccountingContributionResolver {
             )
         }
     }
+
+    /** 这条决定是不是用户亲手写的（旧数据没有 origin 时视为「来源不明」，不算用户手写）。 */
+    fun isManualDecision(origin: String?): Boolean =
+        origin?.trim().equals(DeterminationOrigin.MANUAL.name, ignoreCase = true)
 
     /** 拆分合计必须精确等于原始金额，否则视为不完整拆分（与既有拆分规则一致）。 */
     fun categoriesSumMatches(splits: Map<String, BigDecimal>, total: BigDecimal): Boolean {

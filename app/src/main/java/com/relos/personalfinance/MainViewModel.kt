@@ -30,6 +30,7 @@ import com.relos.personalfinance.data.reanalysis.ReanalysisModule
 import com.relos.personalfinance.data.reanalysis.ReanalysisPlan
 import com.relos.personalfinance.data.reanalysis.ReanalysisRequest
 import com.relos.personalfinance.data.reanalysis.ReanalysisResult
+import com.relos.personalfinance.data.reanalysis.ReanalysisSummary
 import com.relos.personalfinance.data.reanalysis.ReanalysisTier
 import com.relos.personalfinance.data.VALIDITY_MODE_ALL
 import com.relos.personalfinance.data.RefundVisibility
@@ -351,6 +352,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _reanalysisSelection = MutableStateFlow<Set<String>>(emptySet())
     private val _reanalysisBusy = MutableStateFlow(false)
     private val _reanalysisResult = MutableStateFlow<ReanalysisResult?>(null)
+    private val _reanalysisSelectionSummary = MutableStateFlow<ReanalysisSummary?>(null)
     private var explanationJob: Job? = null
 
     /** v0.13.15：当前详情页的退款拆解（多笔部分退款逐条列出）。 */
@@ -2513,6 +2515,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val reanalysisResult: StateFlow<ReanalysisResult?> = _reanalysisResult.asStateFlow()
 
+    /** 规格 §5.4-6：按当前勾选集合重算出来的预计金额（null = 还没算过）。 */
+    val reanalysisSelectionSummary: StateFlow<ReanalysisSummary?> = _reanalysisSelectionSummary.asStateFlow()
+
     /**
      * 历史账单重算预览（规格 §5）：**只读**扫描，不写库、不改任何决定，
      * 把「哪里会变、变成什么、为什么」列出来交给用户逐项确认。
@@ -2525,6 +2530,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val plan = reanalysisRepository.preview(ReanalysisRequest(modules = ReanalysisModule.ALL))
                 _reanalysisPlan.value = plan
                 _reanalysisSelection.value = plan.safeAutomatic.map { it.changeId }.toSet()
+                _reanalysisSelectionSummary.value = plan.summaryAfterPreview
                 recordMaintenance(
                     "历史账单重算预览",
                     "扫描 ${plan.scannedEvents} 笔：可安全应用 ${plan.safeAutomatic.size} 项，" +
@@ -2544,21 +2550,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (change.tier == ReanalysisTier.NO_CHANGE || change.tier == ReanalysisTier.BLOCKED) return
         val current = _reanalysisSelection.value
         _reanalysisSelection.value = if (changeId in current) current - changeId else current + changeId
+        refreshReanalysisSelectionSummary()
     }
 
     /** 把「需你确认」的项一次全勾上（仍然在对话框里二次确认后才写库）。 */
     fun selectAllReviewableReanalysis() {
         val plan = _reanalysisPlan.value ?: return
         _reanalysisSelection.value = plan.applicable.map { it.changeId }.toSet()
+        refreshReanalysisSelectionSummary()
     }
 
     fun clearReanalysisSelection() {
         _reanalysisSelection.value = emptySet()
+        refreshReanalysisSelectionSummary()
+    }
+
+    /**
+     * 规格 §5.4-6：勾选变化后按**当前勾选集合**重算预计金额。
+     *
+     * 界面上的「预计」必须跟着勾选走，不能一直显示「全部候选都生效」的假设结果。
+     */
+    private fun refreshReanalysisSelectionSummary() {
+        val plan = _reanalysisPlan.value ?: return
+        val selected = _reanalysisSelection.value
+        viewModelScope.launch {
+            runCatching { reanalysisRepository.previewSummary(plan.planId, selected) }
+                .onSuccess { _reanalysisSelectionSummary.value = it }
+        }
     }
 
     fun dismissReanalysisPlan() {
         _reanalysisPlan.value = null
         _reanalysisSelection.value = emptySet()
+        _reanalysisSelectionSummary.value = null
     }
 
     /** 应用已勾选项：备份 → 单事务写入 → 永久运行记录（可撤销）。 */

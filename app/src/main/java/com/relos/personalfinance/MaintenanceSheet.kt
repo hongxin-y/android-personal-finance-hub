@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.reanalysis.ReanalysisChange
 import com.relos.personalfinance.data.reanalysis.ReanalysisPlan
 import com.relos.personalfinance.data.reanalysis.ReanalysisResult
+import com.relos.personalfinance.data.reanalysis.ReanalysisSummary
 import com.relos.personalfinance.data.reanalysis.ReanalysisTier
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -57,6 +58,7 @@ internal fun MaintenanceSheet(
     onDismissReanalysis: () -> Unit = {},
     onApplyReanalysis: () -> Unit = {},
     onRestoreReanalysis: () -> Unit = {},
+    reanalysisSelectionSummary: ReanalysisSummary? = null,
 ) {
     ProtoSheet(
         scope = ProtoSheetScope(onDismiss = onDismiss),
@@ -102,6 +104,7 @@ internal fun MaintenanceSheet(
                 onDismissPlan = onDismissReanalysis,
                 onApply = onApplyReanalysis,
                 onRestore = onRestoreReanalysis,
+                selectionSummary = reanalysisSelectionSummary,
             )
             Text("处理记录（永久保留）", style = MaterialTheme.typography.titleMedium)
             if (records.isEmpty()) {
@@ -156,6 +159,7 @@ private fun ReanalysisSection(
     onDismissPlan: () -> Unit,
     onApply: () -> Unit,
     onRestore: () -> Unit,
+    selectionSummary: ReanalysisSummary? = null,
 ) {
     Text("重新分析历史账单（先预览）", style = MaterialTheme.typography.titleMedium)
     Text(
@@ -221,6 +225,7 @@ private fun ReanalysisPlanBody(
     onToggle: (String) -> Unit,
     onSelectAll: () -> Unit,
     onClear: () -> Unit,
+    selectionSummary: ReanalysisSummary? = null,
 ) {
     var expandedKinds by remember { mutableStateOf(setOf<String>()) }
     // 规格 §5.6「按问题类型展开」：分组是本地 UI 状态，不写库、不影响勾选。
@@ -245,6 +250,17 @@ private fun ReanalysisPlanBody(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (selectionSummary != null) {
+                // 规格 §5.4-6：这一行只算**已勾选**的项，勾选一变就重算。
+                Text(
+                    "按当前勾选：个人支出 ${plan.summaryBefore.personalExpenseDecimal} → " +
+                        "${selectionSummary.personalExpenseDecimal}；现金流出 ${plan.summaryBefore.cashFlowDecimal} → " +
+                        "${selectionSummary.cashFlowDecimal}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("reanalysis-selected-summary"),
+                )
+            }
             plan.errors.forEach { message ->
                 Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
             }
@@ -331,12 +347,18 @@ private fun ReanalysisChangeRow(change: ReanalysisChange, selected: Boolean, onT
         "MARK_INVALID" -> "标为无效（不计入收支）"
         "RESTORE_VALID" -> "恢复有效（重新计入收支）"
         "DUPLICATE_SOURCE_CANDIDATE" -> "重复来源（保留一条贡献）"
+        "SELF_TRANSFER_TO_NOT_SELF" -> "本人互转改回「不是互转」"
         "SELF_TRANSFER" -> "本人互转（不计入个人收支）"
+        "MODULE_NOT_IMPLEMENTED" -> "尚未接入重算"
+        "SKIPPED_SOURCE_UNAVAILABLE" -> "源文件缺失或已变更"
         else -> change.changeKind
     }
     val detail = buildString {
         append(label)
-        if (change.eventIds.isNotEmpty()) append(" · ").append(change.eventIds.first().takeLast(8))
+        // 规格 §5.4-7：候选必须能看出「哪来的一笔、什么时候、多少钱、来自哪个文件」，
+        // 而不是只给一个事件 ID 尾号。
+        val evidence = evidenceOf(change.beforeJson)
+        evidence?.let { append(" · ").append(it) }
         if (change.reasonCodes.isNotEmpty()) append(" · ").append(change.reasonCodes.take(2).joinToString(","))
         if (change.requiresHumanApproval) append(" · 需确认")
     }
@@ -347,6 +369,26 @@ private fun ReanalysisChangeRow(change: ReanalysisChange, selected: Boolean, onT
         onClick = { onToggle(change.changeId) },
         toggle = true,
     )
+}
+
+/** 从预览计划的证据 JSON 里拼出「日期 商户 金额 · 文件」；解析失败时返回 null。 */
+internal fun evidenceOf(beforeJson: String): String? {
+    if (beforeJson.isBlank()) return null
+    val json = runCatching { org.json.JSONObject(beforeJson) }.getOrNull() ?: return null
+    val merchant = json.optString("merchant").ifBlank { json.optString("product") }
+    val amount = json.optString("amount")
+    val currency = json.optString("currency")
+    val occurredAt = json.optString("occurredAt")
+    val fileName = json.optString("fileName")
+    val provider = json.optString("providerId")
+    val parts = listOfNotNull(
+        occurredAt.take(10).takeIf { it.isNotBlank() },
+        merchant.takeIf { it.isNotBlank() },
+        amount.takeIf { it.isNotBlank() }?.let { if (currency.isBlank()) it else "$it $currency" },
+        provider.takeIf { it.isNotBlank() },
+        fileName.takeIf { it.isNotBlank() },
+    )
+    return parts.joinToString(" ").takeIf { it.isNotBlank() }
 }
 
 /** 列表最多展示多少行（其余靠「全选」一次勾上；不在界面里堆几百行）。 */

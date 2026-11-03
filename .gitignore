@@ -1,3 +1,7 @@
+# 真实账单离线回放：原始账单与运行产物一律不入库。
+private-bills/
+offline-replay-output/
+app/offline-replay-output/
 # Never commit real financial evidence or credentials
 evidence/samples/**
 evidence/device-logs/**

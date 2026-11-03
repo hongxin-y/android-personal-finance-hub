@@ -163,6 +163,7 @@ private fun FinanceHubApp(
     val reanalysisBusy by vm.reanalysisBusy.collectAsStateWithLifecycle()
     val reanalysisSelection by vm.reanalysisSelection.collectAsStateWithLifecycle()
     val reanalysisResult by vm.reanalysisResult.collectAsStateWithLifecycle()
+    val reanalysisSelectionSummary by vm.reanalysisSelectionSummary.collectAsStateWithLifecycle()
     val reconciliationUndoAvailable by vm.reconciliationUndoAvailable.collectAsStateWithLifecycle()
     val merchantUndoAvailable by vm.merchantUndoAvailable.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
@@ -650,6 +651,7 @@ private fun FinanceHubApp(
             onDismissReanalysis = vm::dismissReanalysisPlan,
             onApplyReanalysis = vm::applyHistoricalReanalysis,
             onRestoreReanalysis = vm::restoreHistoricalReanalysis,
+            reanalysisSelectionSummary = reanalysisSelectionSummary,
         )
     }
 }

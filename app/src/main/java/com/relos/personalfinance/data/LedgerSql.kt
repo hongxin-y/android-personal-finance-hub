@@ -212,6 +212,7 @@ internal const val LEDGER_SUMMARY_SELECT: String = """
                e.amountDecimal AS amountDecimal, e.currency AS currency,
                e.direction AS direction, e.status AS status, e.eventType AS eventType,
                e.quality AS quality, e.occurredAtText AS occurredAtText,
+               e.nativeId AS nativeId,
                t.decision AS selfTransferDecision,
                e.merchant AS merchant, e.product AS product, e.note AS note,
                e.transactionType AS transactionType, e.sourceCategory AS sourceCategory,

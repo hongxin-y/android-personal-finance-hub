@@ -75,11 +75,13 @@ class TransactionRepository(
             if (categoryId == null) {
                 dao.deleteEventCategory(eventId)
             } else {
+                // §6：用户自己改的分类是 MANUAL，历史重算与自动分类都不得覆盖。
                 dao.upsertEventCategory(
                     EventCategoryEntity(
                         eventId = eventId,
                         categoryId = categoryId,
                         updatedAtEpochMs = clock(),
+                        origin = DeterminationOrigin.MANUAL.name,
                     ),
                 )
             }
@@ -204,10 +206,13 @@ class TransactionRepository(
                     dao.deleteEventTransfer(eventId)
                 } else {
                     dao.upsertEventTransfer(
+                        // §3.3：用户手工决定必须带 MANUAL 来源，历史重算才不会把它当成
+                        // 「旧规则自动写的」而覆盖掉。
                         EventTransferEntity(
                             eventId = eventId,
                             decision = decision.name,
                             updatedAtEpochMs = clock(),
+                            origin = DeterminationOrigin.MANUAL.name,
                         ),
                     )
                 }
@@ -252,7 +257,16 @@ class TransactionRepository(
                     dao.deleteEventTransfersByMerchant(exactMerchant)
                 } else {
                     val now = clock()
-                    dao.upsertEventTransfers(ids.map { id -> EventTransferEntity(id, decision.name, now) })
+                    dao.upsertEventTransfers(
+                    ids.map { id ->
+                        EventTransferEntity(
+                            eventId = id,
+                            decision = decision.name,
+                            updatedAtEpochMs = now,
+                            origin = DeterminationOrigin.MANUAL.name,
+                        )
+                    },
+                )
                 }
             }
         }
@@ -326,11 +340,13 @@ class TransactionRepository(
             throw ReconciliationException("找不到这笔交易，可能已被删除；请刷新列表后重试")
         }
         dao.upsertEventValidity(
+            // §3.3：界面上的有效性决定是用户手工写的，来源必须记成 MANUAL。
             EventValidityEntity(
                 eventId = eventId,
                 decision = decision.name,
                 reason = reason.take(120),
                 updatedAtEpochMs = System.currentTimeMillis(),
+                origin = DeterminationOrigin.MANUAL.name,
             ),
         )
     }

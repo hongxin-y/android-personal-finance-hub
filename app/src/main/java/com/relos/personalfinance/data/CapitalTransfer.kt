@@ -45,7 +45,8 @@ object CapitalTransferRules {
 
     fun reason(row: TransactionSummaryRow): String? {
         if (isExplicitIncomeCredit(row) || isExplicitExpenseDebit(row)) return null
-        return reasonForSummary(
+        return reasonForTransaction(
+            merchant = row.merchant,
             transactionType = row.transactionType,
             product = row.product,
             note = row.note,
@@ -226,6 +227,44 @@ object CapitalTransferRules {
      * @param note 备注 / 附言 / 用途：**不参与判定**，只为理由文本保留上下文
      *   （「含手续费」「含收益」不能改变本金性质）。
      */
+    /**
+     * v0.14.0：商户名也在本金动作里出现过。
+     *
+     * 真实账单里「（特约）平安口袋银行（信用卡还款）」只写在**商户/交易对方**列，
+     * 交易类型是「银联无卡自助消费」、商品说明为空；只在摘要里找动作词永远命中不了。
+     * 商户名只参与「完整动作措辞」这一步，不参与产品 + 动作的拆分判定。
+     */
+    fun reasonForTransaction(
+        merchant: String,
+        transactionType: String,
+        product: String,
+        note: String = "",
+    ): String? {
+        // 整体申赎「含收益 / 含手续费」是补充说明，不改变本金性质，先去词再判保护。
+        val structured = "${transactionType.trim()} ${product.trim()}  ${merchant.trim()}".trim()
+        val independent = structured.replace(UNSPLIT_AMOUNT_WORDING, "")
+        // 收益保护：先去掉「含收益/含手续费」这种补充说明，再只看**独立**收益措辞。
+        // 「红利低波动ETF」这类只出现在产品名里的词不算独立收益——否则整笔赎回会被
+        // 当成收入（真实账单 `蚂蚁财富-华夏中证红利低波动ETF联接A-卖出至余额宝`）；
+        // 但「红利入账」「派息」「利息」等独立收益措辞仍然保护成收入。
+        val incomeGuardText = FUND_NAME_GUARD_WORDING.fold(independent) { acc, regex -> regex.replace(acc, "") }
+        val independentIncome = FUND_NAME_INCOME_WORDS.any { incomeGuardText.contains(it) } ||
+            independent.contains("派息") || independent.contains("利息") || independent.contains("结息") ||
+            independent.contains("股息") || independent.contains("分红")
+        if (FEE_WORDS.none { independent.contains(it) } && !independentIncome) {
+            reasonForSummary(transactionType, product, note)?.let { return it }
+        }
+        if (FEE_WORDS.any { independent.contains(it) }) return null
+        if (independentIncome) return null
+        val merchantText = merchant.trim()
+        if (merchantText.isEmpty()) return null
+        for (rule in RULES) {
+            val phrase = rule.phrases.firstOrNull { merchantText.contains(it) } ?: continue
+            return reasonText(rule.label, phrase, note)
+        }
+        return null
+    }
+
     fun reasonForSummary(
         transactionType: String,
         product: String,
@@ -234,11 +273,15 @@ object CapitalTransferRules {
         val structured = "${transactionType.trim()} ${product.trim()}".trim()
         if (structured.isEmpty()) return null
         // 整体申赎里“含收益/含手续费”并非独立费用或收益；不能把全额本金计入收支。
-        val independent = structured.replace(UNSPLIT_AMOUNT_WORDING, "")
+        // v0.14.0：`X-卖出至余额宝` 里的「余额宝」是**资金去向**，不是独立收益；
+        // 收益保护只认完整的收益措辞（`收益/分红/利息/派息/结息/红利/股息/利得`），
+        // 不能因为摘要里出现产品名就把整笔赎回放行成收入。
+        val independent = UNSPLIT_AMOUNT_WORDING.replace(structured, "")
+        val incomeGuardText = FUND_NAME_GUARD_WORDING.fold(structured) { acc, regex -> regex.replace(acc, "") }
         // 1) 明确费用摘要：真实支出，绝不因为含本金动作词而被排除。
         FEE_WORDS.firstOrNull { independent.contains(it) }?.let { return null }
         // 2) 独立明确收益摘要：真实收入，绝不因为含资本动作词而被排除。
-        INCOME_WORDS.firstOrNull { independent.contains(it) }?.let { return null }
+        FUND_NAME_INCOME_WORDS.firstOrNull { incomeGuardText.contains(it) }?.let { return null }
         // 3) 完整动作措辞（如「朝朝宝转入」「基金赎回」「信用卡还款」）。
         for (rule in RULES) {
             val phrase = rule.phrases.firstOrNull { structured.contains(it) } ?: continue
@@ -292,9 +335,14 @@ object CapitalTransferRules {
 
     private val PURCHASE_PHRASES = listOf(
         "购买基金", "基金申购", "申购基金", "基金认购", "认购基金", "买入基金",
+        // v0.14.0：销售平台的同一笔动作还有「买入」「卖出」「赎回」「定投」等简短写法，
+        // 与「基金/理财」分开列在不同字段（商户「蚂蚁财富-…基金销售有限公司」+ 商品「…-卖出至余额宝」）。
+        "基金买入", "买入基金", "基金卖出", "卖出基金", "基金赎回", "赎回基金", "基金定投",
+        "蚂蚁财富-买入", "蚂蚁财富-卖出", "蚂蚁财富-卖", "蚂蚁财富-买", "蚂蚁财富-赎回",
+        "蚂蚁基金-买入", "蚂蚁基金-卖出", "蚂蚁基金-赎回",
     )
 
-    private val PURCHASE_ACTIONS = listOf("购买", "申购", "认购", "买入", "定投", "赎回", "卖出", "转换", "转入", "转出", "充值", "提现")
+    private val PURCHASE_ACTIONS = listOf("购买", "申购", "认购", "买入", "定投", "赎回", "卖出", "卖", "买", "转换", "转入", "转出", "充值", "提现")
 
     private val INCOME_CREDIT_PHRASES = listOf(
         "收益发放", "收益到账", "收益入账", "收益派发", "利息发放", "利息到账",
@@ -317,6 +365,17 @@ object CapitalTransferRules {
     private val INCOME_WORDS = listOf(
         "收益", "分红", "利息", "派息", "结息", "红利", "股息", "利得",
     )
+
+    /**
+     * 基金/理财**产品名**里也会出现「红利」（如 `红利低波动ETF`），那不是收益条目；
+     * 但在本金申赎摘要里，只有紧跟在「含」后面的红利才是补充说明，其余一律按收益保护。
+     */
+    // 「含收益」「及收益」「和手续费」这类**说明性**措辞是本金动作的注解，不是独立收益行；
+    // 真正的收益/利息收入不会被写成「赎回本金及收益」这种结构。
+    private val FUND_NAME_GUARD_WORDING = listOf(
+        Regex("(?:包含|含有|含|以及|及|和|与)(?:收益|利息|手续费|费用|红利|分红)"),
+    )
+    private val FUND_NAME_INCOME_WORDS = INCOME_WORDS.filter { it != "红利" }
 
     /** 本金产品名（只在「商品说明」里出现时才参与第 4 条拆分字段判定）。 */
     private val PRODUCT_NAMES = listOf(
@@ -367,6 +426,17 @@ object CapitalTransferRules {
                 "基金申购", "申购基金", "基金赎回", "赎回基金",
                 "理财申购", "申购理财", "理财赎回", "赎回理财",
                 "买入基金", "卖出基金", "基金认购", "认购基金",
+                // v0.14.0：蚂蚁财富等销售平台的摘要形如「蚂蚁财富-华夏中证2000ETF联接C-买入」
+                // 「蚂蚁财富-XX基金-赎回」，动作词在最后一段，没有「基金买入」这种连续写法。
+                "蚂蚁财富-", "蚂蚁基金-",
+                // v0.14.0：销售平台的摘要以「-买入」「-卖出」「-赎回」「-申购」结尾
+                // （`蚂蚁财富-华夏中证2000ETF联接C-买入`、`蚂蚁财富-…-赎回`），
+                // 连续写法「基金买入」永远匹配不上，所以再认一次平台尾缀 + 动作词组合。
+                // 真实摘要还会写成「…-卖出至余额宝」「…-买入（余额宝）」，动作词后面跟着资金去向，
+                // 所以只认「平台-动作」，不要求动作在结尾。
+                "蚂蚁财富-买入", "蚂蚁财富-卖出", "蚂蚁财富-赎回", "蚂蚁财富-申购",
+                "蚂蚁财富-卖", "蚂蚁财富-买",
+                "蚂蚁基金-买入", "蚂蚁基金-卖出", "蚂蚁基金-赎回", "蚂蚁基金-申购",
             ),
         ),
         Rule(
@@ -378,8 +448,20 @@ object CapitalTransferRules {
             phrases = listOf("黄金账户份额购买", "黄金账户份额卖出", "黄金账户购买", "黄金账户卖出"),
         ),
         Rule(
-            label = "信用卡还款",
-            phrases = listOf("信用卡还款", "预约还款", "自动还款"),
+            label = "信用/消费贷还款",
+            phrases = listOf(
+                // 真实招行流水：「支付宝信贷业务待还款账户-快捷支付」「支付宝信贷业务待还」。
+                "信贷业务待还款", "待还款账户",
+                // 花呗/借呗/白条：消费已经在各自账单里记过，还款只是把欠款还掉。
+                // 注意**不要**写裸「月付」——美团月付是用户明确要求的例外：
+                // 美团消费明细不进账单，还款是唯一能记账的地方，所以它必须算普通支出。
+                "花呗自动还款", "花呗还款", "借呗还款", "白条还款",
+                // 招行流水把「预约还款」直接写在交易类型列（商品说明与交易类型同名，
+                // 只有备注 `-4,088.30` 和付款卡号，没有其它线索）。
+                "预约还款",
+                // 部分银行/收单机构把信用卡还款写成「（特约）XX银行（信用卡还款）」，商户名列。
+                "信用还款", "（信用卡还款）", "(信用卡还款)",
+            ),
         ),
     )
 }

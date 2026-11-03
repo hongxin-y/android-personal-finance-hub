@@ -177,6 +177,8 @@ object TransactionClassifier {
             "manner coffee", "咖啡", "咖啡店", "瑞幸", "luckin", "星巴克", "starbucks", "奶茶",
             "面馆", "餐饮", "餐厅", "快餐", "小吃", "火锅", "烧烤", "早餐", "面包", "烘焙",
             "麦当劳", "mcdonald", "肯德基", "kfc", "汉堡", "食堂", "外卖",
+            // v0.14.0：银行流水常只写「（特约）美团」这类商户名，没有账单分类列。
+            "美团", "饿了么", "大众点评",
         ) to TransactionCategory.FOOD,
         listOf(
             "淘宝", "天猫", "京东", "jd.com", "拼多多", "唯品会", "优衣库", "uniqlo", "苏宁",

@@ -259,7 +259,9 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
         report.pending(
             "X02",
             "携程历史第五条招行 ¥996 重复候选",
-            "该重复是历史版本遗留（原件已无法区分），需要模式 B 的历史库夹具 + 人工确认；" +
+            "原件里没有第五条（历史版本遗留，原件已无法区分）；" +
+                "该场景由模式 B 夹具 V16LegacyLedgerRepairTest.crossSourceLinkedDuplicateIsStillDetectedInLegacyLedger 覆盖：" +
+                "同一银行扣款重复导入、其中一条已参与跨来源关联时仍能给出重复候选并保持原关联。" +
                 "当前原件里携程付款 ${ctrip.size} 条、已关联 ${linked.size} 条",
         )
         requireNotNull(latest)

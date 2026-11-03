@@ -174,6 +174,55 @@ class V16LegacyLedgerRepairTest {
         assertEquals(0, personalExpense().compareTo(BigDecimal.ZERO))
     }
 
+    @Test
+    fun crossSourceLinkedDuplicateIsStillDetectedInLegacyLedger() = runBlocking {
+        // 黄金用例 X02：同一笔银行扣款被重复导入两次（¥996），其中一条已经作为
+        // 「同一笔交易」的银行侧参与了跨来源关联。旧实现会因为「已有关联」直接跳过，
+        // 导致这条真实重复永远发现不了（规格 §5.4-2）。
+        importRows(
+            listOf(
+                Row("2026-10-05 12:00:00", "示例商旅", "996.00", "wx-x02-a"),
+                Row("2026-10-05 12:00:00", "示例商旅", "996.00", "wx-x02-b"),
+                Row("2026-10-06 09:00:00", "示例商旅", "996.00", "wx-x02-wallet"),
+            ),
+        )
+        val first = eventOf("wx-x02-a")
+        val second = eventOf("wx-x02-b")
+        val wallet = eventOf("wx-x02-wallet")
+
+        // 旧库状态：第二条已经和钱包侧建立了「同一笔交易」关联。
+        db.dao().insertEventLink(
+            EventLinkEntity(
+                linkId = "v16-legacy-same",
+                kind = LinkKind.SAME_TRANSACTION.name,
+                primaryEventId = second.eventId,
+                secondaryEventId = wallet.eventId,
+                createdAtEpochMs = now,
+                isFullRefund = false,
+                origin = LinkOrigin.MANUAL.name,
+            ),
+        )
+
+        val plan = repository.preview(ReanalysisRequest(modules = ReanalysisModule.ALL))
+        val duplicate = plan.changes.single { it.changeKind == "DUPLICATE_SOURCE_CANDIDATE" }
+        assertEquals(
+            "已参与跨来源关联的那一条仍然必须进入重复比对",
+            setOf(first.eventId, second.eventId),
+            duplicate.eventIds.toSet(),
+        )
+        assertEquals(ReanalysisTier.REVIEW_REQUIRED, duplicate.tier)
+        assertTrue(duplicate.requiresHumanApproval)
+
+        val applied = repository.apply(plan, setOf(duplicate.changeId))
+        assertEquals(1, applied.applied)
+        assertEquals(1, db.dao().allDuplicateSourceDecisions().size)
+        assertEquals("既有的跨来源关联不能被重算删掉", 1, db.dao().allEventLinks().size)
+        assertEquals(
+            LinkKind.SAME_TRANSACTION.name,
+            db.dao().allEventLinks().single().kind,
+        )
+    }
+
     // ------------------------------------------------------------- 辅助
 
     private suspend fun personalExpense(): BigDecimal {

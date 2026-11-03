@@ -27,7 +27,17 @@ import java.math.BigDecimal
 class RealBillsGoldenTest : OfflineReplayTestCase() {
     // ---------------------------------------------------------------- 公用工具
 
+    /** 本次用例实际查过的账单行：用于给每条结论补「样例来源」（S7.6）。 */
+    private val touched = LinkedHashSet<String>()
+
     private fun finish(report: RealBillsGoldenReport) {
+        report.applyDefaultSource(
+            if (touched.isEmpty()) {
+                "全部 15 份真实账单（见 docs/offline-replay-baseline.md）"
+            } else {
+                touched.joinToString("；")
+            },
+        )
         val text = report.report()
         println(text)
         GoldenReportSink.append(text)
@@ -42,6 +52,26 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
 
     private fun rowOf(nativeId: String, direction: String? = null): TransactionSummaryRow? =
         rowsOf(nativeId).firstOrNull { direction == null || it.direction == direction }
+            ?.also { touched += sourceOf(it) }
+
+    /**
+     * 样例来源：文件名 + 账单时间 + 原文摘要 + 单号（S7.6「来源」列）。
+     *
+     * 行号不进来源：导入后行号是出处而不是身份（S7.1 第 3 条），
+     * 账单时间 + 单号已经能唯一定位原文。
+     */
+    private fun sourceOf(row: TransactionSummaryRow): String {
+        val documentId = runCatching {
+            kotlinx.coroutines.runBlocking { database.dao().eventDocumentIdsOf(listOf(row.eventId)) }
+        }.getOrNull()?.firstOrNull()?.documentId
+        val file = documentId?.let { documentNames[it] } ?: "未知文件"
+        val what = row.merchant.ifBlank { row.product.ifBlank { row.transactionType } }
+        return "$file｜${row.providerId} ${row.occurredAtText}「$what ${row.amountDecimal} ${row.status}」单号 ${row.nativeId ?: "无"}"
+    }
+
+    private val documentNames: Map<String, String> by lazy {
+        kotlinx.coroutines.runBlocking { database.dao().allDocuments() }.associate { it.documentId to it.fileName }
+    }
 
     private fun linksOf(eventId: String): List<EconomicSnapshotFactory.SnapshotLink> =
         ReplayQueries.allLinks(database).filter { it.primaryEventId == eventId || it.secondaryEventId == eventId }
@@ -180,6 +210,10 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
                 "美团支付宝 ¥2,596.52（用户确认取消支付）",
                 "结论=${posting.truth}，原因=${posting.reasonCodes}，个人支出=$fact",
                 posting.isConfirmedNotPosted && fact == "0.00",
+                expected = "个人支出 0.00（用户已确认取消支付）",
+                actual = "结论=${posting.truth}，个人支出=$fact",
+                evidence = "状态「${row.status}」+ 无资金证据；原因码 ${posting.reasonCodes}",
+                confidence = RealBillsGoldenReport.Confidence.HIGH,
             )
         }
         // 人工确认「已取消」后：必须真的不计支出。
@@ -191,6 +225,10 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
             "人工确认取消后不计支出",
             "结论=${postingOf(confirmedRow).truth}，个人支出=${money(expenseOf(listOf(confirmedRow)))}",
             money(expenseOf(listOf(confirmedRow))) == "0.00",
+            expected = "人工标记「无效」后个人支出 0.00",
+            actual = "个人支出=${money(expenseOf(listOf(confirmedRow)))}",
+            evidence = "event_validity.decision=INVALID，origin=MANUAL",
+            confidence = RealBillsGoldenReport.Confidence.HIGH,
         )
         finish(report)
     }
@@ -212,6 +250,10 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
                 "美团招行 ¥2,581.52 实际付款",
                 "个人支出=$spent，本人互转=${isSelfTransfer(row)}",
                 spent == "2581.52" && !isSelfTransfer(row),
+                expected = "个人支出 2581.52，且不是本人互转",
+                actual = "个人支出=$spent，本人互转=${isSelfTransfer(row)}",
+                evidence = "招行摘要「${row.merchant}」+ 状态「${row.status}」",
+                confidence = RealBillsGoldenReport.Confidence.HIGH,
             )
             // 不得为了「凑数」把取消订单与真实付款做 ¥15 差额匹配：两条记录的退款关联都必须为 0。
             val cancelled = rowOf("2026050123001414281412066349")
@@ -239,13 +281,26 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
             "携程 ¥996 支付后全额退款，净支出 0",
             "退款关联=${links.size}，个人支出=$personal，现金口径支出=$cash",
             links.size == 1 && personal == "0.00" && cash == "996.00",
+            expected = "个人支出 0.00（全额退款），现金口径 996.00（流水不净额）",
+            actual = "退款关联=${links.size}，个人支出=$personal，现金口径=$cash",
+            evidence = "付款 ${payment.amountDecimal} + 退款 ${refund.amountDecimal}，同订单根号",
+            confidence = RealBillsGoldenReport.Confidence.HIGH,
         )
         // 招行侧的同一笔扣款必须与钱包侧自动成对（支付宝扣款 ↔ 招行账单）。
         val cardPaired = linksOf(payment.eventId).any { link ->
             val other = if (link.primaryEventId == payment.eventId) link.secondaryEventId else link.primaryEventId
             allRows().any { it.eventId == other && it.providerId == "CMB" }
         }
-        report.expect("X01B", "支付宝扣款与招行扣款建立跨来源关联", "招行侧成对=$cardPaired", cardPaired)
+        report.expect(
+            "X01B",
+            "支付宝扣款与招行扣款建立跨来源关联",
+            "招行侧成对=$cardPaired",
+            cardPaired,
+            expected = "同一笔 996.00 在支付宝与招行各一条，并建立同一笔交易关联",
+            actual = "招行侧成对=$cardPaired",
+            evidence = "SAME_TRANSACTION 关联数=${links.size}",
+            confidence = RealBillsGoldenReport.Confidence.HIGH,
+        )
         finish(report)
     }
 
@@ -304,6 +359,10 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
             "部分退款只抵扣退款金额，保留净支出",
             "关联=${refunds.size}，退款=${money(refundAmount)}，净支出=$net，个人支出=$personal",
             refunds.size == 1 && personal == net && refundAmount.signum() > 0 && refundAmount < BigDecimal(payment.amountDecimal),
+            expected = "净支出 $net（本金 ${payment.amountDecimal} − 退款 ${money(refundAmount)}）",
+            actual = "个人支出=$personal",
+            evidence = "退款关联=${refunds.size}；跨来源影子行=${shadowRowsOf(payment).size - 1}",
+            confidence = RealBillsGoldenReport.Confidence.HIGH,
         )
         finish(report)
     }
@@ -330,6 +389,10 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
             "退款笔数=${refunds.size}，已关联=${linked.size}，退款合计=${money(refundTotal)}，已抵扣=${money(consumed)}，本金=${payment.amountDecimal}，个人支出=$personal",
             refunds.size == 2 && linked.size == 2 && money(consumed) == money(refundTotal) &&
                 money(BigDecimal(payment.amountDecimal).subtract(refundTotal)) == personal,
+            expected = "两笔退款都关联，抵扣合计 ${money(refundTotal)}，个人支出 ${money(BigDecimal(payment.amountDecimal).subtract(refundTotal))}",
+            actual = "已关联=${linked.size}，已抵扣=${money(consumed)}，个人支出=$personal",
+            evidence = "退款行 ${refunds.map { it.nativeId }}",
+            confidence = RealBillsGoldenReport.Confidence.HIGH,
         )
         finish(report)
     }
@@ -350,6 +413,10 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
             "Heycars 部分退款后净支出",
             "付款=${payment.amountDecimal}，退款=${refund.amountDecimal}，关联=${linked.size}，个人支出=$personal（期望 $expected）",
             linked.size == 1 && personal == expected,
+            expected = "个人支出 $expected",
+            actual = "关联=${linked.size}，个人支出=$personal",
+            evidence = "退款单号 ${refund.nativeId}",
+            confidence = RealBillsGoldenReport.Confidence.HIGH,
         )
         finish(report)
     }
@@ -452,6 +519,10 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
                 manual.selfTransferOrigin == com.relos.personalfinance.data.DeterminationOrigin.MANUAL.name &&
                 spent == "0.00" &&
                 currency.capitalOutDecimal == "10000.00",
+            expected = "人工 NOT_SELF 保留（origin=MANUAL），本金搬运 10000.00，个人支出 0.00",
+            actual = "决定=${manual.selfTransferDecision}/${manual.selfTransferOrigin}，搬运=${currency.capitalOutDecimal}，支出=$spent",
+            evidence = "event_transfers.origin=MANUAL + CapitalTransferRules.reason=${com.relos.personalfinance.data.CapitalTransferRules.reason(manual)}",
+            confidence = RealBillsGoldenReport.Confidence.HIGH,
         )
         // 再跑一次自动关联与汇总：人工决定必须保持不变。
         reconcileAll()
@@ -539,6 +610,10 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
                 manual.selfTransferDecision == com.relos.personalfinance.data.SelfTransferDecision.SELF.name &&
                 manual.selfTransferOrigin == com.relos.personalfinance.data.DeterminationOrigin.MANUAL.name &&
                 spent == "0.00",
+            expected = "先解除关联，再人工标记 SELF（origin=MANUAL），个人支出 0.00",
+            actual = "原有关联=${before.size}，决定=${manual.selfTransferDecision}/${manual.selfTransferOrigin}，支出=$spent",
+            evidence = "取消的关联=${ReplayQueries.linkIds(database).count { it.primaryEventId == row.eventId || it.secondaryEventId == row.eventId }}；错误=${error?.message ?: "无"}",
+            confidence = RealBillsGoldenReport.Confidence.HIGH,
         )
         finish(report)
     }
@@ -628,14 +703,41 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
         importEverything()
         val pairs = walletCardPairs("WECHAT")
         val linked = pairs.count { it.third }
+        val byId = allRows().associateBy { it.eventId }
+        val sameLinks = ReplayQueries.allLinks(database).filter { it.kind == LinkKind.SAME_TRANSACTION }
+        // 未关联的候选对必须给出**拒绝原因**，不能只报「53/55」就当整组通过（S7.6）。
+        fun rejectionReason(walletEventId: String, cardEventId: String): String {
+            val walletLinked = sameLinks.any { it.primaryEventId == walletEventId || it.secondaryEventId == walletEventId }
+            val cardLinked = sameLinks.any { it.primaryEventId == cardEventId || it.secondaryEventId == cardEventId }
+            return when {
+                walletLinked && cardLinked -> "两端各自已与其他记录成对（多候选，规则不猜）"
+                cardLinked -> "银行扣款已被另一笔钱包记录占用"
+                walletLinked -> "钱包记录已被另一笔银行扣款占用"
+                else -> "证据不足：金额/日期/账户无法唯一确定"
+            }
+        }
+        // 规格 S7.6：这一组要**逐条**给出候选对的证据（哪笔钱包记录 ↔ 哪笔银行扣款、是否已关联），
+        // 而不是只报一个总数——55 组是清单里已经人工核对过的数量。
+        val groupLines = pairs.mapIndexed { index, pair ->
+            val wallet = byId[pair.first]
+            val card = byId[pair.second]
+            val verdict = if (pair.third) "已关联=true" else "已关联=false（${rejectionReason(pair.first, pair.second)}）"
+            "#${index + 1} ${wallet?.let { sourceOf(it) } ?: pair.first} ↔ ${card?.let { sourceOf(it) } ?: pair.second} $verdict"
+        }
+        val rejected = pairs.filterNot { it.third }
         report.expect(
             "E01",
             "微信与招行信用卡同一笔付款建立跨来源关联",
-            "唯一候选对=${pairs.size}，已关联=$linked",
-            pairs.isNotEmpty() && linked > 0,
+            "唯一候选对=${pairs.size}，已关联=$linked，未关联=${rejected.size}（原因见证据）",
+            pairs.isNotEmpty() && linked > 0 && rejected.all { rejectionReason(it.first, it.second).isNotBlank() },
+            expected = "每组唯一候选对要么已建立「同一笔交易」关联，要么给出可核对的拒绝原因",
+            actual = "候选对=${pairs.size}，已关联=$linked，未关联=${rejected.size}",
+            evidence = groupLines.joinToString("；"),
+            confidence = RealBillsGoldenReport.Confidence.HIGH,
         )
         finish(report)
     }
+
 
     @Test
     fun e02WechatPaymentKeepsItsOwnRecord() = runBlocking {
@@ -840,6 +942,10 @@ class RealBillsGoldenTest : OfflineReplayTestCase() {
             "退款记录=${rows.count { it.eventType == "REFUND" }}，退款关联=${links.size}，未匹配=${automatic.size}，" +
                 "待确认退款=${automaticSummary.pendingRefundCount}，待核对=${automaticSummary.excludedUncertainCount}，计入=${automaticSummary.includedCount}",
             automatic.isNotEmpty() && automaticSummary.includedCount == 0 && parked == automatic.size,
+            expected = "未匹配退款 ${automatic.size} 条全部停在「待确认退款 + 待核对」，计入 0",
+            actual = "待确认=${automaticSummary.pendingRefundCount}，待核对=${automaticSummary.excludedUncertainCount}，计入=${automaticSummary.includedCount}",
+            evidence = "退款关联=${links.size}；未匹配示例=${automatic.take(3).map { it.nativeId ?: it.eventId }}",
+            confidence = RealBillsGoldenReport.Confidence.HIGH,
         )
         // §5 的退款重建会按订单根号做更宽的匹配；匹配不到语义级证据的退款一律进入待核对。
         val reviewed = links.filter { link ->

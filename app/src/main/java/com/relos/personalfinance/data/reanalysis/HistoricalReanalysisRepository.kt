@@ -206,7 +206,11 @@ class HistoricalReanalysisRepository(
         // 规格 §5.4-5：预览金额用**正式汇总口径**（同一个 TransactionSummaryCalculator），
         // 并且把退款抵扣关系一起喂进去 —— 否则「退款已抵扣」的行在预览里会显示成全额支出。
         val currentRefunds = dao.refundLinkRows()
-        val before = summarize(rows, emptyMap(), currentRefunds)
+        val currentShadowed = dao.allEventLinks()
+            .filter { it.kind == com.relos.personalfinance.data.LinkKind.SAME_TRANSACTION.name }
+            .map { it.secondaryEventId }
+            .toSet()
+        val before = summarize(rows, emptyMap(), currentRefunds, currentShadowed)
         // 规格 §5.4-6：按「默认勾选集合」重算 —— 不是把全部候选的假设效果都算成已选。
         val defaultSelected = defaultSelection(changes).associateBy { it.changeId }
         val afterRefunds = if (defaultSelected.values.any { it.changeKind == "RECONCILE_REFUND_LINKS" }) {
@@ -214,7 +218,12 @@ class HistoricalReanalysisRepository(
         } else {
             currentRefunds
         }
-        val after = summarize(rows, defaultSelected, afterRefunds)
+        val afterShadowed = if (defaultSelected.values.any { it.changeKind == "RECONCILE_CROSS_SOURCE_LINKS" }) {
+            linkPreview?.crossLinksAfter?.map { it.secondaryEventId }?.toSet() ?: currentShadowed
+        } else {
+            currentShadowed
+        }
+        val after = summarize(rows, defaultSelected, afterRefunds, afterShadowed)
         val planId = sha256(
             buildString {
                 append(request.providers.sorted().joinToString(","))
@@ -309,12 +318,32 @@ class HistoricalReanalysisRepository(
                 .filter { it.changeId in selectedChangeIds && it.tier != ReanalysisTier.BLOCKED }
                 .associateBy { it.changeId }
             // 勾了「退款重新对账」就按应用后的退款抵扣投影算，否则用库里现有的抵扣关系。
+            val linkPreview = if (selected.values.any {
+                    it.changeKind == "RECONCILE_REFUND_LINKS" || it.changeKind == "RECONCILE_CROSS_SOURCE_LINKS"
+                }
+            ) {
+                reconciliation.previewLinkReconciliation()
+            } else {
+                null
+            }
             val refunds = if (selected.values.any { it.changeKind == "RECONCILE_REFUND_LINKS" }) {
-                reconciliation.previewLinkReconciliation().refundLinksAfter
+                linkPreview?.refundLinksAfter ?: dao.refundLinkRows()
             } else {
                 dao.refundLinkRows()
             }
-            summarize(rows, selected, refunds)
+            val shadowed = if (selected.values.any { it.changeKind == "RECONCILE_CROSS_SOURCE_LINKS" }) {
+                linkPreview?.crossLinksAfter?.map { it.secondaryEventId }?.toSet()
+                    ?: dao.allEventLinks()
+                        .filter { it.kind == com.relos.personalfinance.data.LinkKind.SAME_TRANSACTION.name }
+                        .map { it.secondaryEventId }
+                        .toSet()
+            } else {
+                dao.allEventLinks()
+                    .filter { it.kind == com.relos.personalfinance.data.LinkKind.SAME_TRANSACTION.name }
+                    .map { it.secondaryEventId }
+                    .toSet()
+            }
+            summarize(rows, selected, refunds, shadowed)
         }
 
     /**
@@ -969,7 +998,14 @@ class HistoricalReanalysisRepository(
                 val added = after.filter { it.linkId !in beforeIds }
                 val removed = before.filter { it.linkId !in afterIds }
                 added.forEach { link ->
-                    undo.put(JSONObject().put("kind", UNDO_LINK_DELETE).put("linkId", link.linkId))
+                    undo.put(
+                        JSONObject()
+                            .put("kind", UNDO_LINK_DELETE)
+                            .put("linkId", link.linkId)
+                            .put("linkKind", link.kind)
+                            .put("primaryEventId", link.primaryEventId)
+                            .put("secondaryEventId", link.secondaryEventId),
+                    )
                 }
                 removed.forEach { link -> undo.put(link.toUndoJson()) }
                 if (added.isEmpty() && removed.isEmpty() && removedByRebuild == 0 && matchedPairs == 0) {
@@ -1017,6 +1053,13 @@ class HistoricalReanalysisRepository(
             throw ReanalysisException("回滚日志无法解析，已停止（没有修改任何数据）。", "UNDO_UNREADABLE")
         }
         val entries = (0 until undo.length()).map { undo.getJSONObject(it) }
+        // 本次撤销会**自己删掉**的关联：重建是「删旧 + 写新」，所以撤销时那对新关联会先被删掉。
+        // 预校验必须把它们排除在「这条关系已被别人重新建立」的判据之外，否则撤销自己的重建
+        // 也会被当成冲突（S7.3 第 3 条：新增/删除各有逆操作，撤销必须能真的回滚）。
+        val linksDeletedByThisUndo = entries
+            .filter { it.optString("kind") == UNDO_LINK_DELETE }
+            .map { it.optString("linkId") }
+            .toSet()
         // 先全量校验，再动数据：避免「撤了一半发现冲突」。
         entries.forEach { entry ->
             when (entry.optString("kind")) {
@@ -1060,6 +1103,60 @@ class HistoricalReanalysisRepository(
                         com.relos.personalfinance.data.LinkOrigin.MANUAL
                     ) {
                         throw ReanalysisException("关联「$linkId」在本次修复后已被人工确认，已停止回滚。", "RESTORE_CONFLICT")
+                    }
+                    if (current == null) {
+                        // 这条自动关联已经不在原位了：若同一笔关系被人工用新 linkId 重新建立，
+                        // 说明用户后来动过手，必须报冲突而不是悄悄跳过（S7.3 第 4 条）。
+                        val kind = entry.optString("linkKind")
+                        val primary = entry.optString("primaryEventId")
+                        val secondary = entry.optString("secondaryEventId")
+                        if (kind.isNotBlank() && primary.isNotBlank() && secondary.isNotBlank()) {
+                            val recreated = dao.allEventLinks().firstOrNull {
+                                it.linkId !in linksDeletedByThisUndo && it.kind == kind &&
+                                    it.primaryEventId == primary && it.secondaryEventId == secondary
+                            }
+                            if (recreated != null &&
+                                com.relos.personalfinance.data.LinkOrigin.fromIdOrUnknown(recreated.origin) ==
+                                com.relos.personalfinance.data.LinkOrigin.MANUAL
+                            ) {
+                                throw ReanalysisException(
+                                    "关联「$primary ↔ $secondary」在本次修复后被人工重新建立（来源 ${recreated.origin}），已停止回滚。",
+                                    "RESTORE_CONFLICT",
+                                )
+                            }
+                        }
+                    }
+                }
+                UNDO_LINK_INSERT -> {
+                    // S7.3 第 4 条：写回前先确认「没有后续人工修改」。
+                    val linkId = entry.optString("linkId")
+                    val kind = entry.optString("linkKind")
+                    val primary = entry.optString("primaryEventId")
+                    val secondary = entry.optString("secondaryEventId")
+                    val current = dao.eventLink(linkId)
+                    if (current != null) {
+                        val same = current.kind == kind &&
+                            current.primaryEventId == primary &&
+                            current.secondaryEventId == secondary
+                        if (!same) {
+                            throw ReanalysisException("关联「$linkId」在本次修复后被改成了别的交易，已停止回滚。", "RESTORE_CONFLICT")
+                        }
+                    } else {
+                        // 同一条经济关系若已被重新建立（例如用户手动补回），不能再插第二条。
+                        // 本次撤销自己会删掉的那些「重建产物」不算重新建立。
+                        val recreated = dao.allEventLinks().firstOrNull {
+                            it.linkId != linkId && it.linkId !in linksDeletedByThisUndo && it.kind == kind &&
+                                it.primaryEventId == primary && it.secondaryEventId == secondary
+                        }
+                        if (recreated != null) {
+                            throw ReanalysisException(
+                                "关联「$primary ↔ $secondary」在本次修复后被重新建立（来源 ${recreated.origin}），已停止回滚。",
+                                "RESTORE_CONFLICT",
+                            )
+                        }
+                        if (dao.eventExists(primary) == 0 || dao.eventExists(secondary) == 0) {
+                            throw ReanalysisException("关联「$primary ↔ $secondary」的交易已被删除，无法原样恢复。", "RESTORE_CONFLICT")
+                        }
                     }
                 }
             }
@@ -1124,8 +1221,13 @@ class HistoricalReanalysisRepository(
                                     kind = entry.optString("linkKind"),
                                     primaryEventId = entry.optString("primaryEventId"),
                                     secondaryEventId = entry.optString("secondaryEventId"),
-                                    createdAtEpochMs = now(),
-                                    isFullRefund = false,
+                                    // S7.3 第 2 条：原样写回创建时间与「全额退款」属性。
+                                    createdAtEpochMs = if (entry.has(UNDO_LINK_CREATED_AT)) {
+                                        entry.optLong(UNDO_LINK_CREATED_AT)
+                                    } else {
+                                        now()
+                                    },
+                                    isFullRefund = entry.optBoolean(UNDO_LINK_FULL_REFUND, false),
                                     origin = entry.optString("origin").ifBlank {
                                         com.relos.personalfinance.data.LinkOrigin.UNKNOWN.name
                                     },
@@ -1201,8 +1303,13 @@ class HistoricalReanalysisRepository(
         rows: List<TransactionSummaryRow>,
         applied: Map<String, ReanalysisChange>,
         refunds: List<com.relos.personalfinance.data.RefundLinkRow> = emptyList(),
+        shadowedEventIds: Set<String> = emptySet(),
     ): ReanalysisSummary {
-        val rowsAfter = rows.map { row ->
+        // 规格 S7.4：预览金额必须与账本同一口径 —— 跨来源的 secondary 副本在正式账本里
+        // 是被 `LEDGER_SHADOW_EXCLUSION` 隐藏的，预览若把它们算进来，同一笔钱会被数两遍，
+        // 「预览 250.00 / 实际 205.00」这种差异就是这么做出来的。
+        val visible = if (shadowedEventIds.isEmpty()) rows else rows.filter { it.eventId !in shadowedEventIds }
+        val rowsAfter = visible.map { row ->
             val change = applied.values.firstOrNull { row.eventId in it.eventIds } ?: return@map row
             when (change.changeKind) {
                 "MARK_INVALID" -> row.copy(validityDecision = INVALID, validityOrigin = DeterminationOrigin.MANUAL.name)
@@ -1234,11 +1341,15 @@ class HistoricalReanalysisRepository(
     private fun validityJson(entity: EventValidityEntity): String = entity.toUndoJson().toString()
 
     /**
-     * 规格 §5.4-4 / §5.5-6：关联的逆操作。
+     * 规格 §5.4-4 / §5.5-6 / S7.3：关联的逆操作。
      *
      * 重建会「删掉旧 AUTO 关联 + 写入新关联」，所以撤销要能双向：
      * - 本次**新增**的关联 → [UNDO_LINK_DELETE]，撤销时删掉；
-     * - 本次**清掉**的关联 → [UNDO_LINK_INSERT]，撤销时按原样写回（含原来源与时间戳）。
+     * - 本次**清掉**的关联 → [UNDO_LINK_INSERT]，撤销时按原样写回。
+     *
+     * S7.3 第 1/2 条：**所有持久化字段**都必须进撤销日志 —— 包括 `createdAtEpochMs`
+     * 与 `isFullRefund`。旧实现把这两项丢掉，撤销后「全额退款」会变成「部分退款」，
+     * 创建时间也会被替换成撤销时刻，关联数据与原始快照不再一致。
      */
     private fun com.relos.personalfinance.data.EventLinkRow.toUndoJson(): JSONObject = JSONObject()
         .put("kind", UNDO_LINK_INSERT)
@@ -1247,6 +1358,8 @@ class HistoricalReanalysisRepository(
         .put("primaryEventId", primaryEventId)
         .put("secondaryEventId", secondaryEventId)
         .put("origin", origin)
+        .put(UNDO_LINK_CREATED_AT, createdAtEpochMs)
+        .put(UNDO_LINK_FULL_REFUND, isFullRefund)
 
     private fun EventValidityEntity.toUndoJson(): JSONObject = JSONObject()
         .put("kind", UNDO_VALIDITY)
@@ -1312,6 +1425,15 @@ class HistoricalReanalysisRepository(
 
         /** 撤销日志里「写回本次清掉的关联」条目。 */
         private const val UNDO_LINK_INSERT = "LINK_INSERT"
+
+        /** 关联的原始创建时间：撤销必须原样写回，不能用撤销时刻（S7.3 第 2 条）。 */
+        private const val UNDO_LINK_CREATED_AT = "createdAtEpochMs"
+
+        /** 关联的「全额退款」属性：撤销必须原样写回，不能固定成 false（S7.3 第 2 条）。 */
+        private const val UNDO_LINK_FULL_REFUND = "isFullRefund"
+
+        /** 备份内容核对时 NULL 的规范化写法（与空串区分）。 */
+        private const val NULL_TOKEN = "\u0000null"
 
         /** 规格 §5.4-3：交易单号一致 → 可以证明是同一条物理交易的重复导入。 */
         internal const val DUPLICATE_EXACT = "DUPLICATE_EXACT"
@@ -1403,10 +1525,10 @@ class HistoricalReanalysisRepository(
             directory().listFiles()?.firstOrNull { it.name.startsWith("reanalysis-$planId") }?.absolutePath.orEmpty()
 
         /**
-         * 规格 §5.5-1 / R08：在**独立只读连接**上打开备份并做 `PRAGMA integrity_check`，
-         * 同时确认本次修复会改到的四张表都能读。
+         * 规格 §5.5-1 / R08 / S7.3 第 7 条：在**独立只读连接**上打开备份，做 `PRAGMA integrity_check`，
+         * 并**逐表核对完整内容**（不是只确认能打开）。
          *
-         * 逻辑快照（内存库退路）是 JSON：解析一次并确认四个键都在。
+         * 逻辑快照（内存库退路）是 JSON：同样逐表把内容规范化后与当前库比较。
          */
         override suspend fun verifySnapshot(path: String): String? = withContext(Dispatchers.IO) {
             val file = File(path)
@@ -1415,10 +1537,26 @@ class HistoricalReanalysisRepository(
             val head = runCatching { file.inputStream().use { it.read() } }.getOrNull()
             if (head == 0x7B) {
                 return@withContext runCatching {
-                    val text = file.readText()
-                    val json = JSONObject(text)
-                    val missing = LOGIC_TABLES.filter { !json.has(it) }
-                    if (missing.isEmpty()) null else "逻辑备份缺少表：${missing.joinToString(",")}"
+                    val json = JSONObject(file.readText())
+                    val live = { sql: String -> database.openHelper.readableDatabase.query(sql) }
+                    LOGIC_TABLES.firstNotNullOfOrNull { table ->
+                        if (!json.has(table)) {
+                            "逻辑备份缺少表：$table"
+                        } else {
+                            val backupRows = json.getJSONArray(table).let { array ->
+                                (0 until array.length()).map { index ->
+                                    val row = array.getJSONObject(index)
+                                    canonicalRow(row.keys().asSequence().map { key -> key to jsonValue(row.opt(key)) }.toList())
+                                }
+                            }.sorted()
+                            val liveRows = tableRows(live, table)
+                            if (backupRows == liveRows) {
+                                null
+                            } else {
+                                "逻辑备份与当前数据库不一致：$table（备份 ${backupRows.size} 行 / 当前 ${liveRows.size} 行）"
+                            }
+                        }
+                    }
                 }.getOrElse { "逻辑备份无法解析：${it.javaClass.simpleName}" }
             }
             val sqliteCheck: () -> String? = {
@@ -1437,7 +1575,7 @@ class HistoricalReanalysisRepository(
                     if (!verdict.equals("ok", ignoreCase = true)) {
                         "备份完整性检查失败：$verdict"
                     } else {
-                        LOGIC_TABLES.firstNotNullOfOrNull { table -> countCheck(connection, table) }
+                        LOGIC_TABLES.firstNotNullOfOrNull { table -> contentCheck(connection, table) }
                     }
                 } finally {
                     connection.close()
@@ -1446,16 +1584,50 @@ class HistoricalReanalysisRepository(
             runCatching(sqliteCheck).getOrElse { "备份无法独立打开：${it.message ?: it.javaClass.simpleName}" }
         }
 
-        /** 单表可读性检查：返回非 null 表示该表读不出来。 */
-        private fun countCheck(connection: android.database.sqlite.SQLiteDatabase, table: String): String? {
-            val cursor = connection.rawQuery("SELECT COUNT(*) FROM `$table`", null)
-            return try {
-                if (cursor.moveToFirst()) null else "备份中无法读取表：$table"
-            } catch (error: Exception) {
-                "备份中无法读取表：$table（${error.javaClass.simpleName}）"
-            } finally {
-                cursor.close()
+        /**
+         * S7.3 第 7 条：备份必须与**当前数据库**逐行一致，不能只校验「能打开」。
+         * 返回非 null 表示该表内容不一致或读不出来。
+         */
+        private fun contentCheck(connection: android.database.sqlite.SQLiteDatabase, table: String): String? {
+            val expected = runCatching {
+                tableRows({ sql -> database.openHelper.readableDatabase.query(sql) }, table)
+            }.getOrElse { return "无法读取当前库表：$table（${it.javaClass.simpleName}）" }
+            val actual = runCatching {
+                tableRows({ sql -> connection.rawQuery(sql, null) }, table)
+            }.getOrElse { return "备份中无法读取表：$table（${it.javaClass.simpleName}）" }
+            if (expected == actual) return null
+            return "备份与当前数据库不一致：$table（备份 ${actual.size} 行 / 当前 ${expected.size} 行）"
+        }
+
+        /** 单表内容：每行规范化成「列=值」序列，排序后用于完整比较。 */
+        private fun tableRows(query: (String) -> android.database.Cursor, table: String): List<String> {
+            val rows = mutableListOf<String>()
+            query("SELECT * FROM `$table`").use { cursor ->
+                val names = (0 until cursor.columnCount).map { cursor.getColumnName(it) }
+                while (cursor.moveToNext()) {
+                    rows += canonicalRow(
+                        names.indices.map { index ->
+                            val value = when (cursor.getType(index)) {
+                                android.database.Cursor.FIELD_TYPE_NULL -> NULL_TOKEN
+                                android.database.Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(index).toString()
+                                android.database.Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(index).toString()
+                                else -> cursor.getString(index) ?: NULL_TOKEN
+                            }
+                            names[index] to value
+                        },
+                    )
+                }
             }
+            return rows.sorted()
+        }
+
+        private fun canonicalRow(pairs: Iterable<Pair<String, String>>): String =
+            pairs.sortedBy { it.first }.joinToString("\u0001") { "${it.first}=${it.second}" }
+
+        private fun jsonValue(value: Any?): String = when (value) {
+            null, JSONObject.NULL -> NULL_TOKEN
+            is Number -> if (value.toDouble() == value.toLong().toDouble()) value.toLong().toString() else value.toString()
+            else -> value.toString()
         }
 
         /** 逻辑快照：历史重算只改这几张表，整表导出即可恢复。 */

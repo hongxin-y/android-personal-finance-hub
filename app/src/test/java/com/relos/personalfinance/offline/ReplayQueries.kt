@@ -24,11 +24,12 @@ object ReplayQueries {
      * - 没有订单号：`R:<来源文件SHA前12位>#<来源行号>`，**不能带 eventId** —— eventId 是每次导入
      *   新生成的随机 UUID，带上它会让同一份账单的两次回放永远「不相等」。
      */
-    fun stableKeyOf(nativeId: String?, sha256: String?, sourceRowNumber: Int?, eventId: String): String {
+    fun stableKeyOf(nativeId: String?, sha256: String?, row: TransactionSummaryRow): String {
         val native = nativeId?.takeIf { it.isNotBlank() }
         // 支付宝退款行的「交易订单号」会写成「原订单号_退款单号」，只取根订单号，才能和消费行对上。
         if (native != null) return "N:$native"
-        return "R:${sha256?.take(12) ?: "?"}#${sourceRowNumber ?: -1}"
+        // 没有订单号时用「来源文件 + 经济事实」定位：行号会随解析器版本变化，不能进身份（S7.1）。
+        return "R:${sha256?.take(12) ?: "?"}|${EconomicSnapshotFactory.baseFact(row.providerId, row)}"
     }
 
     fun events(database: FinanceDatabase): List<EconomicSnapshotFactory.InputEvent> {
@@ -60,7 +61,6 @@ object ReplayQueries {
                 val nativeId = colTextOrNull("nativeId")
                 val manualCategory = colTextOrNull("manualCategory")
                 val suggested = colText("suggestedCategory")
-                val sourceRowNumber = colIntOrNull("sourceRowNumber")
                 val documentSha = colTextOrNull("documentSha")
                 val row = TransactionSummaryRow(
                     eventId = eventId,
@@ -90,7 +90,7 @@ object ReplayQueries {
                     eventId = eventId,
                     providerId = row.providerId,
                     accountId = colText("accountId"),
-                    stableKey = stableKeyOf(nativeId, documentSha, sourceRowNumber, eventId),
+                    stableKey = stableKeyOf(nativeId, documentSha, row),
                     row = row,
                 )
             }

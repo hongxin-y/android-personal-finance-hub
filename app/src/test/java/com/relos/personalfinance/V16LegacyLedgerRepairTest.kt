@@ -284,7 +284,7 @@ class V16LegacyLedgerRepairTest {
     // ------------------------------------------------------------- 辅助
 
     private suspend fun personalExpense(): BigDecimal {
-        val rows = db.dao().summaryRowsFlow(null, null, null, "").first()
+        val rows = db.dao().reconciledSummaryRowsFlow(null, null, null, "", null, null, null, null, false, false, 0, 0).first()
         val summary = TransactionSummaryCalculator.calculate(rows, excludeSelfTransfers = true)
         return summary.currencies.firstOrNull { it.currency == "CNY" }?.expenseDecimal?.let(::BigDecimal)
             ?: BigDecimal.ZERO

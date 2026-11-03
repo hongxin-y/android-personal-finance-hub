@@ -252,7 +252,15 @@ interface FinanceDao {
      * [com.relos.personalfinance.data.TransactionRepository.observeSummary] 里完成。
      *
      * 查询 JOIN 了 `event_transfers`，所以手动标记变化会同时让列表与汇总失效重算。
+     *
+     * **不要用它做账务断言（S7.4）**：这个投影没有 JOIN `event_validity` /
+     * `duplicate_source_decisions`，`validityDecision` 恒为 null，标了「无效」的记录
+     * 仍会照常出现。真实账本口径请用 [reconciledSummaryRowsFlow]。
      */
+    @Deprecated(
+        message = "不含无效交易与重复来源决定，不能用于账务统计；请用 reconciledSummaryRowsFlow",
+        ReplaceWith("reconciledSummaryRowsFlow(...)"),
+    )
     @Query(
         """
         SELECT e.eventId AS eventId, e.providerId AS providerId,
@@ -749,11 +757,12 @@ interface FinanceDao {
     )
     fun eventLinksOf(eventId: String): Flow<List<EventLinkEntity>>
 
-    /** 紧凑关联投影（不读创建时间），供候选过滤与占用判断。 */
+    /** 紧凑关联投影（含创建时间与全额退款标记，供撤销原样写回）。 */
     @Query(
         """
         SELECT linkId AS linkId, kind AS kind, primaryEventId AS primaryEventId,
-               secondaryEventId AS secondaryEventId, origin AS origin
+               secondaryEventId AS secondaryEventId, origin AS origin,
+               createdAtEpochMs AS createdAtEpochMs, isFullRefund AS isFullRefund
         FROM event_links
         """,
     )

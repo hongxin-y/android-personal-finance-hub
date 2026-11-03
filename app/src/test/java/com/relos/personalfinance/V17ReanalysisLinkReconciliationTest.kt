@@ -241,7 +241,7 @@ class V17ReanalysisLinkReconciliationTest {
     // ------------------------------------------------------------- 辅助
 
     private suspend fun personalExpense(): BigDecimal {
-        val rows = db.dao().summaryRowsFlow(null, null, null, "").first()
+        val rows = db.dao().reconciledSummaryRowsFlow(null, null, null, "", null, null, null, null, false, false, 0, 0).first()
         val summary = TransactionSummaryCalculator.calculate(
             rows,
             excludeSelfTransfers = true,

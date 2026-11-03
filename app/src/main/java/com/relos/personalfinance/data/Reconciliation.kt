@@ -325,13 +325,15 @@ data class RefundRowDiagnosis(
  */
 class ReconciliationException(message: String) : IllegalStateException(message)
 
-/** 关联表的紧凑投影（不含创建时间），用于候选过滤与占用判断。 */
+/** 关联表的紧凑投影；含创建时间与全额退款标记，撤销时才能原样写回（S7.3）。 */
 data class EventLinkRow(
     val linkId: String,
     val kind: String,
     val primaryEventId: String,
     val secondaryEventId: String,
     val origin: String = LinkOrigin.UNKNOWN.name,
+    val createdAtEpochMs: Long = 0L,
+    val isFullRefund: Boolean = false,
 )
 
 /** 退款关联的紧凑投影：只带判定/累加需要的字段（金额是原始十进制文本，绝不用 REAL）。 */
@@ -546,6 +548,11 @@ data class LinkReconciliationPreview(
     val refundSampleEventIds: List<String> = emptyList(),
     val crossSourceSampleEventIds: List<String> = emptyList(),
     val refundLinksAfter: List<RefundLinkRow> = emptyList(),
+    /**
+     * 应用后的跨来源关联（S7.4）：预览金额必须按「应用后真正隐藏的副本」重算，
+     * 否则同一笔钱会在预览里被算两遍（钱包一条 + 银行一条）。
+     */
+    val crossLinksAfter: List<EventLinkRow> = emptyList(),
 ) {
     val hasRefundDelta: Boolean get() = refundAdded > 0 || refundRemoved > 0
     val hasCrossSourceDelta: Boolean get() = crossSourceAdded > 0 || crossSourceRemoved > 0
@@ -1654,6 +1661,7 @@ class ReconciliationRepository(
                 .take(SAMPLE_LINKS)
                 .map { it.primaryEventId },
             refundLinksAfter = refundRowsOf(after),
+            crossLinksAfter = after.filter { it.kind == LinkKind.SAME_TRANSACTION.name },
         )
     }
 
@@ -2614,7 +2622,12 @@ class ReconciliationRepository(
         failOnConflict: Boolean = false,
     ): SameTransactionAutoMatchResult {
         val links = dao.allEventLinks()
+        // v0.14.2（规格 S7.5）：已经确认「重复来源」的记录是同一条物理交易的另一份投影，
+        // 不能再参与跨来源配对 —— 否则它会和自己的副本抢同一笔银行流水，
+        // 让本来唯一的一对变成「同日同额多笔」而放弃自动关联。
+        val duplicates = dao.allDuplicateSourceDecisions().map { it.duplicateEventId }.toSet()
         val rows = dao.compactRows(COMPACT_SCAN_LIMIT)
+            .filter { it.eventId !in duplicates }
         currentCoroutineContext().ensureActive()
         val plan = buildSameTransactionPlan(dao, rows, links, documentId, rule, ignoredSameLinkIds)
 

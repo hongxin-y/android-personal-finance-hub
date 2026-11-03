@@ -12,13 +12,16 @@ import com.relos.personalfinance.data.TransactionSummaryRow
 import java.math.BigDecimal
 
 /**
- * 一份账本的可比较「经济事实快照」（规格 S1 第 5、6、7 条）。
+ * 一份账本的可比较「经济事实快照」（规格 S1 第 5、6、7 条 / S7.1 严格化）。
  *
  * 设计原则：
- * - **稳定**：不含 UUID、导入时间、数据库自增 ID、导入审计记录数量；排序后逐行比较。
- * - **严格**：经济事实（方向/金额/日期/商户/分类/来源行）、统计金额（分）、
- *   关联关系（按经济事实而不是主键）、待复核结论都必须完全一致，否则报告差异。
- * - **可读**：差异报告指明「哪一个键、哪一边、差在哪里」，不是只有 PASS/FAIL。
+ * - **稳定**：不含 UUID、导入时间、数据库自增 ID、导入审计记录数量、来源行号；排序后逐行比较。
+ * - **严格**：经济事实、统计金额（分）、关联关系（按经济事实而不是主键）、待复核结论
+ *   都必须**按多重集完全一致**（S7.1：不允许任何关键财务指标存在差异）。
+ * - **可读**：差异报告指明「哪一条事实、哪一边、差在哪里」，不是只有 PASS/FAIL。
+ *
+ * 多重集而不是集合：同一份账单里两笔完全相同的真实消费必须被计成 2 笔，
+ * 用 `toSet()` 会把「多了一笔/少了一笔」掩盖掉。
  */
 data class EconomicSnapshot(
     val sourceEventCount: Int,
@@ -39,22 +42,22 @@ data class EconomicSnapshot(
     val refundOffsetMinor: Long,
     /** 分类金额：`分类ID|币种 -> 金额分`（只统计真正计入个人收支的行）。 */
     val categoryAmounts: Map<String, Long>,
-    /** 真实的「物理重复候选」：同来源同金额同时间、但来源行不同；按事实键记录，因此可随导入顺序稳定比较。 */
-    val physicalDuplicateGroups: Map<String, Int>,
+    /** 真实的「物理重复候选」：同来源同金额同时间同商户的**多笔**记录，按事实文本表达。 */
+    val physicalDuplicateGroups: List<String>,
     /** 已确认的重复来源决定数。 */
     val confirmedDuplicateDecisions: Int,
-    /** 本人互转决定：`SELF` / `NOT_SELF` 计数。 */
-    val selfTransferDecisions: Map<String, Int>,
-    /** 有效性决定：`INVALID` / `VALID` 计数。 */
-    val validityDecisions: Map<String, Int>,
-    /** 退款关联，写成 `付款事实 -> 退款事实`（不含主键）。 */
+    /** 本人互转决定：`稳定身份=决定`（多重集，按事实而不是 eventId）。 */
+    val selfTransferDecisions: List<String>,
+    /** 有效性决定：`稳定身份=决定`（多重集）。 */
+    val validityDecisions: List<String>,
+    /** 退款关联，写成 `付款事实 <-> 退款事实 金额 币种`（不含主键）。 */
     val refundLinks: List<String>,
     /** 跨来源关联，写成 `钱包事实 <-> 银行事实`（不含主键）。 */
     val crossSourceLinks: List<String>,
-    /** 每笔经济事实的稳定键（排序后作为多重集比较）。 */
+    /** 每笔经济事实的稳定身份（排序后作为**多重集**比较）。 */
     val eventKeys: List<String>,
-    /** 每笔经济事实的行级明细，用于解释差异。 */
-    val eventFacts: Map<String, String>,
+    /** 每笔经济事实的行级明细（排序后作为**多重集**比较）。 */
+    val eventFacts: List<String>,
 ) {
     fun compareTo(other: EconomicSnapshot): SnapshotDiff = SnapshotDiff.between(this, other)
 }
@@ -65,7 +68,7 @@ data class SnapshotDiff(
     val categoryDiffs: List<String>,
     val eventOnlyInLeft: List<String>,
     val eventOnlyInRight: List<String>,
-    val eventValueDiffs: List<String>,
+    val eventKeyDiffs: List<String>,
     val refundLinkDiffs: List<String>,
     val crossSourceDiffs: List<String>,
     val decisionDiffs: List<String>,
@@ -73,7 +76,7 @@ data class SnapshotDiff(
 ) {
     val same: Boolean
         get() = scalarDiffs.isEmpty() && categoryDiffs.isEmpty() && eventOnlyInLeft.isEmpty() &&
-            eventOnlyInRight.isEmpty() && eventValueDiffs.isEmpty() && refundLinkDiffs.isEmpty() &&
+            eventOnlyInRight.isEmpty() && eventKeyDiffs.isEmpty() && refundLinkDiffs.isEmpty() &&
             crossSourceDiffs.isEmpty() && decisionDiffs.isEmpty() && physicalDuplicateDiffs.isEmpty()
 
     fun report(leftLabel: String, rightLabel: String): String {
@@ -90,7 +93,7 @@ data class SnapshotDiff(
             section("分类金额", categoryDiffs)
             section("只出现在 $leftLabel 的经济事实", eventOnlyInLeft)
             section("只出现在 $rightLabel 的经济事实", eventOnlyInRight)
-            section("同一经济事实取值不同", eventValueDiffs)
+            section("事件稳定身份", eventKeyDiffs)
             section("退款关联", refundLinkDiffs)
             section("跨来源关联", crossSourceDiffs)
             section("人工/规则决定", decisionDiffs)
@@ -122,58 +125,61 @@ data class SnapshotDiff(
             scalarMinor("资金流出", left.cashFlowExpenseMinor, right.cashFlowExpenseMinor)
             scalarMinor("资金流入", left.cashFlowIncomeMinor, right.cashFlowIncomeMinor)
             scalarMinor("退款抵扣", left.refundOffsetMinor, right.refundOffsetMinor)
-            scalar("物理重复候选组", left.physicalDuplicateGroups.size, right.physicalDuplicateGroups.size)
             scalar("已确认重复决定", left.confirmedDuplicateDecisions, right.confirmedDuplicateDecisions)
             val categories = (left.categoryAmounts.keys + right.categoryAmounts.keys).sorted().mapNotNull { key ->
                 val a = left.categoryAmounts[key]
                 val b = right.categoryAmounts[key]
                 if (a == b) null else "$key: ${a?.let(::minorText) ?: "缺失"} ↔ ${b?.let(::minorText) ?: "缺失"}"
             }
-            val leftEvents = left.eventKeys.toSet()
-            val rightEvents = right.eventKeys.toSet()
-            val onlyLeft = (leftEvents - rightEvents).sorted()
-            val onlyRight = (rightEvents - leftEvents).sorted()
-            val valueDiffs = leftEvents.intersect(rightEvents).sorted().mapNotNull { key ->
-                val a = left.eventFacts[key]
-                val b = right.eventFacts[key]
-                if (a == b) null else "${key.take(120)}\n        A=$a\n        B=$b"
-            }
-            val linkDiffs = diffOf(left.refundLinks, right.refundLinks)
-            val crossDiffs = diffOf(left.crossSourceLinks, right.crossSourceLinks)
-            val decisions = diffOf(
-                decisionLines(left.selfTransferDecisions, left.validityDecisions),
-                decisionLines(right.selfTransferDecisions, right.validityDecisions),
-            )
+            val (onlyLeftFacts, onlyRightFacts) = multisetDiff(left.eventFacts, right.eventFacts)
             return SnapshotDiff(
                 scalarDiffs = scalars,
                 categoryDiffs = categories,
-                eventOnlyInLeft = onlyLeft.map { it.take(160) },
-                eventOnlyInRight = onlyRight.map { it.take(160) },
-                eventValueDiffs = valueDiffs.map { it.substringBefore("\n") }.distinct(),
-                refundLinkDiffs = linkDiffs,
-                crossSourceDiffs = crossDiffs,
-                decisionDiffs = decisions,
-                physicalDuplicateDiffs = diffOf(
-                    left.physicalDuplicateGroups.entries.sortedBy { it.key }.map { "${it.key}×${it.value}" },
-                    right.physicalDuplicateGroups.entries.sortedBy { it.key }.map { "${it.key}×${it.value}" },
-                ),
+                eventOnlyInLeft = onlyLeftFacts,
+                eventOnlyInRight = onlyRightFacts,
+                eventKeyDiffs = multisetDiff(left.eventKeys, right.eventKeys).let { (a, b) ->
+                    (a.map { "只在左：$it" } + b.map { "只在右：$it" }).take(60)
+                },
+                refundLinkDiffs = multisetDiff(left.refundLinks, right.refundLinks).let { (a, b) ->
+                    diffLines(a, b)
+                },
+                crossSourceDiffs = multisetDiff(left.crossSourceLinks, right.crossSourceLinks).let { (a, b) ->
+                    diffLines(a, b)
+                },
+                decisionDiffs = multisetDiff(
+                    left.selfTransferDecisions + left.validityDecisions,
+                    right.selfTransferDecisions + right.validityDecisions,
+                ).let { (a, b) -> diffLines(a, b) },
+                physicalDuplicateDiffs = multisetDiff(
+                    left.physicalDuplicateGroups,
+                    right.physicalDuplicateGroups,
+                ).let { (a, b) -> diffLines(a, b) },
             )
         }
 
-        private fun diffOf(left: List<String>, right: List<String>): List<String> {
+        /**
+         * 多重集差异：返回「只出现在左侧」与「只出现在右侧」的条目（含重复次数，形如 `×2 事实`）。
+         *
+         * 这是 S7.1 的核心：不能用 `toSet()` 忽略重复次数，否则「同一份账单多导入一遍」或
+         * 「少保留一笔同额交易」都会被掩盖。
+         */
+        fun multisetDiff(left: List<String>, right: List<String>): Pair<List<String>, List<String>> {
             val a = left.groupingBy { it }.eachCount()
             val b = right.groupingBy { it }.eachCount()
             val keys = (a.keys + b.keys).sorted()
-            return keys.mapNotNull { key ->
+            val onlyLeft = mutableListOf<String>()
+            val onlyRight = mutableListOf<String>()
+            keys.forEach { key ->
                 val x = a[key] ?: 0
                 val y = b[key] ?: 0
-                if (x == y) null else "$key: $x ↔ $y"
+                if (x > y) onlyLeft += "×${x - y} $key"
+                if (y > x) onlyRight += "×${y - x} $key"
             }
+            return onlyLeft to onlyRight
         }
 
-        private fun decisionLines(selfTransfer: Map<String, Int>, validity: Map<String, Int>): List<String> =
-            (selfTransfer.entries.map { "互转 ${it.key}=${it.value}" } +
-                validity.entries.map { "有效性 ${it.key}=${it.value}" }).sorted()
+        private fun diffLines(onlyLeft: List<String>, onlyRight: List<String>): List<String> =
+            (onlyLeft.map { "只在左：$it" } + onlyRight.map { "只在右：$it" })
 
         fun minorText(minor: Long): String =
             BigDecimal(minor).movePointLeft(2).setScale(2).toPlainString()
@@ -242,22 +248,29 @@ object EconomicSnapshotFactory {
     }
 
     /**
-     * 按 eventId 索引的「经济事实文本」：一眼能看出这笔记录是什么，
-     * 也是关联在快照里的身份（不含 eventId / 行号，两次回放同一笔交易完全一致）。
+     * 一笔记录的「经济事实」：不含 eventId、行号、导入时间。
+     * 它同时是事件多重集的比较单位 —— 两笔完全相同的真实消费会作为两条相同文本各计一次。
      */
+    fun baseFact(providerId: String, row: TransactionSummaryRow): String = listOf(
+        providerId,
+        row.direction,
+        row.amountDecimal,
+        row.currency,
+        row.occurredAtText,
+        row.status,
+        row.merchant,
+        row.product,
+        row.paymentMethod,
+        row.transactionType,
+        row.note,
+    ).joinToString("|")
+
+    /** 事实 + 当前决定：用于关联身份与差异报告（决定变化也要可见）。 */
     fun factsOf(inputs: Inputs): Map<String, String> = inputs.events.associate { event ->
         val row = event.row
         val category = inputs.categories[event.eventId] ?: TransactionCategory.UNCATEGORIZED.name
         event.eventId to listOf(
-            event.providerId,
-            row.direction,
-            row.amountDecimal,
-            row.currency,
-            row.occurredAtText,
-            row.status,
-            row.merchant,
-            row.product,
-            row.paymentMethod,
+            baseFact(event.providerId, row),
             category,
             inputs.validity[event.eventId] ?: "",
             inputs.selfTransfer[event.eventId] ?: "",
@@ -312,8 +325,11 @@ object EconomicSnapshotFactory {
             val b = factOf(link.secondaryEventId)
             listOf(a, b).sorted().joinToString(" <-> ")
         }
-        val eventFacts = factsOf(inputs)
-        val categoryAmounts = categoryFlowAmounts(inputs.events, inputs.categories)
+        // 决定按「稳定身份=决定」比较，避免 eventId 抖动掩盖「这一笔的互转判断变了」。
+        val stableKeyOfEvent = inputs.events.associate { it.eventId to it.stableKey }
+        fun decisionLines(decisions: Map<String, String>): List<String> = decisions.entries
+            .map { "${stableKeyOfEvent[it.key] ?: it.key}=${it.value}" }
+            .sorted()
         return EconomicSnapshot(
             sourceEventCount = inputs.events.size,
             rawRowCount = inputs.rawRowCount,
@@ -331,15 +347,15 @@ object EconomicSnapshotFactory {
             cashFlowExpenseMinor = minor(cash, expenses = true),
             cashFlowIncomeMinor = minor(cash, expenses = false),
             refundOffsetMinor = personal.currencies.sumOf { parseMinor(it.refundOffsetDecimal) },
-            categoryAmounts = categoryAmounts,
-            physicalDuplicateGroups = physicalDuplicateGroups(inputs.events).groupingBy { it }.eachCount().toSortedMap(),
+            categoryAmounts = categoryFlowAmounts(inputs.events, inputs.categories),
+            physicalDuplicateGroups = physicalDuplicateGroups(inputs.events),
             confirmedDuplicateDecisions = inputs.duplicateDecisions,
-            selfTransferDecisions = inputs.selfTransfer.values.groupingBy { it }.eachCount().toSortedMap(),
-            validityDecisions = inputs.validity.values.groupingBy { it }.eachCount().toSortedMap(),
+            selfTransferDecisions = decisionLines(inputs.selfTransfer),
+            validityDecisions = decisionLines(inputs.validity),
             refundLinks = refundLines.sorted(),
             crossSourceLinks = crossLines.sorted(),
             eventKeys = inputs.events.map { it.stableKey }.sorted(),
-            eventFacts = eventFacts,
+            eventFacts = inputs.events.map { factsByEvent.getValue(it.eventId) }.sorted(),
         )
     }
 
@@ -369,23 +385,16 @@ object EconomicSnapshotFactory {
     }
 
     /**
-     * 物理重复候选：同平台、同方向、同金额、同时间，但**来源行不同**（不同订单号或无订单号不同行）。
+     * 物理重复候选：同平台、同方向、同金额、同时间、同商户、同商品的**多笔**记录。
      *
-     * 这正是规格要求保留的「真实重复消费」：组数应稳定，不随导入顺序变化。
+     * 这正是规格要求保留的「真实重复消费」：组数与笔数应稳定，不随导入顺序变化。
+     * 用「事实文本 × 笔数」表达，所以同一事实重复 3 次与 2 次是可区分的。
      */
     fun physicalDuplicateGroups(events: List<InputEvent>): List<String> {
-        val byGroup = events.groupBy { event ->
-            listOf(
-                event.providerId,
-                event.row.direction,
-                event.row.amountDecimal,
-                event.row.currency,
-                event.row.occurredAtText,
-                event.row.merchant,
-                event.row.product,
-            ).joinToString("|")
-        }
-        return byGroup.values.filter { group -> group.map { it.stableKey }.toSet().size >= 2 }.map { group -> group.map { it.stableKey }.sorted().joinToString("+") }
+        val counts = events.groupingBy { baseFact(it.providerId, it.row) }.eachCount()
+        return counts.filterValues { it >= 2 }.entries
+            .sortedBy { it.key }
+            .map { "${it.value}×${it.key}" }
     }
 
     fun minor(summary: com.relos.personalfinance.data.TransactionSummary, expenses: Boolean): Long =

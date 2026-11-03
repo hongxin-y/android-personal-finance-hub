@@ -57,6 +57,9 @@ class HistoricalReanalysisRepository(
     private val dao: FinanceDao = database.dao(),
     private val backup: ReanalysisBackup = FileReanalysisBackup(context, database),
     private val now: () -> Long = System::currentTimeMillis,
+    /** 规格 §5.4-4：退款 / 跨来源重新对账复用对账仓库的真实重建逻辑，不另写一套。 */
+    private val reconciliation: com.relos.personalfinance.data.ReconciliationRepository =
+        com.relos.personalfinance.data.ReconciliationRepository(database),
 ) {
 
     /**
@@ -106,8 +109,33 @@ class HistoricalReanalysisRepository(
         if (ReanalysisModule.SELF_TRANSFER_RULE in request.modules) {
             changes += selfTransferChanges(rows)
         }
-        // 规格 §5.4-4：退款/跨来源重新对账还没有接入历史重算。**必须明确报告
-        // NOT_IMPLEMENTED**，绝不能显示「扫描成功」而实际什么都没处理。
+        // 规格 §5.4-4：退款 / 跨来源重新对账**已经接入**。预览走对账仓库的真实重建逻辑
+        // （在一个事务里跑一遍再回滚），所以「预览说有 N 笔」就是「应用后会写 N 笔」。
+        var linkPreview: com.relos.personalfinance.data.LinkReconciliationPreview? = null
+        if (ReanalysisModule.REFUND_RECONCILIATION in request.modules ||
+            ReanalysisModule.CROSS_SOURCE_RECONCILIATION in request.modules
+        ) {
+            linkPreview = reconciliation.previewLinkReconciliation()
+            if (ReanalysisModule.CROSS_SOURCE_RECONCILIATION in request.modules) {
+                changes += linkReconciliationChange(
+                    changeKind = "RECONCILE_CROSS_SOURCE_LINKS",
+                    module = ReanalysisModule.CROSS_SOURCE_RECONCILIATION,
+                    added = linkPreview.crossSourceAdded,
+                    removed = linkPreview.crossSourceRemoved,
+                    sampleEventIds = linkPreview.crossSourceSampleEventIds,
+                )
+            }
+            if (ReanalysisModule.REFUND_RECONCILIATION in request.modules) {
+                changes += linkReconciliationChange(
+                    changeKind = "RECONCILE_REFUND_LINKS",
+                    module = ReanalysisModule.REFUND_RECONCILIATION,
+                    added = linkPreview.refundAdded,
+                    removed = linkPreview.refundRemoved,
+                    sampleEventIds = linkPreview.refundSampleEventIds,
+                )
+            }
+        }
+        // 仍未接入的模块必须显式报告，不能显示「扫描成功」而实际什么都没处理。
         request.modules
             .filter { it in ReanalysisModule.NOT_IMPLEMENTED }
             .sortedBy { it.name }
@@ -175,10 +203,18 @@ class HistoricalReanalysisRepository(
             }
         }
 
-        val before = summarize(rows, emptyMap())
-        // 规格 §5.4-5/6：预览金额用**正式汇总口径**（同一个 TransactionSummaryCalculator），
-        // 且按「默认勾选集合」重算 —— 不是把全部候选的假设效果都算成已选。
-        val after = summarize(rows, defaultSelection(changes).associateBy { it.changeId })
+        // 规格 §5.4-5：预览金额用**正式汇总口径**（同一个 TransactionSummaryCalculator），
+        // 并且把退款抵扣关系一起喂进去 —— 否则「退款已抵扣」的行在预览里会显示成全额支出。
+        val currentRefunds = dao.refundLinkRows()
+        val before = summarize(rows, emptyMap(), currentRefunds)
+        // 规格 §5.4-6：按「默认勾选集合」重算 —— 不是把全部候选的假设效果都算成已选。
+        val defaultSelected = defaultSelection(changes).associateBy { it.changeId }
+        val afterRefunds = if (defaultSelected.values.any { it.changeKind == "RECONCILE_REFUND_LINKS" }) {
+            linkPreview?.refundLinksAfter ?: currentRefunds
+        } else {
+            currentRefunds
+        }
+        val after = summarize(rows, defaultSelected, afterRefunds)
         val planId = sha256(
             buildString {
                 append(request.providers.sorted().joinToString(","))
@@ -214,6 +250,49 @@ class HistoricalReanalysisRepository(
         changes.filter { it.tier == ReanalysisTier.SAFE_AUTOMATIC }
 
     /**
+     * 规格 §5.4-4：退款 / 跨来源重新对账的候选条目。
+     *
+     * 这两类改动会改写 `event_links`（统计口径随之变化），所以一律 `REVIEW_REQUIRED`
+     * 且必须逐项确认；没有差异时给出 `NO_CHANGE`，让用户看到「确实检查过」，
+     * 而不是把「没扫」和「扫了没变」混成同一个概念。
+     */
+    private fun linkReconciliationChange(
+        changeKind: String,
+        module: ReanalysisModule,
+        added: Int,
+        removed: Int,
+        sampleEventIds: List<String>,
+    ): ReanalysisChange {
+        val unchanged = added == 0 && removed == 0
+        return ReanalysisChange(
+            changeId = changeId(changeKind, listOf("$added", "$removed")),
+            eventIds = sampleEventIds,
+            changeKind = changeKind,
+            beforeJson = JSONObject()
+                .put("module", module.name)
+                .put("label", module.label)
+                .put("added", 0)
+                .put("removed", 0)
+                .toString(),
+            proposedAfterJson = JSONObject()
+                .put("module", module.name)
+                .put("added", added)
+                .put("removed", removed)
+                .put("sampleEventIds", JSONArray(sampleEventIds))
+                .toString(),
+            reasonCodes = when {
+                unchanged -> listOf("NO_LINK_DELTA")
+                changeKind == "RECONCILE_REFUND_LINKS" -> listOf("REFUND_LINKS_ADDED=$added", "REFUND_LINKS_REMOVED=$removed")
+                else -> listOf("CROSS_SOURCE_LINKS_ADDED=$added", "CROSS_SOURCE_LINKS_REMOVED=$removed")
+            },
+            origin = DeterminationOrigin.AUTO.name,
+            conflict = false,
+            requiresHumanApproval = !unchanged,
+            tier = if (unchanged) ReanalysisTier.NO_CHANGE else ReanalysisTier.REVIEW_REQUIRED,
+        )
+    }
+
+    /**
      * 规格 §5.4-6：预览金额必须按**本次勾选的修复集合**重算。
      *
      * 用户勾掉某项之后，界面上的「预计金额」必须立刻回到只含已勾选项的口径，
@@ -229,7 +308,13 @@ class HistoricalReanalysisRepository(
             val selected = plan.changes
                 .filter { it.changeId in selectedChangeIds && it.tier != ReanalysisTier.BLOCKED }
                 .associateBy { it.changeId }
-            summarize(rows, selected)
+            // 勾了「退款重新对账」就按应用后的退款抵扣投影算，否则用库里现有的抵扣关系。
+            val refunds = if (selected.values.any { it.changeKind == "RECONCILE_REFUND_LINKS" }) {
+                reconciliation.previewLinkReconciliation().refundLinksAfter
+            } else {
+                dao.refundLinkRows()
+            }
+            summarize(rows, selected, refunds)
         }
 
     /**
@@ -480,6 +565,13 @@ class HistoricalReanalysisRepository(
                 // 两条已经被判为「同一笔交易的两种来源」（钱包 + 银行）时，它们不是重复，
                 // 是同一笔的两个物理来源 —— 这类交给跨来源关联，不能报成重复来源。
                 if (setOf(canonical.eventId, duplicate.eventId) in sameTransactionPairs) return@forEach
+                // 规格 §5.4-3：按证据强度区分「确定重复」与「疑似重复」。
+                // 交易单号相同 = 可以证明是同一条物理交易的重复导入；
+                // 否则只是「同来源、同日、同额、同商户」的疑似重复。
+                // 两者都仍然只作建议（downloadfile-13 §4.3：同日同额不足以自动标重）。
+                val exactSameOrder = !duplicate.nativeId.isNullOrBlank() &&
+                    duplicate.nativeId == canonical.nativeId
+                val strength = if (exactSameOrder) DUPLICATE_EXACT else DUPLICATE_SUSPECTED
                 changes += ReanalysisChange(
                     changeId = changeId("DUPLICATE_SOURCE", listOf(canonical.eventId, duplicate.eventId)),
                     eventIds = listOf(canonical.eventId, duplicate.eventId),
@@ -492,8 +584,9 @@ class HistoricalReanalysisRepository(
                         .put("canonicalNativeId", canonical.nativeId)
                         .put("canonicalDocumentId", sourceOf[canonical.eventId]?.documentId.orEmpty())
                         .put("canonicalFileName", sourceOf[canonical.eventId]?.fileName.orEmpty())
+                        .put("strength", strength)
                         .toString(),
-                    reasonCodes = listOf("SAME_PROVIDER", "SAME_DAY", "SAME_AMOUNT", key),
+                    reasonCodes = listOf(strength, "SAME_PROVIDER", "SAME_DAY", "SAME_AMOUNT", key),
                     evidenceIds = listOf(canonical.eventId),
                     origin = DeterminationOrigin.AUTO.name,
                     conflict = false,
@@ -856,6 +949,35 @@ class HistoricalReanalysisRepository(
                 )
                 Applied.APPLIED
             }
+            "RECONCILE_REFUND_LINKS", "RECONCILE_CROSS_SOURCE_LINKS" -> {
+                // 规格 §5.4-4：真正执行对账重建（与对账页同一个方法），并把关联差异写成逆操作。
+                val before = dao.allEventLinks()
+                val removedByRebuild: Int
+                val matchedPairs: Int
+                if (change.changeKind == "RECONCILE_REFUND_LINKS") {
+                    val result = reconciliation.rebuildRefundLinks()
+                    removedByRebuild = result.removedLinks
+                    matchedPairs = result.matched.matchedPairs
+                } else {
+                    val result = reconciliation.rebuildSameTransactionLinks()
+                    removedByRebuild = result.removedLinks
+                    matchedPairs = result.matched.matchedPairs
+                }
+                val after = dao.allEventLinks()
+                val beforeIds = before.map { it.linkId }.toSet()
+                val afterIds = after.map { it.linkId }.toSet()
+                val added = after.filter { it.linkId !in beforeIds }
+                val removed = before.filter { it.linkId !in afterIds }
+                added.forEach { link ->
+                    undo.put(JSONObject().put("kind", UNDO_LINK_DELETE).put("linkId", link.linkId))
+                }
+                removed.forEach { link -> undo.put(link.toUndoJson()) }
+                if (added.isEmpty() && removed.isEmpty() && removedByRebuild == 0 && matchedPairs == 0) {
+                    Applied.SKIPPED
+                } else {
+                    Applied.APPLIED
+                }
+            }
             else -> Applied.SKIPPED
         }
     }
@@ -929,6 +1051,17 @@ class HistoricalReanalysisRepository(
                         throw ReanalysisException("「$eventId」的本人互转决定在本次修复后又被改过，已停止回滚。", "RESTORE_CONFLICT")
                     }
                 }
+                UNDO_LINK_DELETE -> {
+                    // 只删「重建写下的自动关联」：用户后来手动确认过的同一条关联（MANUAL）不能被撤销吃掉。
+                    val linkId = entry.optString("linkId")
+                    val current = dao.eventLink(linkId)
+                    if (current != null &&
+                        com.relos.personalfinance.data.LinkOrigin.fromIdOrUnknown(current.origin) ==
+                        com.relos.personalfinance.data.LinkOrigin.MANUAL
+                    ) {
+                        throw ReanalysisException("关联「$linkId」在本次修复后已被人工确认，已停止回滚。", "RESTORE_CONFLICT")
+                    }
+                }
             }
         }
         var restored = 0
@@ -974,6 +1107,32 @@ class HistoricalReanalysisRepository(
                             )
                         }
                         restored++
+                    }
+                    UNDO_LINK_DELETE -> {
+                        val linkId = entry.optString("linkId")
+                        if (dao.eventLink(linkId) != null) {
+                            dao.deleteEventLinksByIds(listOf(linkId))
+                            restored++
+                        }
+                    }
+                    UNDO_LINK_INSERT -> {
+                        val linkId = entry.optString("linkId")
+                        if (dao.eventLink(linkId) == null) {
+                            dao.insertEventLink(
+                                com.relos.personalfinance.data.EventLinkEntity(
+                                    linkId = linkId,
+                                    kind = entry.optString("linkKind"),
+                                    primaryEventId = entry.optString("primaryEventId"),
+                                    secondaryEventId = entry.optString("secondaryEventId"),
+                                    createdAtEpochMs = now(),
+                                    isFullRefund = false,
+                                    origin = entry.optString("origin").ifBlank {
+                                        com.relos.personalfinance.data.LinkOrigin.UNKNOWN.name
+                                    },
+                                ),
+                            )
+                            restored++
+                        }
                     }
                 }
             }
@@ -1038,7 +1197,11 @@ class HistoricalReanalysisRepository(
      * [TransactionSummaryCalculator]，用的是正式汇总器而不是另一套算法
      * （规格 §5.4「同时计算应用前后同口径」）。
      */
-    private fun summarize(rows: List<TransactionSummaryRow>, applied: Map<String, ReanalysisChange>): ReanalysisSummary {
+    private fun summarize(
+        rows: List<TransactionSummaryRow>,
+        applied: Map<String, ReanalysisChange>,
+        refunds: List<com.relos.personalfinance.data.RefundLinkRow> = emptyList(),
+    ): ReanalysisSummary {
         val rowsAfter = rows.map { row ->
             val change = applied.values.firstOrNull { row.eventId in it.eventIds } ?: return@map row
             when (change.changeKind) {
@@ -1047,8 +1210,18 @@ class HistoricalReanalysisRepository(
                 else -> row
             }
         }
-        val personal = TransactionSummaryCalculator.calculate(rowsAfter, excludeSelfTransfers = false, mode = SummaryMode.PERSONAL)
-        val cash = TransactionSummaryCalculator.calculate(rowsAfter, excludeSelfTransfers = false, mode = SummaryMode.CASH_FLOW)
+        val personal = TransactionSummaryCalculator.calculate(
+            rowsAfter,
+            excludeSelfTransfers = false,
+            mode = SummaryMode.PERSONAL,
+            refunds = refunds,
+        )
+        val cash = TransactionSummaryCalculator.calculate(
+            rowsAfter,
+            excludeSelfTransfers = false,
+            mode = SummaryMode.CASH_FLOW,
+            refunds = refunds,
+        )
         val cny = personal.currencies.firstOrNull { it.currency == CURRENCY_FOR_PREVIEW }
         val cashCny = cash.currencies.firstOrNull { it.currency == CURRENCY_FOR_PREVIEW }
         return ReanalysisSummary(
@@ -1059,6 +1232,21 @@ class HistoricalReanalysisRepository(
     }
 
     private fun validityJson(entity: EventValidityEntity): String = entity.toUndoJson().toString()
+
+    /**
+     * 规格 §5.4-4 / §5.5-6：关联的逆操作。
+     *
+     * 重建会「删掉旧 AUTO 关联 + 写入新关联」，所以撤销要能双向：
+     * - 本次**新增**的关联 → [UNDO_LINK_DELETE]，撤销时删掉；
+     * - 本次**清掉**的关联 → [UNDO_LINK_INSERT]，撤销时按原样写回（含原来源与时间戳）。
+     */
+    private fun com.relos.personalfinance.data.EventLinkRow.toUndoJson(): JSONObject = JSONObject()
+        .put("kind", UNDO_LINK_INSERT)
+        .put("linkId", linkId)
+        .put("linkKind", kind)
+        .put("primaryEventId", primaryEventId)
+        .put("secondaryEventId", secondaryEventId)
+        .put("origin", origin)
 
     private fun EventValidityEntity.toUndoJson(): JSONObject = JSONObject()
         .put("kind", UNDO_VALIDITY)
@@ -1118,6 +1306,18 @@ class HistoricalReanalysisRepository(
 
         /** 撤销日志里「本人互转决定」那一类条目的 kind。 */
         private const val UNDO_TRANSFER = "TRANSFER"
+
+        /** 撤销日志里「删掉本次新增的关联」条目。 */
+        private const val UNDO_LINK_DELETE = "LINK_DELETE"
+
+        /** 撤销日志里「写回本次清掉的关联」条目。 */
+        private const val UNDO_LINK_INSERT = "LINK_INSERT"
+
+        /** 规格 §5.4-3：交易单号一致 → 可以证明是同一条物理交易的重复导入。 */
+        internal const val DUPLICATE_EXACT = "DUPLICATE_EXACT"
+
+        /** 规格 §5.4-3：仅同日同额同商户、单号不同 → 只能算疑似重复。 */
+        internal const val DUPLICATE_SUSPECTED = "DUPLICATE_SUSPECTED"
 
         /** 规格 §5.2：同时在内存里保留的已预览计划上限（旧计划自动淘汰，需重新预览）。 */
         internal const val MAX_REGISTERED_PLANS = 4

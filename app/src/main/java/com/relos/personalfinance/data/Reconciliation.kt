@@ -531,6 +531,26 @@ data class SameTransactionRebuildResult(
     val matched: SameTransactionAutoMatchResult = SameTransactionAutoMatchResult(),
 )
 
+/**
+ * v0.14.1 历史重算的「退款 / 跨来源重新对账」只读预演结果（规格 §5.4-4）。
+ *
+ * 它是把真实重建逻辑跑一遍再回滚得到的，所以 [refundAdded] / [crossSourceAdded] 就是
+ * 点「应用」之后真正会写入的笔数；[refundLinksAfter] 是应用后的退款抵扣投影，
+ * 供预览金额按同一口径重算（规格 §5.4-5）。
+ */
+data class LinkReconciliationPreview(
+    val refundAdded: Int = 0,
+    val refundRemoved: Int = 0,
+    val crossSourceAdded: Int = 0,
+    val crossSourceRemoved: Int = 0,
+    val refundSampleEventIds: List<String> = emptyList(),
+    val crossSourceSampleEventIds: List<String> = emptyList(),
+    val refundLinksAfter: List<RefundLinkRow> = emptyList(),
+) {
+    val hasRefundDelta: Boolean get() = refundAdded > 0 || refundRemoved > 0
+    val hasCrossSourceDelta: Boolean get() = crossSourceAdded > 0 || crossSourceRemoved > 0
+}
+
 /** 退款自动匹配的排序键：与原消费的时间距离 + 付款 eventId。 */
 internal data class RefundCandidateRank(
     val timeDistanceMillis: Long,
@@ -1583,6 +1603,62 @@ class ReconciliationRepository(
         withContext(Dispatchers.IO) {
             database.withTransaction { autoMatchRefundsLocked(database.dao(), rule) }
         }
+
+    /**
+     * 历史重算（规格 §5.4-4）：退款 / 跨来源重新对账的**只读预演**。
+     *
+     * 实现方式是把真实的 [rebuildSameTransactionLinks] + [rebuildRefundLinks] 在一个事务里
+     * 跑一遍，拿到结果后**主动回滚**。这样预览与实际应用永远同源，不会出现
+     * 「预览算一套、应用写另一套」——那正是规格里反复强调不能有的假成功。
+     */
+    suspend fun previewLinkReconciliation(): LinkReconciliationPreview = withContext(Dispatchers.IO) {
+        val dao = database.dao()
+        val before = dao.allEventLinks()
+        var after: List<EventLinkRow> = before
+        try {
+            database.withTransaction {
+                rebuildSameTransactionLinks()
+                rebuildRefundLinks()
+                after = dao.allEventLinks()
+                throw LinkPreviewRollback()
+            }
+        } catch (_: LinkPreviewRollback) {
+            // 预期路径：事务已经整体回滚，库内没有留下任何写入。
+        }
+        val amounts = dao.compactRows(COMPACT_SCAN_LIMIT).associateBy { it.eventId }
+        fun refundRowsOf(links: List<EventLinkRow>): List<RefundLinkRow> = links
+            .filter { it.kind == LinkKind.REFUND.name }
+            .mapNotNull { link ->
+                val refund = amounts[link.secondaryEventId] ?: return@mapNotNull null
+                RefundLinkRow(
+                    linkId = link.linkId,
+                    primaryEventId = link.primaryEventId,
+                    secondaryEventId = link.secondaryEventId,
+                    amountDecimal = refund.amountDecimal,
+                    currency = refund.currency,
+                )
+            }
+        val beforeIds = before.map { it.linkId }.toSet()
+        val afterIds = after.map { it.linkId }.toSet()
+        val added = after.filter { it.linkId !in beforeIds }
+        val removed = before.filter { it.linkId !in afterIds }
+        LinkReconciliationPreview(
+            refundAdded = added.count { it.kind == LinkKind.REFUND.name },
+            refundRemoved = removed.count { it.kind == LinkKind.REFUND.name },
+            crossSourceAdded = added.count { it.kind == LinkKind.SAME_TRANSACTION.name },
+            crossSourceRemoved = removed.count { it.kind == LinkKind.SAME_TRANSACTION.name },
+            refundSampleEventIds = added.filter { it.kind == LinkKind.REFUND.name }
+                .take(SAMPLE_LINKS)
+                .map { it.primaryEventId },
+            crossSourceSampleEventIds = added.filter { it.kind == LinkKind.SAME_TRANSACTION.name }
+                .take(SAMPLE_LINKS)
+                .map { it.primaryEventId },
+            refundLinksAfter = refundRowsOf(after),
+        )
+    }
+
+    /** 预演用的内部信号：抛出即回滚，不写库、不报错。 */
+    private class LinkPreviewRollback : RuntimeException()
 
     /** Must be called from the caller's single Room transaction. */
     private suspend fun autoMatchRefundsLocked(
@@ -3493,6 +3569,9 @@ class ReconciliationRepository(
 
         /** v0.14.0：关联批量删除的批次大小，避开 SQLite 绑定变量上限。 */
         const val LINK_DELETE_BATCH = 400
+
+        /** v0.14.1：历史重算预演时，每类关联变更最多带几个样本事件 ID 给界面展示。 */
+        const val SAMPLE_LINKS = 10
 
         /** 整理页「未匹配 · 无招行候选」一列最多展示多少笔钱包记录（数量仍按全量报告）。 */
         const val MAX_UNMATCHED_WALLETS_SHOWN = 20

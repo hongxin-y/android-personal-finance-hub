@@ -175,6 +175,64 @@ class V16LegacyLedgerRepairTest {
     }
 
     @Test
+    fun legacyMeituanMonthlyPaymentMarkedAsSelfTransferIsRepairedToSpending() = runBlocking {
+        // 规格 §六「模式 B 至少包含……美团错误本人互转状态」：
+        // 旧版 `self-douyin-monthly-repay` 规则把「美团月付主动还款」当成本人互转，
+        // 用户账上这笔消费被整笔排除。新版规则已收窄（月付还款属于消费），
+        // 但旧库里那条 SELF 决定还在，必须能在勾选后修回「不是互转」。
+        importRows(
+            listOf(
+                Row(
+                    "2026-05-01 13:10:32",
+                    "美团",
+                    "2596.52",
+                    "wx-legacy-meituan",
+                    transactionType = "商户消费",
+                    status = "支付成功",
+                    product = "美团订单-【美团月付】主动还款2026年5月账单",
+                ),
+            ),
+        )
+        val target = eventOf("wx-legacy-meituan")
+        db.dao().upsertEventTransfers(
+            listOf(
+                EventTransferEntity(
+                    eventId = target.eventId,
+                    decision = SelfTransferDecision.SELF.name,
+                    updatedAtEpochMs = now,
+                    origin = DeterminationOrigin.LEGACY_UNKNOWN.name,
+                ),
+            ),
+        )
+        assertEquals("旧决定生效时这笔不计支出", 0, personalExpense().compareTo(BigDecimal.ZERO))
+
+        val plan = repository.preview(ReanalysisRequest(modules = ReanalysisModule.ALL))
+        val change = plan.changes.single { it.changeKind == "SELF_TRANSFER_TO_NOT_SELF" }
+        assertEquals(target.eventId, change.eventIds.single())
+        assertEquals(ReanalysisTier.REVIEW_REQUIRED, change.tier)
+        assertTrue("旧的人工/历史决定必须由用户确认", change.requiresHumanApproval)
+        assertTrue("不能默认勾选历史决定", plan.safeAutomatic.isEmpty())
+
+        val applied = repository.apply(plan, setOf(change.changeId))
+        assertEquals(1, applied.applied)
+        val repaired = db.dao().eventTransfersOf(listOf(target.eventId)).single()
+        assertEquals(SelfTransferDecision.NOT_SELF.name, repaired.decision)
+        assertEquals(DeterminationOrigin.AUTO.name, repaired.origin)
+        assertEquals(
+            "修复后这笔美团月付必须重新计入个人支出",
+            0,
+            personalExpense().compareTo(BigDecimal("2596.52")),
+        )
+
+        val restored = repository.restore(applied.operationId)
+        assertTrue("撤销应成功：${restored.message}", restored.restored >= 1)
+        assertEquals(
+            SelfTransferDecision.SELF.name,
+            db.dao().eventTransfersOf(listOf(target.eventId)).single().decision,
+        )
+    }
+
+    @Test
     fun crossSourceLinkedDuplicateIsStillDetectedInLegacyLedger() = runBlocking {
         // 黄金用例 X02：同一笔银行扣款被重复导入两次（¥996），其中一条已经作为
         // 「同一笔交易」的银行侧参与了跨来源关联。旧实现会因为「已有关联」直接跳过，

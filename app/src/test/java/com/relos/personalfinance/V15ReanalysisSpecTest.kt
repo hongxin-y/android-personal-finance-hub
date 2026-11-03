@@ -160,7 +160,7 @@ class V15ReanalysisSpecTest {
         val notImplemented = plan.changes.filter { it.changeKind == "MODULE_NOT_IMPLEMENTED" }
 
         assertEquals(
-            "退款 / 跨来源 / 分类统计三个模块都还没接入，必须各报一条 NOT_IMPLEMENTED",
+            "未接入的模块（当前只剩分类统计投影）必须各报一条 NOT_IMPLEMENTED",
             ReanalysisModule.NOT_IMPLEMENTED.size,
             notImplemented.size,
         )
@@ -210,6 +210,45 @@ class V15ReanalysisSpecTest {
 
         val proposed = JSONObject(duplicate.proposedAfterJson)
         assertEquals("保留的那条也要能看出是哪一份文件", "v15-duplicate.csv", proposed.getString("canonicalFileName"))
+    }
+
+    // --------------------------------- 重复来源的证据强度（§5.4-3）
+
+    @Test
+    fun duplicateStrengthSeparatesProvableIdentityFromSameDaySameAmount() = runBlocking {
+        // 同一交易单号、同一天、同金额的两行：只可能是同一条物理交易被重复导入 → 确定重复。
+        // 单号不同的两行：只能算「同日同额同商户」的疑似重复。
+        importRows(
+            listOf(
+                Row("2026-10-06 12:00:00", "示例便利店", "8.50", "v15-same-order"),
+                Row("2026-10-06 12:30:00", "示例便利店", "8.50", "v15-same-order"),
+                Row("2026-10-07 12:00:00", "示例便利店", "9.50", "v15-other-1"),
+                Row("2026-10-07 12:00:00", "示例便利店", "9.50", "v15-other-2"),
+            ),
+            name = "v15-strength.csv",
+        )
+
+        val plan = repository.preview(ReanalysisRequest(modules = setOf(ReanalysisModule.DUPLICATE_SOURCE_SCAN)))
+        val duplicates = plan.changes.filter { it.changeKind == "DUPLICATE_SOURCE_CANDIDATE" }
+        assertEquals("两组各一条候选", 2, duplicates.size)
+
+        val exact = duplicates.single { "DUPLICATE_EXACT" in it.reasonCodes }
+        assertEquals(
+            "单号一致必须归为确定重复",
+            "DUPLICATE_EXACT",
+            JSONObject(exact.proposedAfterJson).getString("strength"),
+        )
+        val suspected = duplicates.single { "DUPLICATE_SUSPECTED" in it.reasonCodes }
+        assertEquals(
+            "单号不同只能归为疑似重复",
+            "DUPLICATE_SUSPECTED",
+            JSONObject(suspected.proposedAfterJson).getString("strength"),
+        )
+        assertTrue(
+            "无论证据强弱，都不能自动裁决（downloadfile-13 §4.3）",
+            duplicates.all { it.requiresHumanApproval && it.tier == ReanalysisTier.REVIEW_REQUIRED },
+        )
+        assertTrue("疑似重复不得进入可安全应用", suspected.changeId !in plan.safeAutomatic.map { it.changeId })
     }
 
     // ------------------------------------- 过期计划检测（§5.4-8）

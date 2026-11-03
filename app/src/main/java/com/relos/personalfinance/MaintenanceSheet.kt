@@ -329,6 +329,9 @@ private fun changeKindLabel(kind: String): String = when (kind) {
     "DUPLICATE_SOURCE_CANDIDATE" -> "重复来源（保留一条贡献）"
     "SELF_TRANSFER_TO_NOT_SELF" -> "本人互转改回「不是互转」"
     "SELF_TRANSFER" -> "本人互转（不计入个人收支）"
+    "RECONCILE_REFUND_LINKS" -> "重新核对退款抵扣关联"
+    "RECONCILE_CROSS_SOURCE_LINKS" -> "重新核对跨来源（同一笔交易）关联"
+    "MODULE_NOT_IMPLEMENTED" -> "尚未接入重算"
     "SKIPPED_SOURCE_UNAVAILABLE" -> "无法复核（源文件缺失或已变更）"
     "POSTING_TRUTH" -> "资金是否真实发生（无需修改）"
     else -> kind
@@ -346,7 +349,12 @@ private fun ReanalysisChangeRow(change: ReanalysisChange, selected: Boolean, onT
     val label = when (change.changeKind) {
         "MARK_INVALID" -> "标为无效（不计入收支）"
         "RESTORE_VALID" -> "恢复有效（重新计入收支）"
-        "DUPLICATE_SOURCE_CANDIDATE" -> "重复来源（保留一条贡献）"
+        "DUPLICATE_SOURCE_CANDIDATE" -> if ("DUPLICATE_EXACT" in change.reasonCodes) {
+            // 规格 §5.4-3：按证据强度区分确定重复与疑似重复。
+            "重复来源·确定（同一交易单号）"
+        } else {
+            "重复来源·疑似（同日同额，需你判断）"
+        }
         "SELF_TRANSFER_TO_NOT_SELF" -> "本人互转改回「不是互转」"
         "SELF_TRANSFER" -> "本人互转（不计入个人收支）"
         "MODULE_NOT_IMPLEMENTED" -> "尚未接入重算"

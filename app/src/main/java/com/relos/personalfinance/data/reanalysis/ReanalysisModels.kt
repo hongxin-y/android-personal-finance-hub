@@ -36,14 +36,13 @@ enum class ReanalysisModule(val label: String) {
          * 规格 §5.4-4：这些模块还没有接进历史重算。
          *
          * 它们必须在预览里以 `NOT_IMPLEMENTED` 明确报告，**不能**显示「扫描成功」
-         * 而实际什么都没做。退款 / 跨来源重建目前走对账页的 `rebuildRefundLinks()` /
-         * `rebuildSameTransactionLinks()`；分类统计是投影，不产生需要修复的决定。
+         * 而实际什么都没做。
+         *
+         * v0.14.1：退款与跨来源重新对账已经真正接入（预览用真实重建逻辑跑一遍再回滚，
+         * 应用时执行重建并写入可撤销日志），只剩「分类统计投影」——它是只读投影，
+         * 不产生需要修复的决定，接入历史重算没有意义，因此永久保持显式报告。
          */
-        val NOT_IMPLEMENTED: Set<ReanalysisModule> = setOf(
-            REFUND_RECONCILIATION,
-            CROSS_SOURCE_RECONCILIATION,
-            CATEGORY_STATISTICS,
-        )
+        val NOT_IMPLEMENTED: Set<ReanalysisModule> = setOf(CATEGORY_STATISTICS)
     }
 }
 

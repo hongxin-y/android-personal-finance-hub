@@ -364,10 +364,12 @@ class TransactionRepository(
      */
     suspend fun setHidden(eventId: String, hidden: Boolean): Boolean = withContext(Dispatchers.IO) {
         val dao = database.dao()
-        if (dao.eventExists(eventId) <= 0) {
-            throw ReconciliationException("找不到这笔交易，可能已被删除；请刷新列表后重试")
-        }
-        val previous = dao.eventDisplayFlag(eventId)?.hidden == true
+        val event = dao.eventById(eventId)
+            ?: throw ReconciliationException("找不到这笔交易，可能已被删除；请刷新列表后重试")
+        // v0.15.1：隐藏同时记「业务身份」，重新导入（eventId 变了、单号没变）后仍然生效。
+        val nativeKey = nativeKeyOf(event.providerId, event.nativeId)
+        // 「隐藏前是否已隐藏」按列表同一套判定算，避免重新导入后按钮文案与实际显示不一致。
+        val previous = dao.hiddenEventIds().contains(eventId)
         if (hidden) {
             dao.upsertEventDisplayFlag(
                 EventDisplayFlagEntity(
@@ -375,10 +377,12 @@ class TransactionRepository(
                     hidden = true,
                     hiddenAtEpochMs = System.currentTimeMillis(),
                     origin = DeterminationOrigin.MANUAL.name,
+                    nativeKey = nativeKey,
                 ),
             )
         } else {
             dao.deleteEventDisplayFlag(eventId)
+            if (nativeKey.isNotEmpty()) dao.deleteEventDisplayFlagsByNativeKey(nativeKey)
         }
         previous
     }
@@ -1127,5 +1131,14 @@ class TransactionRepository(
          * v0.13.4：无效交易一键识别扫描上限（与整理页其它候选扫描保持一致）。
          */
         const val INVALID_SCAN_LIMIT = 5_000
+
+        /**
+         * v0.15.1：隐藏标记的「业务身份」= `providerId|nativeId`。
+         *
+         * `eventId` 在重新导入后会重新生成，单号不会变，所以可见性判定要同时认这两个身份
+         * （规格第 8 条）。没有单号时返回空串 —— 那种行只能靠 `eventId` 命中，升级后行为不变。
+         */
+        fun nativeKeyOf(providerId: String, nativeId: String?): String =
+            if (nativeId.isNullOrBlank()) "" else "$providerId|$nativeId"
     }
 }

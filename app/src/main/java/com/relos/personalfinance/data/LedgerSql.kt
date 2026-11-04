@@ -25,7 +25,6 @@ internal const val LEDGER_EVENT_JOINS: String = """
         LEFT JOIN normalized_events fp ON fp.eventId = sl.secondaryEventId
         LEFT JOIN event_validity iv ON iv.eventId = e.eventId
         LEFT JOIN duplicate_source_decisions ds ON ds.duplicateEventId = e.eventId
-        LEFT JOIN event_display_flags df ON df.eventId = e.eventId
 """
 
 /**
@@ -190,12 +189,23 @@ internal const val HIDDEN_MODE_ONLY_HIDDEN: Int = 2
  *
  * 汇总 / 统计 / 历史重算不追加这段谓词 —— 隐藏一条记录绝不能让账本金额变化
  * （规格第 4 条），这是「列表可见性」与「统计口径」的边界。
+ *
+ * v0.15.1：隐藏标记同时认「事件 id」和「业务身份」（`providerId|nativeId`）。
+ * 重新导入同一批账单时事件 id 会重新生成，但单号不变，所以人工隐藏仍能命中；
+ * 用 `EXISTS` 而不是 `LEFT JOIN`，避免同一个业务身份有多条旧标记时把列表行数放大。
  */
+internal const val LEDGER_DISPLAY_MATCH: String = """
+               df."hidden" = 1 AND (
+                   df.eventId = e.eventId
+                   OR (df.nativeKey <> '' AND df.nativeKey = e.providerId || '|' || COALESCE(e.nativeId, ''))
+               )
+"""
+
 internal const val LEDGER_DISPLAY_FILTER: String = """
           AND (
                :hiddenMode = 0
-               OR (:hiddenMode = 1 AND COALESCE(df."hidden", 0) = 0)
-               OR (:hiddenMode = 2 AND COALESCE(df."hidden", 0) = 1)
+               OR (:hiddenMode = 1 AND NOT EXISTS (SELECT 1 FROM event_display_flags df WHERE $LEDGER_DISPLAY_MATCH))
+               OR (:hiddenMode = 2 AND EXISTS (SELECT 1 FROM event_display_flags df WHERE $LEDGER_DISPLAY_MATCH))
           )
           AND (:nonContributingCsv = '' OR instr(:nonContributingCsv, '|' || e.eventId || '|') = 0)
 """

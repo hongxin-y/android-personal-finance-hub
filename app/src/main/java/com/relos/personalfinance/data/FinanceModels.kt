@@ -232,13 +232,15 @@ data class EventValidityEntity(
  *   否则「隐藏一条记录」就会悄悄改变账本金额；
  * - 因此它只影响「账单列表显示哪些行」，可以用筛选随时找回。
  *
- * 为什么单独一张表而不是给 `normalized_events` 加列：重新导入同一份账单会按指纹复用
- * 或重建事件行，而 `eventId` 对同一笔物理交易是稳定的（指纹去重），所以按 `eventId`
- * 存一份状态，重新导入/升级解析规则后仍然能保留（规格第 8 条）。
+ * 为什么单独一张表而不是给 `normalized_events` 加列：隐藏是纯展示状态，混进事件行会让
+ * 「重新导入 / 重算」有可能把它当业务字段覆盖掉；单独存一份，导入与重算都不碰它。
+ *
+ * 稳定性（规格第 8 条）：`eventId` 在「删掉来源文档再重新导入」时会重新生成，单号不会变，
+ * 因此可见性判定同时认 `eventId` 与 [EventDisplayFlagEntity.nativeKey]（`providerId|nativeId`）。
  */
 @Entity(
     tableName = "event_display_flags",
-    indices = [Index(value = ["hidden"])],
+    indices = [Index(value = ["hidden"]), Index(value = ["nativeKey"])],
 )
 data class EventDisplayFlagEntity(
     @PrimaryKey val eventId: String,
@@ -248,6 +250,12 @@ data class EventDisplayFlagEntity(
     val hiddenAtEpochMs: Long = 0L,
     /** 决定来源；目前只有人工（[DeterminationOrigin.MANUAL]），保留字段便于以后加规则。 */
     val origin: String = DeterminationOrigin.MANUAL.name,
+    /**
+     * 业务身份 `providerId|nativeId`；没有单号时为空串（此时只能靠 `eventId` 命中）。
+     *
+     * 重新导入时事件 id 会变、单号不变，靠它把「隐藏」带到新事件行上。
+     */
+    val nativeKey: String = "",
 )
 
 /**

@@ -198,6 +198,39 @@ class V21ListVisibilityTest {
         assertEquals("原始金额不得被改写", repaymentAmount, rawBefore!!.amountDecimal)
     }
 
+    /**
+     * 规格 8：删掉来源文档再重新导入同一批账单，人工隐藏必须保留。
+     *
+     * `eventId` 会重新生成，单号不变；隐藏标记因此同时记 `providerId|nativeId`，
+     * 重新导入后靠业务身份命中，既不会丢隐藏，也不会错挂到别的交易上。
+     */
+    @Test
+    fun hiddenStateSurvivesDeletingAndReimportingTheSourceDocument() {
+        importLedger()
+        val repayment = eventOf("v21-repay")
+        runBlocking { repository.setHidden(repayment.eventId, true) }
+        assertEquals("先确认它被隐藏了", 1, runBlocking { db.dao().hiddenEventIds().size })
+        assertEquals("隐藏后默认列表三笔", 3, listOf(HiddenVisibility.HIDE_HIDDEN).size)
+
+        runBlocking {
+            val document = db.dao().allDocuments().single { it.providerId == ProviderKey.CMB.name }
+            db.dao().deleteEventsOfDocument(document.documentId)
+            db.dao().deleteRawRecords(document.documentId)
+            db.dao().deleteSourceDocument(document.documentId)
+            db.dao().deleteAttemptsByDocument(document.documentId)
+        }
+        assertEquals("删掉来源后事件确实没了", 0, events().size)
+
+        importLedger()
+        val reimported = eventOf("v21-repay")
+        assertTrue(
+            "重新导入后隐藏状态必须仍然生效（事件 id 会变，靠单号命中）",
+            runBlocking { db.dao().hiddenEventIds() }.contains(reimported.eventId),
+        )
+        assertEquals("重新导入后默认列表仍然是三笔", 3, listOf(HiddenVisibility.HIDE_HIDDEN).size)
+        assertEquals("显示全部时能看到四笔", 4, listOf(HiddenVisibility.SHOW_ALL).size)
+    }
+
     /** 隐藏状态落在数据库里：关掉再打开同一个库文件，它仍然是隐藏的。 */
     @Test
     fun hiddenStateSurvivesReopeningTheDatabase() {

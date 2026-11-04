@@ -1385,16 +1385,27 @@ interface FinanceDao {
     @Query("DELETE FROM event_display_flags WHERE eventId = :eventId")
     suspend fun deleteEventDisplayFlag(eventId: String)
 
+    @Query("DELETE FROM event_display_flags WHERE nativeKey = :nativeKey AND nativeKey <> ''")
+    suspend fun deleteEventDisplayFlagsByNativeKey(nativeKey: String): Int
+
     @Query("SELECT * FROM event_display_flags ORDER BY hiddenAtEpochMs DESC")
     suspend fun allEventDisplayFlags(): List<EventDisplayFlagEntity>
 
     @Query("SELECT * FROM event_display_flags ORDER BY hiddenAtEpochMs DESC")
     fun eventDisplayFlagsFlow(): Flow<List<EventDisplayFlagEntity>>
 
-    @Query("SELECT eventId FROM event_display_flags WHERE hidden = 1")
+    @Query(
+        "SELECT e.eventId FROM normalized_events e WHERE EXISTS (" +
+            "SELECT 1 FROM event_display_flags df WHERE df.hidden = 1 AND (" +
+            "df.eventId = e.eventId OR (df.nativeKey <> '' AND df.nativeKey = e.providerId || '|' || COALESCE(e.nativeId, ''))))",
+    )
     suspend fun hiddenEventIds(): List<String>
 
-    @Query("SELECT COUNT(*) FROM event_display_flags WHERE hidden = 1")
+    @Query(
+        "SELECT COUNT(*) FROM normalized_events e WHERE EXISTS (" +
+            "SELECT 1 FROM event_display_flags df WHERE df.hidden = 1 AND (" +
+            "df.eventId = e.eventId OR (df.nativeKey <> '' AND df.nativeKey = e.providerId || '|' || COALESCE(e.nativeId, ''))))",
+    )
     fun hiddenEventCountFlow(): Flow<Int>
 }
 
@@ -1426,7 +1437,7 @@ interface FinanceDao {
         HistoricalReanalysisRunEntity::class,
         EventDisplayFlagEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -1445,7 +1456,7 @@ abstract class FinanceDatabase : RoomDatabase() {
 
         fun open(context: Context, databaseName: String): FinanceDatabase =
             Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
                 .build()
 
         /**
@@ -1466,7 +1477,7 @@ abstract class FinanceDatabase : RoomDatabase() {
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
                 .allowMainThreadQueries()
                 .build()
     }
@@ -1819,6 +1830,34 @@ val MIGRATION_11_12 = object : Migration(11, 12) {
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_event_display_flags_hidden` " +
                 "ON `event_display_flags` (`hidden`)",
+        )
+    }
+}
+
+/**
+ * 12 -> 13（v0.15.1）：给隐藏标记补上「业务身份」`nativeKey = providerId|nativeId`。
+ *
+ * 起因：`eventId` 不是稳定身份 —— 删掉来源文档再重新导入同一批账单，事件行会重新生成，
+ * 旧实现按 `eventId` 存隐藏，用户的隐藏决定会静默失效（规格第 8 条）。
+ * 单号在重新导入后不变，所以把 `providerId|nativeId` 一并存下来，可见性判定同时认两者。
+ *
+ * 回填只做能证明的事：用当前事件表把已有标记的 `nativeKey` 补上；补不到的（无单号 /
+ * 事件已删除）留空串，行为与升级前完全一致，不会因此多隐藏或少隐藏任何记录。
+ */
+val MIGRATION_12_13 = object : Migration(12, 13) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `event_display_flags` ADD COLUMN `nativeKey` TEXT NOT NULL DEFAULT ''",
+        )
+        db.execSQL(
+            "UPDATE `event_display_flags` SET `nativeKey` = COALESCE((" +
+                "SELECT e.`providerId` || '|' || e.`nativeId` FROM `normalized_events` e " +
+                "WHERE e.`eventId` = `event_display_flags`.`eventId` " +
+                "AND e.`nativeId` IS NOT NULL AND e.`nativeId` <> ''), '')",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_event_display_flags_nativeKey` " +
+                "ON `event_display_flags` (`nativeKey`)",
         )
     }
 }

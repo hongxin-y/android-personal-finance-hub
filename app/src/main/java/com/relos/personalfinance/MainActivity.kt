@@ -169,6 +169,7 @@ private fun FinanceHubApp(
     val reconciliationUndoAvailable by vm.reconciliationUndoAvailable.collectAsStateWithLifecycle()
     val merchantUndoAvailable by vm.merchantUndoAvailable.collectAsStateWithLifecycle()
     val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
+    val ruleDiagnosis by vm.ruleDiagnosis.collectAsStateWithLifecycle()
     val refundBreakdown by vm.refundBreakdown.collectAsStateWithLifecycle()
     val transactionEdit by vm.transactionEdit.collectAsStateWithLifecycle()
     val returnTab by vm.returnTab.collectAsStateWithLifecycle()
@@ -193,6 +194,11 @@ private fun FinanceHubApp(
     var merchantConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
     var autoRuleConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
     var reconciliationRuleConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
+    // v0.16：只读的「资金性质与统计规则」页；highlight 用于从交易详情跳到具体一条规则。
+    var capitalRuleCatalogOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var capitalRuleHighlight by remember(state.demoMode) { mutableStateOf<String?>(null) }
+    // 从交易详情跳去规则页时记住原交易，返回时把详情原样打开（规格 §B5）。
+    var catalogReturnEvent by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
     var maintenanceOpen by remember(state.demoMode) { mutableStateOf(false) }
     var ledgerWorkbenchOpen by remember(state.demoMode) { mutableStateOf(false) }
     val maintenanceLog by vm.maintenanceLog.collectAsStateWithLifecycle()
@@ -311,7 +317,7 @@ private fun FinanceHubApp(
                         feed, filters, state.enrichmentBusy, state.enrichmentNotice,
                         onFilters = vm::changeFilters,
                         onImport = { vm.selectTab(FinanceTab.IMPORT) },
-                        onEvent = { details = it; vm.explainRecord(it); vm.loadRefundBreakdown(it.eventId) },
+                        onEvent = { details = it; vm.explainRecord(it); vm.loadRefundBreakdown(it.eventId); vm.loadRuleDiagnosis(it.eventId) },
                         onCategory = { categoryEdit = it },
                         onLoadMore = vm::loadMoreTransactions,
                         onMerchantFilter = vm::filterByMerchant,
@@ -392,6 +398,24 @@ private fun FinanceHubApp(
                             undoAvailable = reconciliationUndoAvailable,
                             onClose = { reconciliationRuleConfigOpen = false },
                         )
+                        // v0.16（规格 §A2/B2）：只读的「资金性质与统计规则」页。
+                        capitalRuleCatalogOpen -> CapitalRuleCatalogScreen(
+                            highlightRuleId = capitalRuleHighlight,
+                            onClose = {
+                                capitalRuleCatalogOpen = false
+                                capitalRuleHighlight = null
+                                val back = catalogReturnEvent
+                                catalogReturnEvent = null
+                                if (back != null) {
+                                    // 回到刚才的交易详情，诊断结果重新按这笔加载。
+                                    details = back
+                                    vm.selectTab(FinanceTab.TRANSACTIONS)
+                                    vm.explainRecord(back)
+                                    vm.loadRefundBreakdown(back.eventId)
+                                    vm.loadRuleDiagnosis(back.eventId)
+                                }
+                            },
+                        )
                         else -> OrganizeScreen(
                         sameTransactions = sameTransactions,
                         refunds = refundReview,
@@ -409,6 +433,10 @@ private fun FinanceHubApp(
                         onUnlinkRefund = vm::unlinkReconciliation,
                         onOpenAutoRuleConfig = { autoRuleConfigOpen = true },
                         onOpenReconciliationRuleConfig = { reconciliationRuleConfigOpen = true },
+                        onOpenCapitalRuleCatalog = {
+                            capitalRuleHighlight = null
+                            capitalRuleCatalogOpen = true
+                        },
                         sameRule = sameTransactionRule,
                         refundRule = refundRule,
                         onSameRuleSelected = vm::setSameTransactionRule,
@@ -535,6 +563,15 @@ private fun FinanceHubApp(
             // v0.13.15：一笔付款可分多次部分退款，详情里逐条列出并能单独取消。
             breakdown = refundBreakdown?.takeIf { it.eventId == event.eventId }?.value,
             onCancelRefundPart = { linkId -> vm.cancelRefundPart(event.eventId, linkId) },
+            // v0.16：规则命中诊断 + 跳转到只读规则页（返回后重新打开这条详情）。
+            diagnosis = ruleDiagnosis?.takeIf { it.eventId == event.eventId },
+            onOpenRuleCatalog = { ruleId ->
+                catalogReturnEvent = event
+                details = null
+                capitalRuleHighlight = ruleId
+                capitalRuleCatalogOpen = true
+                vm.selectTab(FinanceTab.ORGANIZE)
+            },
         )
     }
     categoryEdit?.let { original ->

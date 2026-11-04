@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -35,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.RefundRowDiagnosis
@@ -48,10 +51,17 @@ import com.relos.personalfinance.data.SameTransactionAutoMatchRules
 import com.relos.personalfinance.data.RefundAutoMatchRule
 import com.relos.personalfinance.data.RefundAutoMatchRules
 
-/** 整理页的两个工具：跨来源同笔（默认）与退款匹配。 */
+/**
+ * 整理页的三个同级入口（v0.16 规格 §A2）。
+ *
+ * 「跨商户匹配」更名为「跨源匹配」：它处理的是支付宝、微信、银行等**不同数据来源**
+ * 之间的同一笔交易，与商户名无关；「规则配置」原来是退款匹配页里的一个下拉菜单，
+ * 现在提升为同级入口——规则是全局配置，不应该从属于退款匹配。
+ */
 internal enum class OrganizeMode(val label: String) {
-    SAME_TRANSACTION("跨商户匹配"),
+    SAME_TRANSACTION("跨源匹配"),
     REFUND("退款匹配"),
+    RULES("规则配置"),
 }
 
 /**
@@ -76,7 +86,7 @@ data class SameTransactionFeed(
 )
 
 /**
- * 交易整理页：顶部切换「跨来源同笔 / 退款匹配」，两个工具互不混淆。
+ * 交易整理页：顶部三个同级入口「跨源匹配 / 退款匹配 / 规则配置」。
  *
  * 跨来源同笔只接受：钱包 primary + 招行 secondary、同币种、金额完全一致、方向一致、
  * 支付语义可核对、时间窗内且候选双向唯一。商户显示名可以不同。
@@ -99,6 +109,8 @@ internal fun OrganizeScreen(
     onConfirmAllSamePending: () -> Unit = {},
     onOpenAutoRuleConfig: () -> Unit = {},
     onOpenReconciliationRuleConfig: () -> Unit = {},
+    /** v0.16：规则配置里的第三个入口「资金性质与统计规则」（只读）。 */
+    onOpenCapitalRuleCatalog: () -> Unit = {},
     sameRule: SameTransactionAutoMatchRule = SameTransactionAutoMatchRules.DEFAULT,
     refundRule: RefundAutoMatchRule = RefundAutoMatchRules.DEFAULT,
     onSameRuleSelected: (SameTransactionAutoMatchRule) -> Unit = {},
@@ -112,31 +124,15 @@ internal fun OrganizeScreen(
     // v0.13.18：自检 / 账本概况 / 查单笔记录已移到「设置」页，整理页不再接收这些参数。
 ) {
     var mode by rememberSaveable { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
+    // 规格 §A3：切换入口时保留各自的滚动位置（三个入口各自一份 LazyListState）。
+    val sameListState = rememberLazyListState()
+    val refundListState = rememberLazyListState()
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp)) {
             Text("交易整理", style = MaterialTheme.typography.headlineSmall)
             Text("处理跨来源同笔、退款匹配和需要人工核对的记录。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        // 页面切换与配置入口分两层，避免用户把四个入口误认为同级 Tab。
-        Row(
-            // 窄屏上保留完整的二级切换项，允许横向滑动而不压缩文字。
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OrganizeMode.entries.forEach { candidate ->
-                ProtoChip(
-                    selected = mode == candidate,
-                    onClick = { mode = candidate },
-                    label = { Text(candidate.label) },
-                    modifier = Modifier.testTag("organize-mode:${candidate.name}"),
-                )
-            }
-        }
-        ComponentRuleEntry(
-            onOpenAutoRuleConfig = onOpenAutoRuleConfig,
-            onOpenReconciliationRuleConfig = onOpenReconciliationRuleConfig,
-        )
+        OrganizeModeRow(mode = mode, onSelect = { mode = it })
         when (mode) {
             OrganizeMode.SAME_TRANSACTION -> SameTransactionReviewScreen(
                 feed = sameTransactions,
@@ -149,6 +145,7 @@ internal fun OrganizeScreen(
                 onManual = onManualSameTransaction,
                 onConfirmAll = onConfirmAllSamePending,
                 onRebuildLinks = onRebuildSameLinks,
+                listState = sameListState,
             )
 
             OrganizeMode.REFUND -> RefundReviewScreen(
@@ -163,34 +160,122 @@ internal fun OrganizeScreen(
                 onUnlinkMatch = onUnlinkRefund,
                 onDetectInvalid = onDetectInvalid,
                 onRebuildLinks = onRebuildRefundLinks,
+                listState = refundListState,
+            )
+
+            OrganizeMode.RULES -> OrganizeRulesPane(
+                onOpenAutoRuleConfig = onOpenAutoRuleConfig,
+                onOpenReconciliationRuleConfig = onOpenReconciliationRuleConfig,
+                onOpenCapitalRuleCatalog = onOpenCapitalRuleCatalog,
+            )
+        }
+    }
+}
+
+/**
+ * 三个同级入口，等宽单列、文字单行（规格 §A3：窄屏不得被裁切或遮挡）。
+ *
+ * 不用 `horizontalScroll`：横向滚动会让第三个入口在窄屏上默认不可见，
+ * 用户会以为只有两个入口。
+ */
+@Composable
+private fun OrganizeModeRow(mode: OrganizeMode, onSelect: (OrganizeMode) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OrganizeMode.entries.forEach { candidate ->
+            val selected = mode == candidate
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("organize-mode:${candidate.name}"),
+                shape = RoundedCornerShape(14.dp),
+                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                onClick = { onSelect(candidate) },
+            ) {
+                Text(
+                    candidate.label,
+                    Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 规则配置入口页（v0.16 规格 §A2）：三个全局规则入口，互不隶属。
+ *
+ * 原来是退款匹配页里的「规则设置 ⌄」下拉菜单；规则是全局配置，放在退款匹配下面
+ * 会让人以为它只影响退款。这里改成独立入口页，每个入口一句话说明影响范围。
+ */
+@Composable
+private fun OrganizeRulesPane(
+    onOpenAutoRuleConfig: () -> Unit,
+    onOpenReconciliationRuleConfig: () -> Unit,
+    onOpenCapitalRuleCatalog: () -> Unit,
+) {
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("organize-rules"),
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text(
+                "规则只在本机运行；修改规则不会自动改写已经确认的历史交易。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        item {
+            RuleEntryCard(
+                title = "自动分类规则",
+                description = "按商户/商品/备注等字段匹配，决定一笔记录算收入、支出还是本人互转。可启用、编辑、恢复默认。",
+                testTag = "organize-rule-entry:auto",
+                onClick = onOpenAutoRuleConfig,
+            )
+        }
+        item {
+            RuleEntryCard(
+                title = "对账 / 退款匹配规则",
+                description = "跨来源同笔与退款抵扣的自动匹配口径（就近、金额、时间窗）。只影响自动匹配，不改已确认关联。",
+                testTag = "organize-rule-entry:reconciliation",
+                onClick = onOpenReconciliationRuleConfig,
+            )
+        }
+        item {
+            RuleEntryCard(
+                title = "资金性质与统计规则",
+                description = "查看内置的本金划转、信用/消费贷还款等规则：匹配哪些词、命中后是否计入个人消费与现金流。只读。",
+                testTag = "organize-rule-entry:capital",
+                onClick = onOpenCapitalRuleCatalog,
             )
         }
     }
 }
 
 @Composable
-private fun ComponentRuleEntry(
-    onOpenAutoRuleConfig: () -> Unit,
-    onOpenReconciliationRuleConfig: () -> Unit,
+private fun RuleEntryCard(
+    title: String,
+    description: String,
+    testTag: String,
+    onClick: () -> Unit,
 ) {
-    // 审计 R-01：整理页只留**一个**「规则设置」入口，避免「自动规则 / 对账规则」被读成
-    // 与跨商户匹配 / 退款匹配同级的 Tab；两种规则合并进同一个菜单，各自的当前规则摘要
-    // 仍显示在对应子页里。
-    var menuOpen by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth().padding(end = 20.dp), contentAlignment = Alignment.CenterEnd) {
-        TextButton(
-            onClick = { menuOpen = true },
-            modifier = Modifier.testTag("organize-rule-settings"),
-        ) { Text("规则设置  ⌄") }
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(
-                text = { Text("自动分类与匹配规则") },
-                onClick = { menuOpen = false; onOpenAutoRuleConfig() },
-            )
-            DropdownMenuItem(
-                text = { Text("对账 / 退款匹配规则") },
-                onClick = { menuOpen = false; onOpenReconciliationRuleConfig() },
-            )
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().testTag(testTag),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("打开 ›", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
     }
 }
@@ -207,6 +292,7 @@ private fun SameTransactionReviewScreen(
     onManual: (EventWithProvenance) -> Unit,
     onConfirmAll: () -> Unit,
     onRebuildLinks: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
 ) {
     var ruleDialog by remember { mutableStateOf(false) }
     var rule by remember(initialRule) { mutableStateOf(initialRule) }
@@ -237,6 +323,7 @@ private fun SameTransactionReviewScreen(
     }
     LazyColumn(
         Modifier.fillMaxSize().testTag("same-transaction-review"),
+        state = listState,
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {

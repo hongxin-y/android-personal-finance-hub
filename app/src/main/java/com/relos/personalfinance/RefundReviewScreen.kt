@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -82,6 +84,8 @@ internal fun RefundReviewScreen(
     onDetectInvalid: () -> Unit = {},
     /** v0.13.13：清空已有退款关联后按当前规则重配。 */
     onRebuildLinks: () -> Unit = {},
+    /** v0.16：整理页三个入口各自的滚动位置，切换入口后仍停在原处。 */
+    listState: LazyListState = rememberLazyListState(),
     // v0.13.18：自检 / 账本概况 / 查单笔记录已整体移到「设置」页，
     // 这里只保留实际操作（自动匹配、重建关联、识别无效）。
 ) {
@@ -123,11 +127,10 @@ internal fun RefundReviewScreen(
     val totalHits = matchedRefunds.size + filteredSuggestions.size + filteredUnmatched.size
     val hasAnyContent = feed.matches.isNotEmpty() || feed.suggestions.isNotEmpty() || feed.unmatched.isNotEmpty()
     var rule by remember(initialRule) { mutableStateOf(initialRule) }
-    var ruleDialog by remember { mutableStateOf(false) }
     var confirmAllDialog by remember { mutableStateOf(false) }
     var resetRuleDialog by remember { mutableStateOf(false) }
     var rulesExpanded by rememberSaveable { mutableStateOf(false) }
-    LazyColumn(Modifier.fillMaxSize().testTag("refund-suggestions"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(Modifier.fillMaxSize().testTag("refund-suggestions"), state = listState, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("退款匹配", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
@@ -141,7 +144,8 @@ internal fun RefundReviewScreen(
                     Text("自动匹配退款 + 无效订单清理", style = MaterialTheme.typography.titleMedium)
                     Text("当前规则：${rule.label}", style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { ruleDialog = true }) { Text("规则配置") }
+                        // v0.16（规格 §A3）：这里不再放「规则配置」入口 —— 规则是全局配置，
+                        // 已提升为交易整理页的第三个同级入口，避免同一个功能出现在两处。
                         // 审计 U-14：恢复默认属于「覆盖当前配置」，用危险色并二次确认。
                         TextButton(onClick = { resetRuleDialog = true }) {
                             Text("恢复默认", color = MaterialTheme.colorScheme.error)
@@ -330,23 +334,6 @@ internal fun RefundReviewScreen(
             dismissButton = { TextButton(onClick = { selected = null }) { Text("返回核对") } },
         )
     }
-    if (ruleDialog) {
-        AlertDialog(
-            onDismissRequest = { ruleDialog = false },
-            title = { Text("退款自动匹配规则") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RefundAutoMatchRule.entries.forEach { candidate ->
-                        TextButton(onClick = { rule = candidate; onRuleSelected(candidate); ruleDialog = false }) {
-                            Text(if (candidate == rule) "✓ ${candidate.label}" else candidate.label)
-                        }
-                        Text(candidate.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { ruleDialog = false }) { Text("关闭") } },
-        )
-    }
     if (rebuildDialog) {
         AlertDialog(
             onDismissRequest = { rebuildDialog = false },
@@ -392,7 +379,6 @@ internal fun RefundReviewScreen(
                     resetRuleDialog = false
                     rule = RefundAutoMatchRules.DEFAULT
                     onRuleSelected(RefundAutoMatchRules.DEFAULT)
-                    ruleDialog = false
                 }) { Text("恢复默认", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { resetRuleDialog = false }) { Text("保留当前规则") } },

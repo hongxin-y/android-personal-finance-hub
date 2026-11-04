@@ -64,6 +64,8 @@ import com.relos.personalfinance.data.RefundBreakdown
 import com.relos.personalfinance.data.TransactionSummaryCalculator
 import com.relos.personalfinance.data.EventTimeParser
 import com.relos.personalfinance.data.ReviewExplanation
+import com.relos.personalfinance.data.RuleDiagnosis
+import com.relos.personalfinance.data.RuleDiagnosisRepository
 import com.relos.personalfinance.data.ledger.LedgerDiagnosticsRepository
 import com.relos.personalfinance.data.ledger.LedgerDiagnosticsSnapshot
 import com.relos.personalfinance.data.EventAmountSplitEntity
@@ -281,6 +283,18 @@ data class RefundBreakdownState(
 )
 
 /**
+ * v0.16（规格 §B4）：详情页「规则命中诊断」的状态。
+ *
+ * 按 eventId 命中才写入，换一笔交易时旧结果不会串台；[value] 为 null 表示算不出来
+ * （例如记录刚被删除），界面显示「当前不可用」而不是编一个结果。
+ */
+data class RuleDiagnosisState(
+    val eventId: String,
+    val value: RuleDiagnosis? = null,
+    val loading: Boolean = true,
+)
+
+/**
  * 审计 U-16 / U-10：补全、年份修复这类「维护动作」的结果不再只是一条会被覆盖的提示，
  * 而是可在「数据维护与诊断」里回看的记录（本次运行内保留最近 20 条）。
  */
@@ -379,6 +393,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _refundBreakdown = MutableStateFlow<RefundBreakdownState?>(null)
     val refundBreakdown: StateFlow<RefundBreakdownState?> = _refundBreakdown.asStateFlow()
     private var refundBreakdownJob: Job? = null
+
+    /** v0.16：当前详情页的「规则命中诊断」（只读，不写库、不触发重算）。 */
+    private val _ruleDiagnosis = MutableStateFlow<RuleDiagnosisState?>(null)
+    val ruleDiagnosis: StateFlow<RuleDiagnosisState?> = _ruleDiagnosis.asStateFlow()
+    private var ruleDiagnosisJob: Job? = null
 
     /**
      * 审计 D-12 / P0-07：分类、互转、拆分的统一保存结果。
@@ -1378,6 +1397,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _refundBreakdown.value = RefundBreakdownState(eventId, breakdown, false)
             }
         }
+    }
+
+    /**
+     * v0.16（规格 §B4）：为详情页加载一次「规则命中诊断」。
+     *
+     * 只读：不写库、不改决定、不触发历史重算；只查这一笔，不扫全表。
+     */
+    fun loadRuleDiagnosis(eventId: String) {
+        ruleDiagnosisJob?.cancel()
+        val demo = demoMode.value
+        _ruleDiagnosis.value = RuleDiagnosisState(eventId)
+        ruleDiagnosisJob = viewModelScope.launch {
+            val diagnosis = try { RuleDiagnosisRepository(mainDatabase).diagnose(eventId) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+            if (demoMode.value == demo) _ruleDiagnosis.value = RuleDiagnosisState(eventId, diagnosis, false)
+        }
+    }
+
+    fun clearRuleDiagnosis() {
+        ruleDiagnosisJob?.cancel()
+        _ruleDiagnosis.value = null
     }
 
     /** 取消某一条退款关联（多笔部分退款时逐笔撤），成功后立刻刷新拆解与汇总。 */

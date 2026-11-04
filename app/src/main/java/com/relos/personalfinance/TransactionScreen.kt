@@ -1305,6 +1305,10 @@ internal fun TransactionDetailsSheet(
     onToggleHidden: (() -> Unit)? = null,
     /** v0.15：撤销刚才那次隐藏 / 恢复（null = 当前没有可撤销的操作）。 */
     onUndoHidden: (() -> Unit)? = null,
+    /** v0.16（规格 §B4）：这笔交易的「规则命中诊断」（只读，取不到就显示未计算）。 */
+    diagnosis: RuleDiagnosisState? = null,
+    /** v0.16（规格 §B5）：点规则名进入规则详情页；null = 本页不提供跳转。 */
+    onOpenRuleCatalog: ((String) -> Unit)? = null,
 ) {
     ProtoSheet(
         scope = ProtoSheetScope(onDismiss = onDismiss),
@@ -1454,6 +1458,11 @@ internal fun TransactionDetailsSheet(
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        RuleDiagnosisSection(
+            diagnosis = diagnosis?.takeIf { it.eventId == event.eventId },
+            onOpenRuleCatalog = onOpenRuleCatalog,
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text("编辑这笔交易", style = MaterialTheme.typography.titleSmall)
         // 审计 D-02：主入口只保留「修改分类」「金额拆分」，其余并入「更多操作」，不再五个全宽按钮平铺。
         PButtonPrimary(onClick = onEditCategory, modifier = Modifier.fillMaxWidth().testTag("detail-edit-category")) { Text("修改分类") }
@@ -1480,9 +1489,120 @@ internal fun TransactionDetailsSheet(
     }
 }
 
+/**
+ * v0.16（规格 §B4）：「规则命中诊断」——把「为什么这么记」讲清楚。
+ *
+ * 数据全部来自 [RuleDiagnosisRepository]（与正式统计同一个解析器），这里只做展示：
+ * 不重新判定、不猜结果。算不出来的项显示「未计算」，不会伪造命中。
+ */
 @Composable
-private fun DetailLine(label: String, value: String, onClick: (() -> Unit)? = null) {
+private fun RuleDiagnosisSection(
+    diagnosis: RuleDiagnosisState?,
+    onOpenRuleCatalog: ((String) -> Unit)?,
+) {
+    var open by rememberSaveable(diagnosis?.eventId) { mutableStateOf(false) }
+    TextButton(
+        onClick = { open = !open },
+        modifier = Modifier.fillMaxWidth().testTag("detail-rule-diagnosis-toggle"),
+    ) { Text(if (open) "收起规则命中诊断 ⌃" else "规则命中诊断 ⌄") }
+    AnimatedVisibility(visible = open) {
+        Column(Modifier.fillMaxWidth().testTag("detail-rule-diagnosis-body"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val value = diagnosis?.value
+            if (diagnosis == null) {
+                Text("未计算：本页还没有拿到这笔交易的诊断结果。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                return@Column
+            }
+            if (value == null) {
+                Text(
+                    if (diagnosis.loading) "正在计算…" else "当前不可用：这笔交易可能已被删除，请刷新后重试。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                return@Column
+            }
+            Text("资金性质识别", style = MaterialTheme.typography.titleSmall)
+            if (value.capitalRuleLabel != null) {
+                val label = "${value.capitalRuleLabel}${value.capitalPriority?.let { "（优先级 #$it）" } ?: ""}"
+                if (onOpenRuleCatalog != null && value.capitalRuleId != null) {
+                    DiagRow("命中规则", "$label  ›", onClick = { onOpenRuleCatalog(value.capitalRuleId) })
+                } else {
+                    DiagRow("命中规则", label)
+                }
+                DiagRow("命中关键词", value.capitalPhrase ?: "—")
+                DiagRow("命中字段", value.capitalField ?: "—")
+                DiagRow("字段原文", value.capitalFieldValue ?: "—")
+                DiagRow("规则来源", value.capitalSource ?: "—")
+            } else {
+                DiagRow("命中规则", "未命中任何本金/划转规则")
+            }
+            value.guardLabel?.let { guard ->
+                DiagRow("保护条件", "$guard${value.guardPhrase?.let { " · 命中「$it」" } ?: ""}")
+            }
+            Text("资金是否真的发生", style = MaterialTheme.typography.titleSmall)
+            DiagRow(
+                "入账判定",
+                when (value.postingTruth) {
+                    "POSTED" -> "已发生（有账单/银行/退款等证据）"
+                    "NOT_POSTED" -> "未发生（不计入任何口径）"
+                    "UNKNOWN" -> "无法确认"
+                    else -> value.postingTruth ?: "未计算"
+                },
+            )
+            if (value.postingReasons.isNotEmpty()) DiagRow("判定依据", value.postingReasons.joinToString("、"))
+            if (value.requiresReview) DiagRow("需要核对", "是（先核对再计入）")
+            Text("统计贡献", style = MaterialTheme.typography.titleSmall)
+            DiagRow("计入个人支出", if (value.countsPersonalExpense == true) "是 ${moneyText(value.personalExpense)}" else "否")
+            DiagRow("计入现金流出", if (value.cashOut != null && value.cashOut.signum() > 0) moneyText(value.cashOut) else "否")
+            DiagRow("计入现金流入", if (value.cashIn != null && value.cashIn.signum() > 0) moneyText(value.cashIn) else "否")
+            DiagRow("不计入原因", value.notCountedReason ?: "无（按账单金额正常计入）")
+            Text("其他状态", style = MaterialTheme.typography.titleSmall)
+            DiagRow("交易有效性", value.validityDecision ?: "未计算")
+            DiagRow("本人互转", buildString {
+                append(value.selfTransferDecision ?: "未标记")
+                value.selfTransferAutoReason?.let { append("（自动语义：$it）") }
+            })
+            DiagRow("退款抵扣", value.refundRole ?: "未计算")
+            DiagRow("跨来源去重", value.crossSourceRole ?: "未计算")
+            DiagRow("重复来源", value.duplicateSourceNote ?: "未计算")
+            DiagRow("列表可见性", if (value.hidden == true) "已隐藏（列表默认不显示）" else "正常显示")
+            if (value.unavailable.isNotEmpty()) {
+                DiagRow("暂不可用", value.unavailable.joinToString("、"))
+            }
+            Text(
+                "诊断与正式统计使用同一个解析器；这里只读展示，不会改动任何金额或决定。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiagRow(label: String, value: String, onClick: (() -> Unit)? = null) {
     Row(
+        Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            label,
+            Modifier.width(96.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            value,
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (onClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+private fun moneyText(value: BigDecimal?): String =
+    (value ?: BigDecimal.ZERO).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
+
+@Composable
+private fun DetailLine(label: String, value: String, onClick: (() -> Unit)? = null) {    Row(
         Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {

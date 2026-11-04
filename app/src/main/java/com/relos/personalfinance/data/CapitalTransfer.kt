@@ -239,7 +239,21 @@ object CapitalTransferRules {
         transactionType: String,
         product: String,
         note: String = "",
-    ): String? {
+    ): String? = diagnose(merchant, transactionType, product, note).reason
+
+    /**
+     * v0.16：结构化诊断（规格 §B3/§B4）。
+     *
+     * 与 [reasonForTransaction] **共用同一段判定**——[reason] 逐字相同，[CapitalDiagnosis.hit] /
+     * [CapitalDiagnosis.guard] 只是把「命中了哪条规则、哪个词、哪个字段」结构化出来，
+     * 供交易详情的「规则命中诊断」直接展示，不允许界面另写一套关键词。
+     */
+    fun diagnose(
+        merchant: String,
+        transactionType: String,
+        product: String,
+        note: String = "",
+    ): CapitalDiagnosis {
         // 整体申赎「含收益 / 含手续费」是补充说明，不改变本金性质，先去词再判保护。
         val structured = "${transactionType.trim()} ${product.trim()}  ${merchant.trim()}".trim()
         val independent = structured.replace(UNSPLIT_AMOUNT_WORDING, "")
@@ -248,28 +262,71 @@ object CapitalTransferRules {
         // 当成收入（真实账单 `蚂蚁财富-华夏中证红利低波动ETF联接A-卖出至余额宝`）；
         // 但「红利入账」「派息」「利息」等独立收益措辞仍然保护成收入。
         val incomeGuardText = FUND_NAME_GUARD_WORDING.fold(independent) { acc, regex -> regex.replace(acc, "") }
-        val independentIncome = FUND_NAME_INCOME_WORDS.any { incomeGuardText.contains(it) } ||
-            independent.contains("派息") || independent.contains("利息") || independent.contains("结息") ||
-            independent.contains("股息") || independent.contains("分红")
-        if (FEE_WORDS.none { independent.contains(it) } && !independentIncome) {
-            reasonForSummary(transactionType, product, note)?.let { return it }
+        val independentIncome = FUND_NAME_INCOME_WORDS.firstOrNull { incomeGuardText.contains(it) }
+            ?: EXTRA_INCOME_WORDS.firstOrNull { independent.contains(it) }
+        val feeWord = FEE_WORDS.firstOrNull { independent.contains(it) }
+        if (feeWord == null && independentIncome == null) {
+            diagnoseSummary(transactionType, product, note)?.let { return it }
         }
-        if (FEE_WORDS.any { independent.contains(it) }) return null
-        if (independentIncome) return null
+        if (feeWord != null) {
+            return CapitalDiagnosis(
+                guard = CapitalGuardHit(
+                    guardId = "guard-fee",
+                    label = "费用措辞保护",
+                    phrase = feeWord,
+                    field = CapitalRuleField.STRUCTURED,
+                    fieldValue = independent,
+                ),
+            )
+        }
+        if (independentIncome != null) {
+            return CapitalDiagnosis(
+                guard = CapitalGuardHit(
+                    guardId = "guard-income",
+                    label = "收益措辞保护",
+                    phrase = independentIncome,
+                    field = CapitalRuleField.STRUCTURED,
+                    fieldValue = independent,
+                ),
+            )
+        }
         val merchantText = merchant.trim()
-        if (merchantText.isEmpty()) return null
-        for (rule in RULES) {
-            val phrase = rule.phrases.firstOrNull { merchantText.contains(it) } ?: continue
-            return reasonText(rule.label, phrase, note)
+        if (merchantText.isEmpty()) return CapitalDiagnosis()
+        for (spec in CapitalRuleCatalog.rules) {
+            val phrase = spec.phrases.firstOrNull { merchantText.contains(it) } ?: continue
+            return CapitalDiagnosis(
+                hit = CapitalRuleHit(
+                    ruleId = spec.ruleId,
+                    label = spec.label,
+                    phrase = phrase,
+                    field = CapitalRuleField.MERCHANT,
+                    fieldValue = merchantText,
+                    priority = spec.priority,
+                    source = spec.source,
+                ),
+                reason = reasonText(spec.label, phrase, note),
+            )
         }
-        return null
+        return CapitalDiagnosis()
     }
 
     fun reasonForSummary(
         transactionType: String,
         product: String,
         note: String = "",
-    ): String? {
+    ): String? = diagnoseSummary(transactionType, product, note)?.reason
+
+    /**
+     * 只看「交易类型 + 商品说明」的诊断（不含交易对方列）。
+     *
+     * 返回 null = 没有任何规则或保护命中；返回 [CapitalDiagnosis.guard] 非空 = 被费用/收益保护拦住；
+     * 返回 [CapitalDiagnosis.hit] 非空 = 命中本金规则。
+     */
+    fun diagnoseSummary(
+        transactionType: String,
+        product: String,
+        note: String = "",
+    ): CapitalDiagnosis? {
         val structured = "${transactionType.trim()} ${product.trim()}".trim()
         if (structured.isEmpty()) return null
         // 整体申赎里“含收益/含手续费”并非独立费用或收益；不能把全额本金计入收支。
@@ -279,18 +336,61 @@ object CapitalTransferRules {
         val independent = UNSPLIT_AMOUNT_WORDING.replace(structured, "")
         val incomeGuardText = FUND_NAME_GUARD_WORDING.fold(structured) { acc, regex -> regex.replace(acc, "") }
         // 1) 明确费用摘要：真实支出，绝不因为含本金动作词而被排除。
-        FEE_WORDS.firstOrNull { independent.contains(it) }?.let { return null }
+        FEE_WORDS.firstOrNull { independent.contains(it) }?.let { phrase ->
+            return CapitalDiagnosis(
+                guard = CapitalGuardHit(
+                    guardId = "guard-fee",
+                    label = "费用措辞保护",
+                    phrase = phrase,
+                    field = CapitalRuleField.STRUCTURED,
+                    fieldValue = independent,
+                ),
+            )
+        }
         // 2) 独立明确收益摘要：真实收入，绝不因为含资本动作词而被排除。
-        FUND_NAME_INCOME_WORDS.firstOrNull { incomeGuardText.contains(it) }?.let { return null }
+        FUND_NAME_INCOME_WORDS.firstOrNull { incomeGuardText.contains(it) }?.let { phrase ->
+            return CapitalDiagnosis(
+                guard = CapitalGuardHit(
+                    guardId = "guard-income",
+                    label = "收益措辞保护",
+                    phrase = phrase,
+                    field = CapitalRuleField.STRUCTURED,
+                    fieldValue = independent,
+                ),
+            )
+        }
         // 3) 完整动作措辞（如「朝朝宝转入」「基金赎回」「信用卡还款」）。
-        for (rule in RULES) {
-            val phrase = rule.phrases.firstOrNull { structured.contains(it) } ?: continue
-            return reasonText(rule.label, phrase, note)
+        for (spec in CapitalRuleCatalog.rules) {
+            val phrase = spec.phrases.firstOrNull { structured.contains(it) } ?: continue
+            return CapitalDiagnosis(
+                hit = CapitalRuleHit(
+                    ruleId = spec.ruleId,
+                    label = spec.label,
+                    phrase = phrase,
+                    field = CapitalRuleField.STRUCTURED,
+                    fieldValue = structured,
+                    priority = spec.priority,
+                    source = spec.source,
+                ),
+                reason = reasonText(spec.label, phrase, note),
+            )
         }
         // 4) 拆分字段：商品是本金产品 + 交易类型/摘要是动作词（如商品「余额宝」+ 摘要「转入」）。
-        val productName = PRODUCT_NAMES.firstOrNull { product.contains(it) } ?: return null
-        val action = ACTION_WORDS.firstOrNull { structured.contains(it) } ?: return null
-        return reasonText("资金划转", "$productName$action", note)
+        val split = CapitalRuleCatalog.splitRule
+        val productName = split.products.firstOrNull { product.contains(it) } ?: return null
+        val action = split.actions.firstOrNull { structured.contains(it) } ?: return null
+        return CapitalDiagnosis(
+            hit = CapitalRuleHit(
+                ruleId = split.ruleId,
+                label = split.label,
+                phrase = "$productName$action",
+                field = CapitalRuleField.COMBINATION,
+                fieldValue = "$productName$action",
+                priority = CapitalRuleCatalog.rules.size + 1,
+                source = CapitalRuleSource.BUILT_IN,
+            ),
+            reason = reasonText(split.label, "$productName$action", note),
+        )
     }
 
     /**
@@ -311,43 +411,23 @@ object CapitalTransferRules {
         return "$base；备注「$shown」未拆分收益/费用，仍按本金单列"
     }
 
-    private class Rule(val label: String, val phrases: List<String>)
+        // ---------------------------------------------------------------------
+    // v0.16（规格 §B3）：下面这些词表**不再单独定义**，全部引用
+    // [CapitalRuleCatalog]（界面「资金性质与统计规则」页读的是同一份数据）。
+    // 判定顺序仍在本文件里，改词表只会同时改变引擎与界面展示，不会出现两份不一致。
+    // ---------------------------------------------------------------------
 
     /**
      * 「含收益/含手续费」这类**补充说明**：出现在结构化摘要里不代表独立的费用或收益条目。
      * 整体申赎（本金与收益/费用未拆分）仍按本金/本人互转处理。
      */
-    private val UNSPLIT_AMOUNT_WORDING =
-        Regex("(?:包含|含有|含)(?:收益|利息|手续费|费用)|本金(?:及|与|和|、)(?:收益|利息|费用)|本息(?:合计|总额)")
+    private val UNSPLIT_AMOUNT_WORDING: Regex = CapitalRuleCatalog.UNSPLIT_AMOUNT_WORDING
 
     /**
-     * v0.8 朝朝宝本人互转动作词（与 [SelfTransferFilterSql.PHRASES] 保持一致）。
-     *
-     * 只收「转入/转出」的完整措辞：`朝朝宝申购`/`朝朝宝赎回` 仍按本金划转处理
-     * （产品申赎不是账户间转账），避免把理财申赎语义混进本人互转。
+     * 基金/理财**产品名**里也会出现「红利」（如 `红利低波动ETF`），那不是收益条目；
+     * 但「赎回本金及收益」「和手续费」这类**说明性**措辞是本金动作的注解。
      */
-    private val SELF_TRANSFER_PHRASES = listOf(
-        "朝朝宝转入", "转入朝朝宝", "朝朝宝转出", "转出朝朝宝",
-    )
-
-    /** 拆分字段判定用的朝朝宝动作词（只认转入/转出）。 */
-    private val SELF_TRANSFER_ACTIONS = listOf("转入", "转出")
-
-    private val PURCHASE_PHRASES = listOf(
-        "购买基金", "基金申购", "申购基金", "基金认购", "认购基金", "买入基金",
-        // v0.14.0：销售平台的同一笔动作还有「买入」「卖出」「赎回」「定投」等简短写法，
-        // 与「基金/理财」分开列在不同字段（商户「蚂蚁财富-…基金销售有限公司」+ 商品「…-卖出至余额宝」）。
-        "基金买入", "买入基金", "基金卖出", "卖出基金", "基金赎回", "赎回基金", "基金定投",
-        "蚂蚁财富-买入", "蚂蚁财富-卖出", "蚂蚁财富-卖", "蚂蚁财富-买", "蚂蚁财富-赎回",
-        "蚂蚁基金-买入", "蚂蚁基金-卖出", "蚂蚁基金-赎回",
-    )
-
-    private val PURCHASE_ACTIONS = listOf("购买", "申购", "认购", "买入", "定投", "赎回", "卖出", "卖", "买", "转换", "转入", "转出", "充值", "提现")
-
-    private val INCOME_CREDIT_PHRASES = listOf(
-        "收益发放", "收益到账", "收益入账", "收益派发", "利息发放", "利息到账",
-        "余额宝收益", "余额宝利息", "基金分红", "基金派息", "理财收益",
-    )
+    private val FUND_NAME_GUARD_WORDING: List<Regex> = CapitalRuleCatalog.FUND_NAME_GUARD_WORDING
 
     /**
      * 明确费用措辞：出现在结构化摘要里就是真实支出（手续费、申赎费、佣金…）。
@@ -355,113 +435,45 @@ object CapitalTransferRules {
      * 之所以放在判定最前面：`基金赎回手续费`、`朝朝宝转出手续费`、`信用卡还款手续费`
      * 都包含本金动作词，但它们**是费用**，排除会让支出凭空变小。
      */
-    private val FEE_WORDS = listOf(
-        "手续费", "申赎费", "申购费", "赎回费", "认购费", "销售服务费",
-        "佣金", "服务费", "管理费", "托管费", "交易费", "转账费", "取现费",
-        "费用", "工本费", "违约金",
-    )
+    private val FEE_WORDS: List<String> = CapitalRuleCatalog.FEE_WORDS
 
     /** 独立明确收益措辞：出现在结构化摘要里就是真实收入（收益、分红、利息…）。 */
-    private val INCOME_WORDS = listOf(
-        "收益", "分红", "利息", "派息", "结息", "红利", "股息", "利得",
-    )
+    private val INCOME_WORDS: List<String> = CapitalRuleCatalog.INCOME_WORDS
+
+    /** 产品名里的「红利」不算收益条目，因此收益保护用的是这份去掉「红利」的清单。 */
+    private val FUND_NAME_INCOME_WORDS: List<String> = CapitalRuleCatalog.FUND_NAME_INCOME_WORDS
 
     /**
-     * 基金/理财**产品名**里也会出现「红利」（如 `红利低波动ETF`），那不是收益条目；
-     * 但在本金申赎摘要里，只有紧跟在「含」后面的红利才是补充说明，其余一律按收益保护。
+     * 本金判定之后仍然认作「独立收益」的措辞（不含在产品名里的收益词）。
+     *
+     * 与 [FUND_NAME_INCOME_WORDS] 的区别：这里的词**不参与**产品名豁免，
+     * 出现即说明是收益入账，不能把整笔当本金。
      */
-    // 「含收益」「及收益」「和手续费」这类**说明性**措辞是本金动作的注解，不是独立收益行；
-    // 真正的收益/利息收入不会被写成「赎回本金及收益」这种结构。
-    private val FUND_NAME_GUARD_WORDING = listOf(
-        Regex("(?:包含|含有|含|以及|及|和|与)(?:收益|利息|手续费|费用|红利|分红)"),
-    )
-    private val FUND_NAME_INCOME_WORDS = INCOME_WORDS.filter { it != "红利" }
+    private val EXTRA_INCOME_WORDS = listOf("派息", "利息", "结息", "股息", "分红")
 
-    /** 本金产品名（只在「商品说明」里出现时才参与第 4 条拆分字段判定）。 */
-    private val PRODUCT_NAMES = listOf(
-        "朝朝宝", "余额宝", "零钱通", "基金", "理财", "证券", "存管", "黄金",
-    )
+    /**
+     * v0.8 朝朝宝本人互转动作词（与 [SelfTransferFilterSql.PHRASES] 保持一致）。
+     *
+     * 只收「转入/转出」的完整措辞：`朝朝宝申购`/`朝朝宝赎回` 仍按本金划转处理
+     * （产品申赎不是账户间转账），避免把理财申赎语义混进本人互转。
+     */
+    private val SELF_TRANSFER_PHRASES: List<String> = CapitalRuleCatalog.SELF_TRANSFER_PHRASES
 
-    /** 本金动作词（第 4 条拆分字段判定用；单出现不构成本金）。 */
-    private val ACTION_WORDS = listOf(
-        "转入", "转出", "购买", "申购", "赎回", "认购", "买入", "卖出", "取出", "存入", "转存",
-        "充值", "提现",
-    )
+    /** 拆分字段判定用的朝朝宝动作词（只认转入/转出）。 */
+    private val SELF_TRANSFER_ACTIONS: List<String> = CapitalRuleCatalog.SELF_TRANSFER_ACTIONS
+
+    private val PURCHASE_PHRASES: List<String> = CapitalRuleCatalog.PURCHASE_PHRASES
+
+    private val PURCHASE_ACTIONS: List<String> = CapitalRuleCatalog.PURCHASE_ACTIONS
+
+    private val INCOME_CREDIT_PHRASES: List<String> = CapitalRuleCatalog.INCOME_CREDIT_PHRASES
 
     /** 银证/黄金账户流水的摘要没有统一产品列，单独列出明确的本金动作。 */
-    private val INVESTMENT_TRANSFER_PHRASES = listOf(
-        "银证转账", "第三方存管", "黄金账户份额购买", "黄金账户份额卖出",
-        "黄金账户购买", "黄金账户卖出", "余额宝转出到银行卡", "余额宝转入银行卡", "转出到银行卡",
-    )
+    private val INVESTMENT_TRANSFER_PHRASES: List<String> = CapitalRuleCatalog.INVESTMENT_TRANSFER_PHRASES
 
-    /**
-     * 明确措辞清单（保守）。
-     *
-     * 每条都必须带**动作**词（转入/转出/申购/赎回/还款…），避免把产品名本身
-     * （「朝朝宝」「余额宝」「基金」）当成本金：产品收益/分红/费用是真实收支，不能排除。
-     */
-    private val RULES = listOf(
-        Rule(
-            label = "本金划转",
-            phrases = listOf(
-                "朝朝宝转入", "转入朝朝宝", "朝朝宝转出", "转出朝朝宝",
-                "朝朝宝申购", "申购朝朝宝", "朝朝宝赎回", "赎回朝朝宝",
-                "朝朝宝购买", "购买朝朝宝",
-            ),
-        ),
-        Rule(
-            label = "资金划转",
-            phrases = listOf(
-                "余额宝转入", "转入余额宝", "余额宝转出", "转出余额宝",
-                "零钱通转入", "转入零钱通", "零钱通转出", "转出零钱通",
-            ),
-        ),
-        Rule(
-            label = "零钱/余额充值提现",
-            phrases = listOf("零钱提现", "零钱充值", "余额提现", "余额充值"),
-        ),
-        Rule(
-            label = "基金/理财本金申赎",
-            phrases = listOf(
-                "基金申购", "申购基金", "基金赎回", "赎回基金",
-                "理财申购", "申购理财", "理财赎回", "赎回理财",
-                "买入基金", "卖出基金", "基金认购", "认购基金",
-                // v0.14.0：蚂蚁财富等销售平台的摘要形如「蚂蚁财富-华夏中证2000ETF联接C-买入」
-                // 「蚂蚁财富-XX基金-赎回」，动作词在最后一段，没有「基金买入」这种连续写法。
-                "蚂蚁财富-", "蚂蚁基金-",
-                // v0.14.0：销售平台的摘要以「-买入」「-卖出」「-赎回」「-申购」结尾
-                // （`蚂蚁财富-华夏中证2000ETF联接C-买入`、`蚂蚁财富-…-赎回`），
-                // 连续写法「基金买入」永远匹配不上，所以再认一次平台尾缀 + 动作词组合。
-                // 真实摘要还会写成「…-卖出至余额宝」「…-买入（余额宝）」，动作词后面跟着资金去向，
-                // 所以只认「平台-动作」，不要求动作在结尾。
-                "蚂蚁财富-买入", "蚂蚁财富-卖出", "蚂蚁财富-赎回", "蚂蚁财富-申购",
-                "蚂蚁财富-卖", "蚂蚁财富-买",
-                "蚂蚁基金-买入", "蚂蚁基金-卖出", "蚂蚁基金-赎回", "蚂蚁基金-申购",
-            ),
-        ),
-        Rule(
-            label = "银证转账",
-            phrases = listOf("银证转账", "银期转账", "证券转银行", "银行转证券", "三方存管转账"),
-        ),
-        Rule(
-            label = "黄金账户本金动作",
-            phrases = listOf("黄金账户份额购买", "黄金账户份额卖出", "黄金账户购买", "黄金账户卖出"),
-        ),
-        Rule(
-            label = "信用/消费贷还款",
-            phrases = listOf(
-                // 真实招行流水：「支付宝信贷业务待还款账户-快捷支付」「支付宝信贷业务待还」。
-                "信贷业务待还款", "待还款账户",
-                // 花呗/借呗/白条：消费已经在各自账单里记过，还款只是把欠款还掉。
-                // 注意**不要**写裸「月付」——美团月付是用户明确要求的例外：
-                // 美团消费明细不进账单，还款是唯一能记账的地方，所以它必须算普通支出。
-                "花呗自动还款", "花呗还款", "借呗还款", "白条还款",
-                // 招行流水把「预约还款」直接写在交易类型列（商品说明与交易类型同名，
-                // 只有备注 `-4,088.30` 和付款卡号，没有其它线索）。
-                "预约还款",
-                // 部分银行/收单机构把信用卡还款写成「（特约）XX银行（信用卡还款）」，商户名列。
-                "信用还款", "（信用卡还款）", "(信用卡还款)",
-            ),
-        ),
-    )
+    /** 本金产品名（只在「商品说明」里出现时才参与第 4 条拆分字段判定）。 */
+    private val PRODUCT_NAMES: List<String> = CapitalRuleCatalog.PRODUCT_NAMES
+
+    /** 本金动作词（第 4 条拆分字段判定用；单出现不构成本金）。 */
+    private val ACTION_WORDS: List<String> = CapitalRuleCatalog.ACTION_WORDS
 }

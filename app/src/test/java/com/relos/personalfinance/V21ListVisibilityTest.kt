@@ -3,6 +3,7 @@ package com.relos.personalfinance
 import android.app.Application
 import com.relos.personalfinance.data.DeterminationOrigin
 import com.relos.personalfinance.data.EventCategoryEntity
+import com.relos.personalfinance.data.ledger.DuplicateSourceDecisionEntity
 import com.relos.personalfinance.data.EventLinkEntity
 import com.relos.personalfinance.data.EventTransferEntity
 import com.relos.personalfinance.data.EventValidityEntity
@@ -168,8 +169,19 @@ class V21ListVisibilityTest {
                     origin = LinkOrigin.MANUAL.name,
                 ),
             )
+            db.dao().insertDuplicateSourceDecision(
+                DuplicateSourceDecisionEntity(
+                    decisionId = "v21-duplicate-decision",
+                    canonicalEventId = refundParent.eventId,
+                    duplicateEventId = refundChild.eventId,
+                    reason = "用户确认重复",
+                    origin = DeterminationOrigin.MANUAL.name,
+                    createdAtEpochMs = now,
+                ),
+            )
         }
         val linksBefore = runBlocking { db.dao().allEventLinks() }
+        val duplicatesBefore = runBlocking { db.dao().allDuplicateSourceDecisions() }
         val validityBefore = runBlocking { db.dao().allEventValidity() }
         val transfersBefore = runBlocking { db.dao().eventTransfersOf(listOf(repayment.eventId)) }
         val categoriesBefore = runBlocking { db.dao().eventsCategoriesOf(listOf(repayment.eventId)) }
@@ -180,6 +192,7 @@ class V21ListVisibilityTest {
         assertEquals("有效性不能动", validityBefore, runBlocking { db.dao().allEventValidity() })
         assertEquals("本人互转不能动", transfersBefore, runBlocking { db.dao().eventTransfersOf(listOf(repayment.eventId)) })
         assertEquals("分类不能动", categoriesBefore, runBlocking { db.dao().eventsCategoriesOf(listOf(repayment.eventId)) })
+        assertEquals("重复来源决定不能动", duplicatesBefore, runBlocking { db.dao().allDuplicateSourceDecisions() })
         val rawBefore = runBlocking { db.dao().eventById(repayment.eventId) }
         assertNotNull("原始事件必须还在库里", rawBefore)
         assertEquals("原始金额不得被改写", repaymentAmount, rawBefore!!.amountDecimal)

@@ -69,7 +69,13 @@ object NonContributingRule {
         return income != null && income.signum() != 0
     }
 
-    /** 把 ID 集合拼成 SQL 参数（`|id|id|`）；空集合返回空串 = 规则关闭。 */
+    /**
+     * 把 ID 集合拼成 SQL 参数（`|id1|id2|`）；空集合返回空串 = 规则关闭。
+     *
+     * 分隔符必须是 `|`：SQL 侧的判定是 `instr(:nonContributingCsv, '|' || e.eventId || '|')`，
+     * 只有每个 ID 都被 `|` 包住才能命中。v0.16.0 曾误用空分隔符（拼成 `|id1id2…|`），
+     * 导致「不计入个人收支」超过一条时规则静默失效（列表与计数都不变）。
+     */
     fun csv(ids: Set<String>): String =
-        if (ids.isEmpty()) "" else ids.joinToString(separator = "", prefix = "|", postfix = "|")
+        if (ids.isEmpty()) "" else ids.joinToString(separator = "|", prefix = "|", postfix = "|")
 }

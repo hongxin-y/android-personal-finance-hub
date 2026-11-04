@@ -307,6 +307,8 @@ class V21ListVisibilityTest {
         assertTrue("信用/消费贷还款不计入个人收支，必须被规则命中", repayment.eventId in ids)
         assertFalse("普通消费不得被这条规则隐藏", normal.eventId in ids)
         assertTrue("csv 必须能被 SQL 直接 instr", NonContributingRule.csv(ids).contains("|${repayment.eventId}|"))
+        // v0.16.1 回归：多条 id 时也必须逐条用 | 分隔，否则 instr 一条都匹配不到（详见 V26）。
+        assertEquals("|a|b|", NonContributingRule.csv(linkedSetOf("a", "b")))
     }
 
     /** 退款两侧交给退款可见性处理，这条规则不抢它的活。 */

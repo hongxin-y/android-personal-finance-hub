@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.relos.personalfinance.data.CurrencySummary
 import com.relos.personalfinance.data.DataQuality
 import com.relos.personalfinance.data.EventWithProvenance
@@ -110,8 +111,55 @@ class V22VisibilityUiTest {
         compose.runOnIdle { assertEquals(false, options.hideNonContributing) }
     }
 
-    private fun summary() = TransactionSummary(
-        matchingCount = 1,
+    /**
+     * 规格 1 + 9：详情页必须能「隐藏此交易」、能「恢复显示」，并且能撤销刚才那次操作。
+     *
+     * 这里只验证入口存在、文案随状态变化、回调确实被触发；持久化由 V21 覆盖。
+     */
+    @Test
+    fun detailsSheetOffersHideRestoreAndUndo() {
+        var toggles = 0
+        var undos = 0
+        var hidden by mutableStateOf(false)
+        compose.setContent {
+            FinanceTheme {
+                TransactionDetailsSheet(
+                    event = event(),
+                    onDismiss = {},
+                    onEditCategory = {},
+                    isHidden = hidden,
+                    onToggleHidden = {
+                        toggles += 1
+                        hidden = !hidden
+                    },
+                    onUndoHidden = if (toggles > 0) ({ undos += 1 }) else null,
+                )
+            }
+        }
+
+        compose.onNodeWithTag("detail-toggle-hidden").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("隐藏此交易").assertIsDisplayed()
+        compose.onNodeWithTag("detail-undo-hidden").assertDoesNotExist()
+
+        compose.onNodeWithTag("detail-toggle-hidden").performClick()
+        compose.runOnIdle {
+            assertEquals("点击必须触发隐藏", 1, toggles)
+            assertTrue("状态必须变成已隐藏", hidden)
+        }
+        compose.onNodeWithText("恢复显示").assertIsDisplayed()
+        compose.onNodeWithText("已隐藏 · 账单列表默认不显示", substring = true).assertIsDisplayed()
+
+        compose.onNodeWithTag("detail-undo-hidden").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("撤销必须回调一次", 1, undos) }
+
+        compose.onNodeWithTag("detail-toggle-hidden").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(2, toggles)
+            assertEquals("再点一次要能恢复显示", false, hidden)
+        }
+    }
+
+    private fun summary() = TransactionSummary(        matchingCount = 1,
         includedCount = 1,
         currencies = listOf(CurrencySummary("CNY", "0.00", "15.00", 1)),
     )

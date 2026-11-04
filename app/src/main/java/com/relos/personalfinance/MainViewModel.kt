@@ -19,7 +19,9 @@ import com.relos.personalfinance.data.SelfTransferProjection
 import com.relos.personalfinance.data.TransactionSummary
 import com.relos.personalfinance.data.LinkCandidate
 import com.relos.personalfinance.data.LinkKind
+import com.relos.personalfinance.data.HiddenVisibility
 import com.relos.personalfinance.data.LedgerViewOptions
+import com.relos.personalfinance.data.NonContributingRule
 import com.relos.personalfinance.data.LedgerSourceProvenanceRepository
 import com.relos.personalfinance.data.InvalidDetectionResult
 import com.relos.personalfinance.data.InvalidTransactionDecision
@@ -99,6 +101,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -216,9 +220,25 @@ data class TransactionFeed(
      * 只收 [AmountSplitRules.validParts] 认可（合计等于原金额、至少两项）的拆分。
      */
     val splitsByEvent: Map<String, List<AmountSplitPart>> = emptyMap(),
+    /** v0.15：全库已手动隐藏的交易条数（不随筛选变化），用于「排除 N」文案与空态说明。 */
+    val hiddenCount: Int = 0,
+    /** v0.15：已隐藏的 eventId 集合（详情页据此在「隐藏此交易 / 恢复显示」之间切换）。 */
+    val hiddenEventIds: Set<String> = emptySet(),
     val months: List<String> = emptyList(),
     val limit: Int = 200,
     val loading: Boolean = true,
+)
+
+/**
+ * v0.15：一次「隐藏 / 恢复显示」操作的撤销凭据。
+ *
+ * [hidden] 是操作后的状态：撤销就是把 [hidden] 取反写回去。带上 [demoMode] 是因为
+ * 演示账本与真实账本各自一个库，撤销必须回到当初那个库。
+ */
+data class HiddenToggle(
+    val eventId: String,
+    val hidden: Boolean,
+    val demoMode: Boolean = false,
 )
 
 data class SummarySnapshot(
@@ -367,6 +387,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val editSequence = AtomicLong()
     private val _transactionEdit = MutableStateFlow<EditResult>(EditResult.Idle)
     val transactionEdit: StateFlow<EditResult> = _transactionEdit.asStateFlow()
+
+    /**
+     * v0.15：最近一次「隐藏 / 恢复显示」操作，用于撤销（规格「列表可见性」第 9 条）。
+     *
+     * 只保留一条：撤销是「后悔一下」而不是操作历史栈，多条反而让用户不知道该撤销哪一步。
+     */
+    private val _lastHiddenToggle = MutableStateFlow<HiddenToggle?>(null)
+    val lastHiddenToggle: StateFlow<HiddenToggle?> = _lastHiddenToggle.asStateFlow()
+
     private val summaryPreferences = application.getSharedPreferences("summary_preferences", android.content.Context.MODE_PRIVATE)
     /** 规格 §2.4/U08：测试要断言「界面选择真的写进了偏好」，必须拿到 ViewModel 自己那一份。 */
     internal fun viewOptionsPreferencesForTest(): android.content.SharedPreferences = summaryPreferences
@@ -563,6 +592,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun viewRefundKey(mode: Boolean) = if (mode) "view_refund_demo" else "view_refund_main"
     private fun viewValidityKey(mode: Boolean) = if (mode) "view_validity_demo" else "view_validity_main"
 
+    /** v0.15：列表可见性（手动隐藏交易）与「隐藏不计入个人收支的交易」显示规则。 */
+    private fun viewHiddenKey(mode: Boolean) = if (mode) "view_hidden_demo" else "view_hidden_main"
+    private fun viewNonContributingKey(mode: Boolean) =
+        if (mode) "view_non_contributing_demo" else "view_non_contributing_main"
+
     /**
      * 读取显示规则偏好；旧的布尔键（`exclude_self_*` / `exclude_reconciled_refunds_*`）作为迁移来源，
      * 让升级后第一次打开的手感与上一版一致，但之后只写新的枚举键。
@@ -573,6 +607,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         legacyExcludeSelf = readSummaryExclusion(mode),
         legacyExcludeRefund = readReconciledRefundExclusion(mode),
         validityId = summaryPreferences.getString(viewValidityKey(mode), null),
+        hiddenId = summaryPreferences.getString(viewHiddenKey(mode), null),
+        hideNonContributing = summaryPreferences.getBoolean(viewNonContributingKey(mode), false),
     )
 
     private fun saveViewOptions(mode: Boolean, options: LedgerViewOptions) {
@@ -580,6 +616,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .putString(viewSelfTransferKey(mode), options.selfTransfer.name)
             .putString(viewRefundKey(mode), options.refund.name)
             .putString(viewValidityKey(mode), options.validity.name)
+            .putString(viewHiddenKey(mode), options.hidden.name)
+            .putBoolean(viewNonContributingKey(mode), options.hideNonContributing)
             // 继续写旧键：万一回退到旧版本，布尔偏好不会因为新键无效而跳回默认。
             .putBoolean(exclusionPreferenceKey(mode), options.excludeSelfTransfers)
             .putBoolean(refundExclusionPreferenceKey(mode), options.excludeReconciledRefunds)
@@ -600,6 +638,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (options.selfTransferOnly != filter.selfTransferOnly) {
             _filters.value = filter.copy(selfTransferOnly = options.selfTransferOnly)
         }
+    }
+
+    /**
+     * v0.15：「隐藏不计入个人收支的交易」这条显示规则的判定结果（`|id|id|`）。
+     *
+     * 规则关闭时直接返回空串，不产生任何额外查询；开启时用与统计完全同源的行 + 退款关联
+     * 交给 [NonContributingRule] 判定（不是按商户名匹配，见规格第 6 条）。
+     * 结果只进列表 SQL，不写库、不改任何决定，所以开关这条规则不会改变任何金额。
+     */
+    private fun nonContributingCsvFlow(mode: Boolean, options: LedgerViewOptions): Flow<String> {
+        if (!options.hideNonContributing) return flowOf("")
+        val dao = daoFor(mode)
+        return combine(
+            dao.reconciledSummaryRowsFlow(
+                providerId = null, categoryId = null, month = null, search = "",
+                merchant = null, direction = null, dateFrom = null, dateTo = null,
+                selfTransferOnly = false,
+                excludeSelfTransfers = false,
+                refundVisibility = RefundVisibility.RAW_ALL.sqlMode,
+                excludeInvalid = VALIDITY_MODE_ALL,
+            ),
+            dao.refundLinkRowsFlow(),
+        ) { rows, refunds ->
+            val refundLinked = refunds
+                .flatMap { listOf(it.primaryEventId, it.secondaryEventId) }
+                .toSet()
+            NonContributingRule.csv(
+                NonContributingRule.ids(
+                    rows = rows,
+                    refundLinkedIds = refundLinked,
+                    excludeSelfTransfers = options.excludeSelfTransfers,
+                ),
+            )
+        }.flowOn(Dispatchers.IO).distinctUntilChanged()
     }
 
     /** 本人互转三态：全部 → 仅互转 → 隐藏互转 → 全部（再点一次回到全部）。 */
@@ -744,6 +816,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val limit = if ((filter.sort == TransactionSort.AMOUNT_DESC || filter.sort == TransactionSort.AMOUNT_ASC) && request.fxResult != null) 2_000 else request.limit
         val dao = daoFor(mode)
         val repository = transactionsFor(mode)
+        // v0.15：「隐藏不计入个人收支的交易」是显示规则，判定结果作为一条文本参数进 SQL，
+        // 因此列表分页仍然准确（P0-10）。规则关闭时 csv 恒为空串，这条链路完全不产生查询。
+        val csvFlow = nonContributingCsvFlow(mode, options)
+        val monthsAndSplitsFlow = combine(dao.availableMonthsFlow(), dao.observeAllSplitsFlow()) { months, splits -> months to splits }
+        csvFlow.flatMapLatest { nonContributingCsv ->
         combine(
             repository.observeTransactions(
                 filter.providerId, filter.categoryId, filter.month, filter.search.trim(), limit,
@@ -756,6 +833,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refundOnly = options.refundOnly,
                 excludeInvalid = options.excludeInvalid,
                 invalidOnly = options.invalidOnly,
+                hidden = options.hidden,
+                nonContributingCsv = nonContributingCsv,
                 sort = filter.sort.name,
             ),
             repository.observeMatchingCount(
@@ -767,19 +846,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refundOnly = options.refundOnly,
                 excludeInvalid = options.excludeInvalid,
                 invalidOnly = options.invalidOnly,
+                hidden = options.hidden,
+                nonContributingCsv = nonContributingCsv,
             ),
             // 同一套基本筛选、但**不**套显示规则：用于「共 N 笔，当前显示 0 笔」的空态说明。
+            // 这里刻意传 SHOW_ALL + 空 csv：它是「隐藏之前一共有多少笔」的锚点，
+            // 否则用户一开隐藏，空态提示会跟着变成 0 笔，反而看不出是被规则挡住的。
             repository.observeMatchingCount(
                 filter.providerId, filter.categoryId, filter.month, filter.search.trim(),
                 filter.merchant, direction = filter.direction, selfTransferOnly = false,
                 dateFrom = filter.dateFrom, dateTo = filter.dateTo,
                 excludeSelfTransfers = false,
                 excludeReconciledRefunds = false,
+                hidden = HiddenVisibility.SHOW_ALL,
+                nonContributingCsv = "",
             ),
-            dao.availableMonthsFlow(),
             // v0.13.2：拆分项只用于**显示**（行内多分类标签），不带进任何可见性判定。
-            dao.observeAllSplitsFlow(),
-        ) { events, count, totalCount, months, splits ->
+            // 月份与拆分先合并成一个源：`combine` 只有 5 个参数的具名重载，多一路就得先配对。
+            monthsAndSplitsFlow,
+            // v0.15：隐藏标记（全库口径，不随筛选变化）：既给「排除 N」文案，也给详情页判断
+            // 当前是「隐藏」还是「恢复显示」。只读显示层，不参与任何金额计算。
+            dao.eventDisplayFlagsFlow(),
+        ) { events, count, totalCount, monthsAndSplits, displayFlags ->
+            val (months, splits) = monthsAndSplits
             // 审计 P0-01 补充：用户在「自动规则」里自建的「本人互转」规则只存在于内存
             // （AutoRuleRegistry），SQL 的自转谓词看不到它们。这类记录命中率极低，
             // 但一旦命中，勾了「排除」却还留在列表里就是明显错误，因此这里对
@@ -804,6 +893,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 matchingCount = count,
                 allMatchingCount = totalCount,
                 customRuleHiddenCount = customRuleSelfIds.size,
+                hiddenEventIds = displayFlags.filter { it.hidden }.map { it.eventId }.toSet(),
+                hiddenCount = displayFlags.count { it.hidden },
                 splitsByEvent = splitPartsOf(visible, splits),
                 months = months,
                 limit = limit,
@@ -811,6 +902,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
             .onStart { emit(TransactionFeed(demoMode = mode, filters = filter, limit = limit)) }
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionFeed())
 
     /**
@@ -2402,6 +2494,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 markEditError(error.message ?: "保存失败，请重试")
             }
         }
+    }
+
+    /**
+     * v0.15：隐藏 / 恢复显示一笔交易（规格「列表可见性」第 1–4、9 条）。
+     *
+     * 只写 `event_display_flags`：不改原始数据、有效性、本人互转、分类、退款或跨来源关联，
+     * 也不影响任何统计金额。结果通过 [transactionEdit] 回给 UI，成功后列表按当前
+     * 「列表可见性」规则自动刷新；隐藏前的状态存进 [lastHiddenToggle] 供撤销。
+     */
+    fun setHidden(eventId: String, hidden: Boolean) {
+        if (_transactionEdit.value is EditResult.Loading) return
+        val mode = demoMode.value
+        markEditLoading()
+        viewModelScope.launch {
+            try {
+                val repository = transactionsFor(mode)
+                val wasHidden = withContext(Dispatchers.IO) { repository.setHidden(eventId, hidden) }
+                _lastHiddenToggle.value = HiddenToggle(eventId = eventId, hidden = hidden, demoMode = mode)
+                markEditSuccess(if (hidden) "已隐藏这笔交易，账单列表不再显示（统计金额不变）" else "已恢复显示")
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                markEditError(error.message ?: "保存失败，请重试")
+            }
+        }
+    }
+
+    /** v0.15：撤销最近一次隐藏 / 恢复显示（规格第 9 条）。 */
+    fun undoLastHiddenToggle() {
+        val toggle = _lastHiddenToggle.value ?: return
+        if (_transactionEdit.value is EditResult.Loading) return
+        markEditLoading()
+        viewModelScope.launch {
+            try {
+                val repository = transactionsFor(toggle.demoMode)
+                withContext(Dispatchers.IO) { repository.setHidden(toggle.eventId, !toggle.hidden) }
+                _lastHiddenToggle.value = null
+                markEditSuccess(if (toggle.hidden) "已撤销隐藏，这笔交易重新出现在列表里" else "已撤销恢复，这笔交易重新隐藏")
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                markEditError(error.message ?: "撤销失败，请重试")
+            }
+        }
+    }
+
+    /** v0.15：消费掉撤销提示（弹窗关闭后不再重复出现）。 */
+    fun clearHiddenUndo() {
+        _lastHiddenToggle.value = null
     }
 
     private fun markEditLoading() {

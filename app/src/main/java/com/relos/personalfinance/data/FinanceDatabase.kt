@@ -323,7 +323,7 @@ interface FinanceDao {
     @Query(
         LEDGER_LIST_SELECT + """
         FROM normalized_events e
-""" + LEDGER_EVENT_JOINS + LEDGER_SHADOW_EXCLUSION + LEDGER_EVENT_FILTER + LEDGER_EVENT_ORDER + """
+""" + LEDGER_EVENT_JOINS + LEDGER_SHADOW_EXCLUSION + LEDGER_EVENT_FILTER + LEDGER_DISPLAY_FILTER + LEDGER_EVENT_ORDER + """
         LIMIT :limit
         """,
     )
@@ -342,6 +342,10 @@ interface FinanceDao {
         refundVisibility: Int,
         sort: String,
         excludeInvalid: Int,
+        /** v0.15：列表可见性（0 全部 / 1 排除已隐藏 / 2 只看已隐藏）。 */
+        hiddenMode: Int,
+        /** v0.15：「隐藏不计入个人收支的交易」规则算出的 `|id|id|` 串；空串 = 规则关闭。 */
+        nonContributingCsv: String,
     ): Flow<List<EventWithProvenance>>
 
     /**
@@ -355,7 +359,7 @@ interface FinanceDao {
         """
         SELECT COUNT(*)
         FROM normalized_events e
-""" + LEDGER_EVENT_JOINS + LEDGER_SHADOW_EXCLUSION + LEDGER_EVENT_FILTER + """
+""" + LEDGER_EVENT_JOINS + LEDGER_SHADOW_EXCLUSION + LEDGER_EVENT_FILTER + LEDGER_DISPLAY_FILTER + """
         """,
     )
     fun reconciledMatchingCountFlow(
@@ -371,6 +375,8 @@ interface FinanceDao {
         excludeSelfTransfers: Boolean,
         refundVisibility: Int,
         excludeInvalid: Int,
+        hiddenMode: Int,
+        nonContributingCsv: String,
     ): Flow<Int>
 
     /**
@@ -1367,6 +1373,29 @@ interface FinanceDao {
         """,
     )
     suspend fun duplicateDecisionsOfEvents(eventIds: List<String>): List<DuplicateSourceDecisionEntity>
+
+    // ------------------------------------- v0.15 列表可见性（隐藏此交易）
+
+    @Query("SELECT * FROM event_display_flags WHERE eventId = :eventId")
+    suspend fun eventDisplayFlag(eventId: String): EventDisplayFlagEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEventDisplayFlag(flag: EventDisplayFlagEntity)
+
+    @Query("DELETE FROM event_display_flags WHERE eventId = :eventId")
+    suspend fun deleteEventDisplayFlag(eventId: String)
+
+    @Query("SELECT * FROM event_display_flags ORDER BY hiddenAtEpochMs DESC")
+    suspend fun allEventDisplayFlags(): List<EventDisplayFlagEntity>
+
+    @Query("SELECT * FROM event_display_flags ORDER BY hiddenAtEpochMs DESC")
+    fun eventDisplayFlagsFlow(): Flow<List<EventDisplayFlagEntity>>
+
+    @Query("SELECT eventId FROM event_display_flags WHERE hidden = 1")
+    suspend fun hiddenEventIds(): List<String>
+
+    @Query("SELECT COUNT(*) FROM event_display_flags WHERE hidden = 1")
+    fun hiddenEventCountFlow(): Flow<Int>
 }
 
 @Database(
@@ -1395,8 +1424,9 @@ interface FinanceDao {
         LedgerOperationEntity::class,
         DuplicateSourceDecisionEntity::class,
         HistoricalReanalysisRunEntity::class,
+        EventDisplayFlagEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -1415,7 +1445,7 @@ abstract class FinanceDatabase : RoomDatabase() {
 
         fun open(context: Context, databaseName: String): FinanceDatabase =
             Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
                 .build()
 
         /**
@@ -1436,7 +1466,7 @@ abstract class FinanceDatabase : RoomDatabase() {
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
                 .allowMainThreadQueries()
                 .build()
     }
@@ -1767,5 +1797,28 @@ val MIGRATION_10_11 = object : Migration(10, 11) {
         db.execSQL("ALTER TABLE `event_categories` ADD COLUMN `ruleVersion` TEXT NOT NULL DEFAULT ''")
         db.execSQL("ALTER TABLE `event_transfers` ADD COLUMN `ruleVersion` TEXT NOT NULL DEFAULT ''")
         db.execSQL("ALTER TABLE `event_validity` ADD COLUMN `ruleVersion` TEXT NOT NULL DEFAULT ''")
+    }
+}
+/**
+ * 11 -> 12（v0.15）：新增 `event_display_flags`，只存「用户把这一行隐藏了」。
+ *
+ * 这是一张**纯展示**表：迁移不碰任何既有表、不重算任何金额，所以升级后账本数字不变、
+ * 也不会凭空隐藏任何历史记录（规格第 7 条「默认保持旧版列表行为」）。
+ * 按 `eventId` 存状态，重新导入同一份账单时指纹去重会复用同一个事件行，隐藏状态因此保留。
+ */
+val MIGRATION_11_12 = object : Migration(11, 12) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `event_display_flags` (" +
+                "`eventId` TEXT NOT NULL, " +
+                "`hidden` INTEGER NOT NULL, " +
+                "`hiddenAtEpochMs` INTEGER NOT NULL, " +
+                "`origin` TEXT NOT NULL, " +
+                "PRIMARY KEY(`eventId`))",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_event_display_flags_hidden` " +
+                "ON `event_display_flags` (`hidden`)",
+        )
     }
 }

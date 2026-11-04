@@ -25,6 +25,7 @@ internal const val LEDGER_EVENT_JOINS: String = """
         LEFT JOIN normalized_events fp ON fp.eventId = sl.secondaryEventId
         LEFT JOIN event_validity iv ON iv.eventId = e.eventId
         LEFT JOIN duplicate_source_decisions ds ON ds.duplicateEventId = e.eventId
+        LEFT JOIN event_display_flags df ON df.eventId = e.eventId
 """
 
 /**
@@ -165,6 +166,38 @@ internal const val LEDGER_EVENT_FILTER: String = """
                 instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '卖出') > 0 OR instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '转换') > 0) AND
                instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '收益') = 0 AND instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '分红') = 0 AND instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '利息') = 0
           ))
+"""
+
+/**
+ * 「列表可见性」的两种隐藏维度（v0.15，规格「列表可见性」第 5/6 条）。
+ *
+ * 这是一个**独立于**交易有效性、本人互转、统计口径的显示维度：
+ *
+ * - 手动隐藏（`event_display_flags`）只影响列表显示，不影响任何金额；
+ * - 「隐藏不计入个人收支的交易」是显示规则，判定来自统计器同一套口径
+ *   （[AccountingContributionResolver]），不是在 SQL 里按商户名硬匹配 ——
+ *   调用方把判定结果拼成 `|eventId|eventId|` 形式的 CSV 传进来，
+ *   一条文本参数即可，不受 SQLite 绑定变量上限影响。
+ *
+ * `hiddenMode` 与 [HiddenVisibility.sqlMode] 一一对应。
+ */
+internal const val HIDDEN_MODE_ALL: Int = 0
+internal const val HIDDEN_MODE_EXCLUDE_HIDDEN: Int = 1
+internal const val HIDDEN_MODE_ONLY_HIDDEN: Int = 2
+
+/**
+ * 列表可见性谓词：只挂在**列表**与**列表条数**两条查询上。
+ *
+ * 汇总 / 统计 / 历史重算不追加这段谓词 —— 隐藏一条记录绝不能让账本金额变化
+ * （规格第 4 条），这是「列表可见性」与「统计口径」的边界。
+ */
+internal const val LEDGER_DISPLAY_FILTER: String = """
+          AND (
+               :hiddenMode = 0
+               OR (:hiddenMode = 1 AND COALESCE(df."hidden", 0) = 0)
+               OR (:hiddenMode = 2 AND COALESCE(df."hidden", 0) = 1)
+          )
+          AND (:nonContributingCsv = '' OR instr(:nonContributingCsv, '|' || e.eventId || '|') = 0)
 """
 
 /** 共用的排序：金额排序时用 REAL 只做排序键（展示/累加仍走 BigDecimal）。 */

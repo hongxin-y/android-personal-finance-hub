@@ -128,6 +128,8 @@ private fun FinanceHubApp(
     val state by vm.state.collectAsStateWithLifecycle()
     val snapshot by vm.ledger.collectAsStateWithLifecycle()
     val refundDiagnosis by vm.refundDiagnosis.collectAsStateWithLifecycle()
+    // v0.15：最近一次隐藏 / 恢复显示，用于在详情页给出「撤销刚才的隐藏操作」。
+    val lastHiddenToggle by vm.lastHiddenToggle.collectAsStateWithLifecycle()
     val merchantCategoryLearning by vm.merchantCategoryLearning.collectAsStateWithLifecycle()
     val merchantCategoryRuleCount by vm.merchantCategoryRuleCount.collectAsStateWithLifecycle()
     val historySelectionMode by vm.historySelectionMode.collectAsStateWithLifecycle()
@@ -526,6 +528,10 @@ private fun FinanceHubApp(
                 )
             },
             onClearInvalid = { vm.setValidity(event.eventId, null) },
+            // v0.15：列表可见性（只影响账单列表显示，不改任何金额与决定）。
+            isHidden = event.eventId in feed.hiddenEventIds,
+            onToggleHidden = { vm.setHidden(event.eventId, event.eventId !in feed.hiddenEventIds) },
+            onUndoHidden = if (lastHiddenToggle?.eventId == event.eventId) ({ vm.undoLastHiddenToggle() }) else null,
             // v0.13.15：一笔付款可分多次部分退款，详情里逐条列出并能单独取消。
             breakdown = refundBreakdown?.takeIf { it.eventId == event.eventId }?.value,
             onCancelRefundPart = { linkId -> vm.cancelRefundPart(event.eventId, linkId) },

@@ -352,6 +352,44 @@ class TransactionRepository(
     }
 
     /**
+     * v0.15：隐藏 / 恢复显示一笔交易（规格「列表可见性」第 1–4、9 条）。
+     *
+     * 只写 `event_display_flags` 一行：
+     * - 不改 `normalized_events` 的任何字段，也不改有效性、本人互转、分类、拆分、
+     *   退款关联、跨来源关联；
+     * - 不参与任何统计口径，所以收支汇总 / 分类统计 / 退款净额 / 历史重算的金额不变；
+     * - 返回**隐藏前的状态**，调用方据此提供撤销（规格第 9 条）。
+     *
+     * @return 之前是否处于隐藏状态（`true` 表示这次是「恢复显示」）。
+     */
+    suspend fun setHidden(eventId: String, hidden: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val dao = database.dao()
+        if (dao.eventExists(eventId) <= 0) {
+            throw ReconciliationException("找不到这笔交易，可能已被删除；请刷新列表后重试")
+        }
+        val previous = dao.eventDisplayFlag(eventId)?.hidden == true
+        if (hidden) {
+            dao.upsertEventDisplayFlag(
+                EventDisplayFlagEntity(
+                    eventId = eventId,
+                    hidden = true,
+                    hiddenAtEpochMs = System.currentTimeMillis(),
+                    origin = DeterminationOrigin.MANUAL.name,
+                ),
+            )
+        } else {
+            dao.deleteEventDisplayFlag(eventId)
+        }
+        previous
+    }
+
+    /** v0.15：当前被隐藏的事件 ID 集合（列表 SQL 与「只看隐藏」共用）。 */
+    fun observeHiddenFlags(): Flow<List<EventDisplayFlagEntity>> = database.dao().eventDisplayFlagsFlow()
+
+    /** v0.15：隐藏条数（列表页角标 / 筛选提示用）。 */
+    fun observeHiddenCount(): Flow<Int> = database.dao().hiddenEventCountFlow()
+
+    /**
      * 一键识别无效交易：找出「状态未成交 + 支出 + 没有匹配到退款」的记录并标记为无效。
      *
      * 用户口径（反馈原文）：**退款匹配不到的交易关闭才算无效**，所以这里：
@@ -758,6 +796,10 @@ class TransactionRepository(
         excludeInvalid: Boolean = false,
         /** v0.13.4：只看被标为无效的交易。 */
         invalidOnly: Boolean = false,
+        /** v0.15：手动隐藏交易的可见性（纯展示，不影响金额）。 */
+        hidden: HiddenVisibility = HiddenVisibility.HIDE_HIDDEN,
+        /** v0.15：「隐藏不计入个人收支的交易」规则算出的 `|id|id|` 串；空串 = 关闭。 */
+        nonContributingCsv: String = "",
     ): Flow<List<EventWithProvenance>> =
         database.dao()
             .reconciledTransactionsFlow(
@@ -771,6 +813,8 @@ class TransactionRepository(
                 refundVisibilityOf(excludeReconciledRefunds, refundOnly),
                 sort,
                 validityModeOf(excludeInvalid, invalidOnly),
+                hidden.sqlMode,
+                nonContributingCsv,
             )
             .map { rows -> withRefundProjection(rows) }
             .flowOn(Dispatchers.IO)
@@ -793,6 +837,10 @@ class TransactionRepository(
         excludeInvalid: Boolean = false,
         /** v0.13.4：只看被标为无效的交易。 */
         invalidOnly: Boolean = false,
+        /** v0.15：手动隐藏交易的可见性（纯展示，不影响金额）。 */
+        hidden: HiddenVisibility = HiddenVisibility.HIDE_HIDDEN,
+        /** v0.15：「隐藏不计入个人收支的交易」规则算出的 `|id|id|` 串；空串 = 关闭。 */
+        nonContributingCsv: String = "",
     ): Flow<Int> =
         database.dao()
             .reconciledMatchingCountFlow(
@@ -805,6 +853,8 @@ class TransactionRepository(
                 excludeSelfTransfers,
                 refundVisibilityOf(excludeReconciledRefunds, refundOnly),
                 validityModeOf(excludeInvalid, invalidOnly),
+                hidden.sqlMode,
+                nonContributingCsv,
             )
             .flowOn(Dispatchers.IO)
 

@@ -100,6 +100,42 @@ enum class ValidityVisibility(val label: String, val shortLabel: String) {
 }
 
 /**
+ * v0.15：用户在列表里「隐藏此交易」之后的可见性（规格「列表可见性」第 5 条）。
+ *
+ * 与 [SelfTransferVisibility] / [ValidityVisibility] 同构的三态，但**语义完全不同**：
+ * 它只决定「账单列表显示哪些行」，不参与任何金额计算 —— 隐藏一条记录不会改变
+ * 总收入、总支出、分类统计、退款净额，也不会让历史重算改变结论（规格第 4 条）。
+ *
+ * 默认 [HIDE_HIDDEN]：升级到这一版时还没有任何记录被隐藏，所以旧版列表行为不变
+ * （规格第 7 条「避免升级后大量记录突然消失」）；用户主动隐藏之后，默认列表就不再显示它。
+ */
+enum class HiddenVisibility(val label: String, val shortLabel: String) {
+    /** 显示全部交易，包括用户隐藏过的（隐藏只影响默认视图，随时能找回）。 */
+    SHOW_ALL("显示全部交易（含已隐藏）", "全部"),
+
+    /** 默认：隐藏用户手动隐藏的交易。 */
+    HIDE_HIDDEN("隐藏已隐藏的交易", "排除隐藏"),
+
+    /** 只看已隐藏的交易（找回 / 批量恢复用）。 */
+    ONLY_HIDDEN("只看已隐藏的交易", "仅隐藏"),
+    ;
+
+    /** 传给 SQL 的稳定整数，与 `LedgerSql.HIDDEN_MODE_*` 一一对应。 */
+    val sqlMode: Int
+        get() = when (this) {
+            SHOW_ALL -> 0
+            HIDE_HIDDEN -> 1
+            ONLY_HIDDEN -> 2
+        }
+
+    companion object {
+        fun fromIdOrNull(id: String?): HiddenVisibility? = entries.firstOrNull { it.name == id }
+
+        fun fromIdOrDefault(id: String?): HiddenVisibility = fromIdOrNull(id) ?: HIDE_HIDDEN
+    }
+}
+
+/**
  * 交易显示规则的单源状态（审计 §9.1 `LedgerViewOptions`）。
  *
  * 一份实例同时驱动：交易列表、匹配笔数、收支汇总卡、统计页、图表。
@@ -110,6 +146,10 @@ data class LedgerViewOptions(
     val selfTransfer: SelfTransferVisibility = SelfTransferVisibility.ALL,
     val refund: RefundVisibility = RefundVisibility.RAW_ALL,
     val validity: ValidityVisibility = ValidityVisibility.SHOW_ALL,
+    /** v0.15：手动隐藏交易的可见性（纯展示，不影响金额）。 */
+    val hidden: HiddenVisibility = HiddenVisibility.HIDE_HIDDEN,
+    /** v0.15：是否隐藏「不计入个人收支」的交易（按统计口径判定，不是按商户名匹配）。 */
+    val hideNonContributing: Boolean = false,
 ) {
     /** 供既有 SQL / 汇总器使用的派生布尔（与 [selfTransfer] 永远一致）。 */
     val excludeSelfTransfers: Boolean get() = selfTransfer == SelfTransferVisibility.HIDE
@@ -129,6 +169,15 @@ data class LedgerViewOptions(
     /** 是否只看无效交易（v0.13.4）。 */
     val invalidOnly: Boolean get() = validity == ValidityVisibility.ONLY_INVALID
 
+    /** v0.15：是否排除用户手动隐藏的交易（默认）。 */
+    val excludeHidden: Boolean get() = hidden == HiddenVisibility.HIDE_HIDDEN
+
+    /** v0.15：是否只看手动隐藏的交易。 */
+    val hiddenOnly: Boolean get() = hidden == HiddenVisibility.ONLY_HIDDEN
+
+    /** v0.15：传给 SQL 的列表可见性模式。 */
+    val hiddenMode: Int get() = hidden.sqlMode
+
     /** 是否有任何一条非默认规则（用于「一键重置」按钮的可用态）。 */
     val isDefault: Boolean get() = this == DEFAULT
 
@@ -141,6 +190,13 @@ data class LedgerViewOptions(
             append(" · ")
             append(validity.shortLabel)
         }
+        if (hidden != HiddenVisibility.HIDE_HIDDEN) {
+            append(" · ")
+            append(hidden.shortLabel)
+        }
+        if (hideNonContributing) {
+            append(" · 不含非收支")
+        }
     }
 
     fun withSelfTransfer(value: SelfTransferVisibility): LedgerViewOptions =
@@ -149,6 +205,13 @@ data class LedgerViewOptions(
     fun withRefund(value: RefundVisibility): LedgerViewOptions = copy(refund = value)
 
     fun withValidity(value: ValidityVisibility): LedgerViewOptions = copy(validity = value)
+
+    /** v0.15：设置手动隐藏交易的可见性。 */
+    fun withHidden(value: HiddenVisibility): LedgerViewOptions = copy(hidden = value)
+
+    /** v0.15：开关「隐藏不计入个人收支的交易」显示规则。 */
+    fun withHideNonContributing(value: Boolean): LedgerViewOptions =
+        copy(hideNonContributing = value)
 
     /**
      * 自适应切换：从 [HIDE] 再点一次互转 Chip 回到 [ALL]，[ONLY] 再点一次也回到 [ALL]。
@@ -163,6 +226,14 @@ data class LedgerViewOptions(
     fun toggleValidity(value: ValidityVisibility): LedgerViewOptions =
         copy(validity = if (validity == value) ValidityVisibility.SHOW_ALL else value)
 
+    /** v0.15：再点一次同一个 Chip 回到默认（排除已隐藏）。 */
+    fun toggleHidden(value: HiddenVisibility): LedgerViewOptions =
+        copy(hidden = if (hidden == value) HiddenVisibility.HIDE_HIDDEN else value)
+
+    /** v0.15：开关式切换「隐藏不计入个人收支的交易」。 */
+    fun toggleHideNonContributing(): LedgerViewOptions =
+        copy(hideNonContributing = !hideNonContributing)
+
     companion object {
         val DEFAULT = LedgerViewOptions()
 
@@ -173,6 +244,8 @@ data class LedgerViewOptions(
             legacyExcludeSelf: Boolean? = null,
             legacyExcludeRefund: Boolean? = null,
             validityId: String? = null,
+            hiddenId: String? = null,
+            hideNonContributing: Boolean = false,
         ): LedgerViewOptions {
             val self = SelfTransferVisibility.fromIdOrNull(selfTransferId)
                 ?: when (legacyExcludeSelf) {
@@ -190,6 +263,8 @@ data class LedgerViewOptions(
                 selfTransfer = self,
                 refund = refund,
                 validity = ValidityVisibility.fromIdOrDefault(validityId),
+                hidden = HiddenVisibility.fromIdOrDefault(hiddenId),
+                hideNonContributing = hideNonContributing,
             )
         }
     }

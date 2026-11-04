@@ -221,6 +221,36 @@ data class EventValidityEntity(
 )
 
 /**
+ * v0.15：用户在列表里「隐藏此交易」的状态（规格「列表可见性」）。
+ *
+ * 这是一个**纯展示**决定，与交易本身的事实完全解耦：
+ *
+ * - 不改 `normalized_events` 的任何字段（金额、方向、状态、商户、单号都不动）；
+ * - 不改 `event_validity`（有效性）、`event_transfers`（本人互转）、
+ *   `event_categories`（分类）、`event_links`（退款 / 跨来源关联）；
+ * - 不进入任何统计口径：收支汇总、分类统计、退款净额、历史重算都按隐藏前的数据计算，
+ *   否则「隐藏一条记录」就会悄悄改变账本金额；
+ * - 因此它只影响「账单列表显示哪些行」，可以用筛选随时找回。
+ *
+ * 为什么单独一张表而不是给 `normalized_events` 加列：重新导入同一份账单会按指纹复用
+ * 或重建事件行，而 `eventId` 对同一笔物理交易是稳定的（指纹去重），所以按 `eventId`
+ * 存一份状态，重新导入/升级解析规则后仍然能保留（规格第 8 条）。
+ */
+@Entity(
+    tableName = "event_display_flags",
+    indices = [Index(value = ["hidden"])],
+)
+data class EventDisplayFlagEntity(
+    @PrimaryKey val eventId: String,
+    /** `true` = 用户隐藏了这一行；`false` 行不会写入（删除即恢复显示）。 */
+    val hidden: Boolean = true,
+    /** 隐藏时间（毫秒），用于「只看隐藏」时按最近隐藏排序与撤销提示。 */
+    val hiddenAtEpochMs: Long = 0L,
+    /** 决定来源；目前只有人工（[DeterminationOrigin.MANUAL]），保留字段便于以后加规则。 */
+    val origin: String = DeterminationOrigin.MANUAL.name,
+)
+
+/**
  * 用户把一笔订单拆成多个用途/分类的金额项。
  * 原始事件金额永远保留在 normalized_events，拆分项只有在合计精确相等时才参与统计。
  */

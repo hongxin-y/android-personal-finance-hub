@@ -94,6 +94,7 @@ import com.relos.personalfinance.data.EditResult
 import com.relos.personalfinance.data.categoryLabelOf
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.TransactionCategory
+import com.relos.personalfinance.data.HiddenVisibility
 import com.relos.personalfinance.data.LedgerViewOptions
 import com.relos.personalfinance.data.RefundVisibility
 import com.relos.personalfinance.data.RefundBreakdown
@@ -453,6 +454,10 @@ internal fun TransactionsScreen(
                 // 与上面两行同源：只写单源状态，不再回调任何旧布尔。
                 onViewOptions(displayedOptions.withValidity(next))
             },
+            // v0.15：列表可见性只在这一页出现（统计页不提供入口：隐藏不改任何金额）。
+            onHidden = { next -> onViewOptions(displayedOptions.withHidden(next)) },
+            onHideNonContributing = { next -> onViewOptions(displayedOptions.withHideNonContributing(next)) },
+            hiddenCount = feed.hiddenCount,
             modifier = Modifier.padding(horizontal = 20.dp),
         )
         // ── 段 4：所有跳转/筛选条件都在明细页显式显示；尤其是从统计页点分类进入后，
@@ -873,6 +878,15 @@ internal fun VisibilityRulesRow(
     onRefund: (RefundVisibility) -> Unit,
     onValidity: (ValidityVisibility) -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * v0.15：列表可见性（手动隐藏 + 「隐藏不计入个人收支」显示规则）。
+     *
+     * 传 `null` 表示这一页不提供列表可见性入口（统计页传 null：隐藏只影响账单列表，
+     * 统计金额永远按全部数据算，把入口放在统计页只会让人以为「隐藏会改统计」）。
+     */
+    onHidden: ((HiddenVisibility) -> Unit)? = null,
+    onHideNonContributing: ((Boolean) -> Unit)? = null,
+    hiddenCount: Int = 0,
 ) {
     Column(
         modifier.fillMaxWidth(),
@@ -954,6 +968,77 @@ internal fun VisibilityRulesRow(
                 contentDescription = "只看被标为无效的交易",
                 onClick = { onValidity(ValidityVisibility.ONLY_INVALID) },
             )
+        }
+        // v0.15：列表可见性。与上面三行**不同**的是它只影响列表显示，不影响任何金额；
+        // 所以文案直接写「隐藏」而不是「排除」，避免用户以为隐藏会改统计。
+        //
+        // 默认收起：这两行是低频操作（大多数时候没有隐藏记录），常驻会把明细列表挤到
+        // 一屏都放不下一行交易。收起时按钮直接显示「已隐藏 N」与当前口径，仍然一眼可见。
+        if (onHidden != null) {
+            var hiddenRulesOpen by rememberSaveable { mutableStateOf(false) }
+            val hiddenSummary = buildString {
+                if (hiddenCount > 0) append("已隐藏 $hiddenCount")
+                if (options.hidden == HiddenVisibility.ONLY_HIDDEN) {
+                    if (isNotEmpty()) append(" · ")
+                    append("仅看隐藏")
+                }
+                if (options.hideNonContributing) {
+                    if (isNotEmpty()) append(" · ")
+                    append("已隐藏非收支")
+                }
+            }
+            TextButton(
+                onClick = { hiddenRulesOpen = !hiddenRulesOpen },
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                modifier = Modifier.testTag("view-hidden-rules-toggle"),
+            ) {
+                Text(
+                    text = "列表可见性" + (if (hiddenSummary.isEmpty()) "" else "（$hiddenSummary）") + if (hiddenRulesOpen) " ⌃" else " ⌄",
+                    fontSize = 12.sp,
+                )
+            }
+            AnimatedVisibility(visible = hiddenRulesOpen) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        RuleLabel("隐藏交易")
+                        RuleChip(
+                            label = "全部",
+                            selected = options.hidden == HiddenVisibility.SHOW_ALL,
+                            testTag = "view-hidden-all",
+                            contentDescription = "显示全部交易，包括已隐藏的",
+                            onClick = { onHidden(HiddenVisibility.SHOW_ALL) },
+                        )
+                        RuleChip(
+                            label = if (hiddenCount > 0) "排除 $hiddenCount" else "排除",
+                            selected = options.hidden == HiddenVisibility.HIDE_HIDDEN,
+                            testTag = "view-hidden-hide",
+                            contentDescription = "默认：不显示已隐藏的交易（不影响统计金额）",
+                            toggle = true,
+                            onClick = { onHidden(HiddenVisibility.HIDE_HIDDEN) },
+                        )
+                        RuleChip(
+                            label = "仅隐藏",
+                            selected = options.hidden == HiddenVisibility.ONLY_HIDDEN,
+                            testTag = "view-hidden-only",
+                            contentDescription = "只看已隐藏的交易，便于找回并恢复显示",
+                            onClick = { onHidden(HiddenVisibility.ONLY_HIDDEN) },
+                        )
+                    }
+                    if (onHideNonContributing != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            RuleLabel("非收支")
+                            RuleChip(
+                                label = "隐藏不计入个人收支的交易",
+                                selected = options.hideNonContributing,
+                                testTag = "view-non-contributing-toggle",
+                                contentDescription = "按当前统计口径隐藏不计入个人收支的交易（如信用还款、本金搬运）",
+                                toggle = true,
+                                onClick = { onHideNonContributing(!options.hideNonContributing) },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1214,6 +1299,12 @@ internal fun TransactionDetailsSheet(
     breakdown: RefundBreakdown? = null,
     /** v0.13.15：取消其中一条退款关联（多笔部分退款时逐笔撤，其余不受影响）。 */
     onCancelRefundPart: (String) -> Unit = {},
+    /** v0.15：这笔交易当前是否被手动隐藏（只影响账单列表显示）。 */
+    isHidden: Boolean = false,
+    /** v0.15：隐藏 / 恢复显示。null = 本页不提供入口。 */
+    onToggleHidden: (() -> Unit)? = null,
+    /** v0.15：撤销刚才那次隐藏 / 恢复（null = 当前没有可撤销的操作）。 */
+    onUndoHidden: (() -> Unit)? = null,
 ) {
     ProtoSheet(
         scope = ProtoSheetScope(onDismiss = onDismiss),
@@ -1325,6 +1416,28 @@ internal fun TransactionDetailsSheet(
                 }
             },
         )
+        // v0.15：列表可见性。刻意放在「有效性」之后、编辑之前，并写明「统计金额不变」：
+        // 隐藏是纯显示层的开关，与有效性/本人互转/分类/关联完全无关。
+        if (onToggleHidden != null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            DetailLine("列表可见性", if (isHidden) "已隐藏 · 账单列表默认不显示" else "正常显示")
+            Text(
+                "隐藏只影响账单列表的显示，统计金额、分类统计、退款净额与历史重算都不受影响；可随时在筛选里「只看隐藏」找回。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            PButtonSecondary(
+                onClick = onToggleHidden,
+                modifier = Modifier.fillMaxWidth().testTag("detail-toggle-hidden"),
+            ) {
+                Text(if (isHidden) "恢复显示" else "隐藏此交易")
+            }
+            if (onUndoHidden != null) {
+                PButtonQuiet(onClick = onUndoHidden, modifier = Modifier.testTag("detail-undo-hidden")) {
+                    Text("撤销刚才的隐藏操作")
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             PButtonSecondary(
                 onClick = onToggleInvalid,

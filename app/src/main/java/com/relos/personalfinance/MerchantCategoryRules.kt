@@ -57,8 +57,11 @@ object MerchantCategoryRules {
 
     /**
      * 记住「这个商户用这个分类」。`categoryId` 为空表示**撤销**这条记忆
-     * （用户在详情里把分类恢复成「账单 / 自动分类」时，同时也应该撤掉规则，
+     * （用户把该商户恢复成「账单 / 自动分类」时，同时也应该撤掉规则，
      * 否则下次导入又会把它改回去 —— 这正是最让人困惑的行为）。
+     *
+     * v0.16.2：调用方只在用户把「应用范围」选成「同商户全部交易」时才会调到这里；
+     * 单笔分类不写记忆（见 `MainViewModel.setCategoryId`）。
      */
     fun remember(preferences: SharedPreferences, merchant: String, categoryId: String?) {
         val key = normalize(merchant)
@@ -75,7 +78,7 @@ object MerchantCategoryRules {
 
     /** 设置页展示用的一句话说明。 */
     fun describe(rules: Map<String, String>): String = when (rules.size) {
-        0 -> "还没有记住任何商户分类：在账本里改一次某笔的分类，这个商户就会被记住。"
+        0 -> "还没有记住任何商户分类：改分类时把「应用范围」选成「同商户全部交易」，这个商户就会被记住。"
         1 -> "已记住 1 个商户的分类。"
         else -> "已记住 ${rules.size} 个商户的分类。"
     }

@@ -134,11 +134,13 @@ internal fun SettingsScreen(
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             // v0.13.29：用户要求「按商户记住规则，而且默认开启」。
+            // v0.16.2：只有把「应用范围」选成「同商户全部交易」时才记住，单笔修改不写规则。
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("按商户记住分类", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "改一笔的分类后，同一商户以后自动用这个分类；只补还没有手动分类的记录。",
+                        "在改分类时把「应用范围」选成「同商户全部交易」，这个商户才会被记住，" +
+                            "以后导入的新交易自动用这个分类；只改一笔不会记住。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -153,7 +155,7 @@ internal fun SettingsScreen(
                 if (merchantCategoryLearning) {
                     "已记住 $merchantCategoryRuleCount 个商户的分类。"
                 } else {
-                    "已关闭：改分类只影响这一笔，不会记住商户。已记住的 $merchantCategoryRuleCount 条仍保留。"
+                    "已关闭：选「同商户全部交易」只改现有记录，不会记住以后。已记住的 $merchantCategoryRuleCount 条仍保留。"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -1624,6 +1624,11 @@ internal fun CategoryPickerSheet(
     onSelectForCategoryCustom: ((String, String?) -> Unit)? = null,
     onCreateCustomCategory: ((String) -> CustomCategory?)? = null,
     /**
+     * v0.16.2：设置页的「按商户记住分类」总开关。
+     * 关闭时「同商户全部交易」仍然改现有记录，但不会写记忆 —— 文案要说清楚。
+     */
+    merchantLearningEnabled: Boolean = true,
+    /**
      * 审计 D-05：批量范围的影响面预览（笔数 / 跨月 / 已有手动分类数）。
      * 为空时对话框只说明范围，不编造数字。
      */
@@ -1709,6 +1714,8 @@ internal fun CategoryPickerSheet(
                 category = event.effectiveCategory.takeIf { it.isNotBlank() }?.let { categoryLabelOf(it, customCategories) },
                 enabledMerchant = onSelectForMerchant != null,
                 enabledCategory = onSelectForCategory != null,
+                rememberMerchantOnBulk = true,
+                merchantLearningEnabled = merchantLearningEnabled,
             )
         },
     ) {
@@ -1786,6 +1793,24 @@ internal fun CategoryPickerSheet(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("已选择「$selectedLabel」，将按「$scopeLabel」执行。")
+                    if (applyScope == "MERCHANT") {
+                        val restoring = pendingSelection.isNullOrEmpty()
+                        Text(
+                            when {
+                                !merchantLearningEnabled && restoring ->
+                                    "设置里的「按商户记住分类」已关闭：本次只把现有记录恢复成自动分类。"
+                                !merchantLearningEnabled ->
+                                    "设置里的「按商户记住分类」已关闭：本次只改现有记录，不会记住以后。"
+                                restoring ->
+                                    "同时会取消「${event.merchant.trim()}」的记住分类，以后导入不再自动套用。"
+                                else ->
+                                    "同时会记住「${event.merchant.trim()}」：以后导入的同商户交易自动用这个分类。"
+                            },
+                            Modifier.testTag("bulk-merchant-remember"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     val preview = bulkPreview
                     when {
                         bulkPreviewLoading -> Text("正在统计影响面…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1829,11 +1854,26 @@ internal fun EditScopeSelector(
     category: String?,
     enabledMerchant: Boolean,
     enabledCategory: Boolean,
+    /**
+     * v0.16.2：分类弹窗专用 —— 选「同商户全部交易」等于勾选「应用到所有商户」，
+     * 会把这个商户记进「按商户记住分类」，以后导入自动套用。别的弹窗传 false。
+     */
+    rememberMerchantOnBulk: Boolean = false,
+    /** 「按商户记住分类」总开关；关闭时只改现有记录，不写记忆。 */
+    merchantLearningEnabled: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val options = buildList {
         add("CURRENT" to "仅当前交易")
-        if (enabledMerchant && merchant != null) add("MERCHANT" to "同商户全部交易 · $merchant")
+        if (enabledMerchant && merchant != null) {
+            add(
+                "MERCHANT" to if (rememberMerchantOnBulk) {
+                    "同商户全部交易 · $merchant（以后自动套用）"
+                } else {
+                    "同商户全部交易 · $merchant"
+                },
+            )
+        }
         if (enabledCategory && category != null) add("CATEGORY" to "当前分类全部交易 · $category")
     }
     val label = options.firstOrNull { it.first == scope }?.second ?: options.first().second
@@ -1862,8 +1902,16 @@ internal fun EditScopeSelector(
             }
         }
         Text(
-            if (scope == "CURRENT") "默认只修改当前交易；批量范围会在选择分类后再次确认。"
-            else "批量操作仅作用于上述范围，原始金额与账单记录保持不变。",
+            when {
+                scope == "CURRENT" && rememberMerchantOnBulk ->
+                    "只改这一笔：不记住商户，也不动同商户的其它记录和以后导入。"
+                scope == "CURRENT" -> "默认只修改当前交易；批量范围会在选择分类后再次确认。"
+                scope == "MERCHANT" && rememberMerchantOnBulk && merchantLearningEnabled ->
+                    "会记住这个商户：本次同商户记录一起改，以后导入的新交易也自动套用（可在设置里关掉）。"
+                scope == "MERCHANT" && rememberMerchantOnBulk ->
+                    "只改现有记录：设置里的「按商户记住分类」已关闭，以后导入不会自动套用。"
+                else -> "批量操作仅作用于上述范围，原始金额与账单记录保持不变。"
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

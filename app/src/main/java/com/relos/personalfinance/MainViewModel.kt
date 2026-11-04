@@ -546,7 +546,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * v0.13.29：按商户记住分类（默认开启）。
      *
-     * 用户改一笔的分类 → 这条被记住 → 以后导入的同一商户自动落到同一分类。
+     * v0.16.2 修正触发条件：**只有把「应用范围」选成「同商户全部交易」时**才记住这条规则，
+     * 以后导入的同一商户自动落到同一分类；「仅当前交易」只改那一笔，绝不写规则
+     * （用户原话：勾选了应用到所有商户才会记住，没勾选就不）。
      * 开关与规则条数都暴露给设置页，避免「它背着我做了什么」。
      */
     private val _merchantCategoryLearning = MutableStateFlow(
@@ -2389,12 +2391,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 transactionsFor(mode).setCategoryId(eventId, categoryId)
-                val learnedMerchant = rememberMerchantCategory(mode, eventId, categoryId)
-                val base = if (categoryId == null) "已恢复账单 / 自动分类" else "已归类为${categoryLabelOf(categoryId, _customCategories.value)}"
-                val message = when {
-                    learnedMerchant == null -> base
-                    else -> "$base · 已记住「$learnedMerchant」以后都用这个分类（可在设置里关掉）"
-                }
+                // v0.16.2：单笔分类**不**写商户规则，也不回填同商户的其它记录。
+                // 只有用户把「应用范围」选成「同商户全部交易」时才记住（见 setCategoryForMerchantId）——
+                // 否则「只改这一笔」会悄悄改掉同商户旧记录和以后所有导入，用户根本看不出来。
+                val message = if (categoryId == null) "已恢复账单 / 自动分类" else "已归类为${categoryLabelOf(categoryId, _customCategories.value)}"
                 if (demoMode.value == mode) _state.value = _state.value.copy(notice = message)
                 markEditSuccess(message)
             } catch (cancelled: CancellationException) {
@@ -2414,21 +2414,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * v0.13.29：把这次分类记成「商户 → 分类」规则，并补给该商户还没分类的旧记录。
+     * v0.16.2：把「商户 → 分类」写进记忆。**只由「同商户全部交易」这个范围调用。**
      *
-     * 返回被记住的商户名（用于界面提示）；未开启、没有商户名、或本次是「恢复自动分类」时返回 null。
+     * 用户的原话是「勾选了应用到所有商户才会记住未来的转账自动分类，没勾选就不」：
+     * 单笔修改（[setCategoryId]）绝不写规则；只有用户明确把「应用范围」选成同商户全部交易，
+     * 才记住，以后导入的同商户记录才会自动落到这个分类。
+     *
+     * `categoryId` 为空表示**撤销**这条记忆 —— 否则用户把该商户恢复成自动分类后，
+     * 下次导入又被旧规则改回去。
+     *
+     * @return 是否真的写入了记忆（总开关关闭时返回 false，界面据此说明「以后不会自动套用」）。
      */
-    private suspend fun rememberMerchantCategory(mode: Boolean, eventId: String, categoryId: String?): String? {
-        if (!_merchantCategoryLearning.value) return null
-        val merchant = daoFor(mode).eventById(eventId)?.merchant?.trim().orEmpty()
-        if (merchant.isEmpty()) return null
+    private fun rememberMerchantCategory(merchant: String, categoryId: String?): Boolean {
+        if (!_merchantCategoryLearning.value) return false
         MerchantCategoryRules.remember(merchantCategoryPreferences, merchant, categoryId)
         _merchantCategoryRuleCount.value = MerchantCategoryRules.load(merchantCategoryPreferences).size
-        if (categoryId != null) {
-            // 只补「还没有手动分类」的记录；已经逐笔改过的行不动。
-            runCatching { transactionsFor(mode).applyMerchantCategoryRule(merchant, categoryId) }
-        }
-        return merchant
+        return true
     }
 
     /** v0.13.29：导入完成后把已记住的商户规则补给新记录（只补没有手动分类的行）。 */
@@ -2450,7 +2451,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 transactionsFor(mode).setCategoryForMerchantId(exactMerchant, categoryId)
-                val message = if (categoryId == null) "已恢复商户「$exactMerchant」全部记录的自动分类" else "已将分类应用到商户「$exactMerchant」的全部记录"
+                // v0.16.2：只有这个范围才写「商户 → 分类」记忆（用户勾选「同商户全部交易」= 应用到所有商户）。
+                val remembered = rememberMerchantCategory(exactMerchant, categoryId)
+                val base = if (categoryId == null) "已恢复商户「$exactMerchant」全部记录的自动分类" else "已将分类应用到商户「$exactMerchant」的全部记录"
+                val message = when {
+                    categoryId == null -> if (remembered) "$base · 已取消「$exactMerchant」的记住分类" else base
+                    remembered -> "$base · 已记住「$exactMerchant」以后都用这个分类"
+                    else -> "$base · 「按商户记住分类」已关闭，以后不会自动套用"
+                }
                 if (demoMode.value == mode) _state.value = _state.value.copy(notice = message)
                 markEditSuccess(message)
             } catch (cancelled: CancellationException) {

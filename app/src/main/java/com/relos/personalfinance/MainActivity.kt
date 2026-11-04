@@ -603,6 +603,7 @@ private fun FinanceHubApp(
             onBulkPreview = { scope ->
                 vm.categoryBulkPreview(scope, event.merchant, event.effectiveCategory)
             },
+            merchantLearningEnabled = merchantCategoryLearning,
             editResult = transactionEdit,
         )
         LaunchedEffect(transactionEdit) {

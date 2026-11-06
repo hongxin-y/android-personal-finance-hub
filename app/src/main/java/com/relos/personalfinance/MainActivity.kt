@@ -202,6 +202,7 @@ private fun FinanceHubApp(
     // 从交易详情跳去规则页时记住原交易，返回时把详情原样打开（规格 §B5）。
     var catalogReturnEvent by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
     var maintenanceOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var alipayExportGuideOpen by remember(state.demoMode) { mutableStateOf(false) }
     var ledgerWorkbenchOpen by remember(state.demoMode) { mutableStateOf(false) }
     val maintenanceLog by vm.maintenanceLog.collectAsStateWithLifecycle()
     val fxPanel = rawFxPanel?.takeIf { it.demoMode == state.demoMode }
@@ -470,7 +471,11 @@ private fun FinanceHubApp(
                             folderPicker.launch(null)
                         },
                         onOpenAlipay = {
-                            when (AlipayBillExportLauncher.launch(context)) {
+                            val result = AlipayBillExportLauncher.launch(context)
+                            if (result != AlipayBillExportLauncher.Result.NOT_INSTALLED) {
+                                alipayExportGuideOpen = true
+                            }
+                            when (result) {
                                 AlipayBillExportLauncher.Result.BILL_PAGE_OPENED -> snackbarScope.launch {
                                     snackbar.showSnackbar("已打开支付宝账单页；请在支付宝选择“开具交易流水证明”并发送到邮箱")
                                 }
@@ -694,6 +699,9 @@ private fun FinanceHubApp(
             onDismiss = vm::dismissBatchImportDelete,
         )
     }
+    if (alipayExportGuideOpen) {
+        AlipayExportGuideDialog(onDismiss = { alipayExportGuideOpen = false })
+    }
     if (maintenanceOpen) {
         MaintenanceSheet(
             state = state,
@@ -905,9 +913,9 @@ private fun ImportTab(    state: MainUiState,
                     onClick = onOpenAlipay,
                     enabled = !state.busy && state.preview == null && !state.demoMode,
                     modifier = Modifier.fillMaxWidth().testTag("import-alipay-open-bill"),
-                ) { Text("打开支付宝账单并导出") }
+                ) { Text("打开支付宝并开具账单") }
                 Text(
-                    "会跳转到支付宝账单页。时间范围、邮箱和支付验证需在支付宝内确认；返回后在本页选择收到的 CSV 文件导入。",
+                    "会跳转到支付宝账单页，并保留开具流水证明的步骤提示。时间范围、邮箱和支付验证需在支付宝内确认；返回后在本页选择收到的 CSV 文件导入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-alipay-export-help"),
@@ -970,6 +978,28 @@ private fun ImportTab(    state: MainUiState,
         // 前三个搬进「设置」，演示模式直接删除。
         Spacer(Modifier.height(12.dp))
     }
+}
+
+@Composable
+internal fun AlipayExportGuideDialog(
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("支付宝开具账单") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("支付宝没有向第三方 App 开放直接提交流水证明的接口，以下步骤需要在支付宝内确认：")
+                Text("1. 在账单页点击右上角“…”")
+                Text("2. 选择“开具交易流水证明”")
+                Text("3. 选择“用于个人对账（Excel）”并点击申请")
+                Text("4. 选择时间范围；有选项时勾选交易对手和商品说明")
+                Text("5. 填写邮箱并完成身份/支付验证")
+                Text("邮件收到 CSV 或 ZIP 后，回到本 App 选择文件导入。")
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("知道了") } },
+    )
 }
 
 /**

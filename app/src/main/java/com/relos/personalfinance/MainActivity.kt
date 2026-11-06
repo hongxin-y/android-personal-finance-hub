@@ -53,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -73,6 +74,7 @@ import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.importer.ImportPreview
 import com.relos.personalfinance.importer.ImportDeleteMode
 import com.relos.personalfinance.importer.ImportDeletePreview
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -213,6 +215,7 @@ private fun FinanceHubApp(
     val sameTransactions = if (rawSameTransactions.demoMode == state.demoMode) rawSameTransactions
         else SameTransactionFeed(demoMode = state.demoMode)
     val snackbar = remember { SnackbarHostState() }
+    val snackbarScope = rememberCoroutineScope()
     val context = LocalContext.current
     var pickerProvider by rememberSaveable { mutableStateOf<ProviderKey?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -465,6 +468,19 @@ private fun FinanceHubApp(
                         onPickFolder = { provider ->
                             folderPickerProvider = provider
                             folderPicker.launch(null)
+                        },
+                        onOpenAlipay = {
+                            when (AlipayBillExportLauncher.launch(context)) {
+                                AlipayBillExportLauncher.Result.BILL_PAGE_OPENED -> snackbarScope.launch {
+                                    snackbar.showSnackbar("已打开支付宝账单页；请在支付宝选择“开具交易流水证明”并发送到邮箱")
+                                }
+                                AlipayBillExportLauncher.Result.APP_OPENED -> snackbarScope.launch {
+                                    snackbar.showSnackbar("已打开支付宝，请进入“我的 → 账单”开始导出")
+                                }
+                                AlipayBillExportLauncher.Result.NOT_INSTALLED -> snackbarScope.launch {
+                                    snackbar.showSnackbar("未检测到支付宝，请先安装支付宝后再试")
+                                }
+                            }
                         },
                         onManageImports = {
                             vm.startHistorySelection()
@@ -857,6 +873,7 @@ private fun ImportTab(    state: MainUiState,
     bulk: BulkImportSession? = null,
     folderPick: FolderPickState? = null,
     onPickFile: (ProviderKey) -> Unit,
+    onOpenAlipay: () -> Unit,
     onPickFiles: (ProviderKey) -> Unit = {},
     onPickFolder: (ProviderKey) -> Unit = {},
     onManageImports: () -> Unit = {},
@@ -883,6 +900,19 @@ private fun ImportTab(    state: MainUiState,
                 onClick = { onPickFile(state.provider) }, modifier = Modifier.fillMaxWidth(),
                 enabled = !state.busy && state.preview == null && !state.demoMode,
             ) { Text(if (state.demoMode) "退出演示后可导入个人账单" else "选择 ${state.provider.label} 账单文件") }
+            if (state.provider == ProviderKey.ALIPAY) {
+                PButtonSecondary(
+                    onClick = onOpenAlipay,
+                    enabled = !state.busy && state.preview == null && !state.demoMode,
+                    modifier = Modifier.fillMaxWidth().testTag("import-alipay-open-bill"),
+                ) { Text("打开支付宝账单并导出") }
+                Text(
+                    "会跳转到支付宝账单页。时间范围、邮箱和支付验证需在支付宝内确认；返回后在本页选择收到的 CSV 文件导入。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("import-alipay-export-help"),
+                )
+            }
             // v0.13.25：多选账单文件。
             //
             // 有些 ROM 的文件选择器根本不给多选（长按进了多选、点第二个第一个就跳掉），

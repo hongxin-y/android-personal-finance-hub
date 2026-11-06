@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -182,6 +183,16 @@ class AppNavigationTest {
     private fun assertLedgerSeeded() {
         val count = runBlocking { FinanceDatabase.get(compose.activity.applicationContext).dao().eventCount() }
         assertTrue("样例应已导入主库，实际 $count 笔", count > 0)
+    }
+
+    @Test
+    fun alipayImportOffersAnAssistedExportEntry() {
+        val vm = ViewModelProvider(compose.activity)[MainViewModel::class.java]
+        compose.runOnIdle { vm.selectTab(FinanceTab.IMPORT) }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("import-alipay-open-bill").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithTag("import-alipay-export-help").assertIsDisplayed()
     }
 
     private companion object {

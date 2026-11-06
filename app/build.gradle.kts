@@ -52,6 +52,13 @@ android {
         buildConfig = true
     }
 
+    packaging {
+        resources {
+            excludes += "/META-INF/NOTICE.md"
+            excludes += "/META-INF/LICENSE.md"
+        }
+    }
+
     testOptions {
         unitTests {
             // Robolectric 需要真实 Android 资源与 SQLite（本机无真机/模拟器）。

@@ -1,0 +1,230 @@
+package com.relos.personalfinance
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.relos.personalfinance.data.EmailAccountDraft
+import com.relos.personalfinance.data.EmailAccountEntity
+import com.relos.personalfinance.data.EmailProviderPresets
+import com.relos.personalfinance.data.EmailVerificationStatus
+
+@Composable
+internal fun EmailAccountsCard(
+    accounts: List<EmailAccountEntity>,
+    busy: Boolean,
+    notice: String?,
+    onAdd: () -> Unit,
+    onResendVerification: (String) -> Unit,
+    onCheckVerification: (String) -> Unit,
+    onSyncNow: () -> Unit,
+    onSetEnabled: (String, Boolean) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    ContentCard {
+        Text("邮箱账单", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "绑定多个邮箱后，App 会在设备上用 IMAP/SMTP 检查账单邮件。应用专用密码只保存在本机安全存储，已有账单不会因解绑邮箱而删除。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (accounts.isEmpty()) {
+            Text("还没有绑定邮箱。", style = MaterialTheme.typography.bodyMedium)
+        }
+        accounts.forEach { account ->
+            EmailAccountRow(
+                account = account,
+                busy = busy,
+                onResendVerification = { onResendVerification(account.accountId) },
+                onCheckVerification = { onCheckVerification(account.accountId) },
+                onSetEnabled = { enabled -> onSetEnabled(account.accountId, enabled) },
+                onDelete = { onDelete(account.accountId) },
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            PButtonPrimary(onClick = onAdd, enabled = !busy, modifier = Modifier.weight(1f)) {
+                Text("绑定邮箱")
+            }
+            PButtonSecondary(onClick = onSyncNow, enabled = !busy && accounts.any { it.verificationStatus == EmailVerificationStatus.VERIFIED.name }) {
+                Text("立即检查")
+            }
+        }
+        notice?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun EmailAccountRow(
+    account: EmailAccountEntity,
+    busy: Boolean,
+    onResendVerification: () -> Unit,
+    onCheckVerification: () -> Unit,
+    onSetEnabled: (Boolean) -> Unit,
+    onDelete: () -> Unit,
+) {
+    var deleteConfirmOpen by rememberSaveable(account.accountId) { mutableStateOf(false) }
+    val verified = account.verificationStatus == EmailVerificationStatus.VERIFIED.name
+    val statusLabel = when (account.verificationStatus) {
+        EmailVerificationStatus.VERIFIED.name -> "已验证"
+        EmailVerificationStatus.PENDING.name -> "待验证"
+        else -> "配置有误"
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f)) {
+                Text(account.email, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "${account.provider} · $statusLabel" + (if (account.enabled) " · 自动监控" else " · 已暂停"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (verified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = account.enabled, onCheckedChange = onSetEnabled, enabled = !busy && verified)
+        }
+        if (!verified) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onCheckVerification, enabled = !busy) { Text("检查验证邮件") }
+                TextButton(onClick = onResendVerification, enabled = !busy) { Text("重新发送") }
+            }
+        }
+        TextButton(onClick = { deleteConfirmOpen = true }, enabled = !busy) { Text("解绑邮箱") }
+        if (account.lastSyncError != null) {
+            Text(account.lastSyncError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
+    if (deleteConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { deleteConfirmOpen = false },
+            title = { Text("解绑 ${account.email}？") },
+            text = { Text("只会删除邮箱连接和本机凭证，已经导入的账单、交易和分类全部保留。") },
+            confirmButton = {
+                TextButton(onClick = { deleteConfirmOpen = false; onDelete() }) { Text("解绑") }
+            },
+            dismissButton = { TextButton(onClick = { deleteConfirmOpen = false }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+internal fun EmailAccountEditorDialog(
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (EmailAccountDraft) -> Unit,
+) {
+    var email by rememberSaveable { mutableStateOf("") }
+    var displayName by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var imapHost by rememberSaveable { mutableStateOf("") }
+    var imapPort by rememberSaveable { mutableStateOf("993") }
+    var imapSsl by rememberSaveable { mutableStateOf(true) }
+    var smtpHost by rememberSaveable { mutableStateOf("") }
+    var smtpPort by rememberSaveable { mutableStateOf("465") }
+    var smtpSsl by rememberSaveable { mutableStateOf(true) }
+    var smtpStartTls by rememberSaveable { mutableStateOf(false) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("绑定邮箱") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "需要填写邮箱应用专用密码，不要填写网页登录密码。保存后 App 会向该邮箱发送验证邮件，并通过 IMAP 检查邮件是否收到。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(email, { email = it }, label = { Text("邮箱地址") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(displayName, { displayName = it }, label = { Text("显示名称（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    password,
+                    { password = it },
+                    label = { Text("应用专用密码") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    onClick = {
+                        val preset = EmailProviderPresets.forAddress(email)
+                        imapHost = preset.imapHost
+                        imapPort = preset.imapPort.toString()
+                        imapSsl = preset.imapSsl
+                        smtpHost = preset.smtpHost
+                        smtpPort = preset.smtpPort.toString()
+                        smtpSsl = preset.smtpSsl
+                        smtpStartTls = preset.smtpStartTls
+                    },
+                    enabled = email.contains("@"),
+                ) { Text("按邮箱域名填充服务器") }
+                TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "收起服务器设置" else "自定义服务器设置") }
+                if (advanced) {
+                    OutlinedTextField(imapHost, { imapHost = it }, label = { Text("IMAP 服务器") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(imapPort, { imapPort = it.filter(Char::isDigit) }, label = { Text("IMAP 端口") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = imapSsl, onCheckedChange = { imapSsl = it })
+                        Text("IMAP 使用 SSL")
+                    }
+                    OutlinedTextField(smtpHost, { smtpHost = it }, label = { Text("SMTP 服务器") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(smtpPort, { smtpPort = it.filter(Char::isDigit) }, label = { Text("SMTP 端口") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = smtpSsl, onCheckedChange = { smtpSsl = it })
+                        Text("SMTP 使用 SSL")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = smtpStartTls, onCheckedChange = { smtpStartTls = it })
+                        Text("SMTP 使用 STARTTLS")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onSave(
+                        EmailAccountDraft(
+                            email = email,
+                            displayName = displayName,
+                            password = password,
+                            imapHost = imapHost,
+                            imapPort = imapPort.toIntOrNull() ?: 993,
+                            imapSsl = imapSsl,
+                            smtpHost = smtpHost,
+                            smtpPort = smtpPort.toIntOrNull() ?: 465,
+                            smtpSsl = smtpSsl,
+                            smtpStartTls = smtpStartTls,
+                        ),
+                    )
+                    onDismiss()
+                },
+                enabled = !busy && email.contains("@") && password.isNotBlank() && imapHost.isNotBlank() && smtpHost.isNotBlank(),
+            ) { Text("发送验证邮件") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") } },
+    )
+}

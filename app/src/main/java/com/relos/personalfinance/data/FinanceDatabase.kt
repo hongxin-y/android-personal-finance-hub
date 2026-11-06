@@ -29,6 +29,36 @@ interface FinanceDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertProvider(provider: ProviderEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertEmailAccount(account: EmailAccountEntity)
+
+    @Update
+    suspend fun updateEmailAccount(account: EmailAccountEntity)
+
+    @Query("SELECT * FROM email_accounts ORDER BY createdAtEpochMs ASC, accountId ASC")
+    fun emailAccountsFlow(): Flow<List<EmailAccountEntity>>
+
+    @Query("SELECT * FROM email_accounts ORDER BY createdAtEpochMs ASC, accountId ASC")
+    suspend fun emailAccountsOnce(): List<EmailAccountEntity>
+
+    @Query("SELECT * FROM email_accounts WHERE accountId = :accountId")
+    suspend fun emailAccount(accountId: String): EmailAccountEntity?
+
+    @Query("SELECT COUNT(*) FROM email_accounts WHERE verificationStatus = 'VERIFIED' AND enabled = 1")
+    fun verifiedEmailAccountCountFlow(): Flow<Int>
+
+    @Query("DELETE FROM email_accounts WHERE accountId = :accountId")
+    suspend fun deleteEmailAccount(accountId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEmailAttachmentImport(record: EmailAttachmentImportEntity): Long
+
+    @Query("SELECT * FROM email_attachment_imports WHERE attachmentSha256 = :sha256 LIMIT 1")
+    suspend fun emailAttachmentBySha(sha256: String): EmailAttachmentImportEntity?
+
+    @Query("SELECT * FROM email_attachment_imports WHERE accountId = :accountId ORDER BY receivedAtEpochMs DESC LIMIT :limit")
+    suspend fun emailAttachmentImports(accountId: String, limit: Int = 100): List<EmailAttachmentImportEntity>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAccount(account: AccountEntity)
 
@@ -1436,8 +1466,10 @@ interface FinanceDao {
         DuplicateSourceDecisionEntity::class,
         HistoricalReanalysisRunEntity::class,
         EventDisplayFlagEntity::class,
+        EmailAccountEntity::class,
+        EmailAttachmentImportEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -1456,7 +1488,7 @@ abstract class FinanceDatabase : RoomDatabase() {
 
         fun open(context: Context, databaseName: String): FinanceDatabase =
             Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                 .build()
 
         /**
@@ -1477,7 +1509,7 @@ abstract class FinanceDatabase : RoomDatabase() {
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                 .allowMainThreadQueries()
                 .build()
     }
@@ -1858,6 +1890,51 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_event_display_flags_nativeKey` " +
                 "ON `event_display_flags` (`nativeKey`)",
+        )
+    }
+}
+
+/**
+ * 13 -> 14：邮箱账户与附件去重审计。
+ *
+ * 只增加元数据表；邮箱密码/应用专用密码由 Android Keystore 保存，
+ * 迁移不会触碰任何既有账单、交易、关联或分类。
+ */
+val MIGRATION_13_14 = object : Migration(13, 14) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `email_accounts` (" +
+                "`accountId` TEXT NOT NULL, `email` TEXT NOT NULL, `displayName` TEXT NOT NULL, " +
+                "`provider` TEXT NOT NULL, `username` TEXT NOT NULL, " +
+                "`imapHost` TEXT NOT NULL, `imapPort` INTEGER NOT NULL, `imapSsl` INTEGER NOT NULL, " +
+                "`smtpHost` TEXT NOT NULL, `smtpPort` INTEGER NOT NULL, `smtpSsl` INTEGER NOT NULL, " +
+                "`smtpStartTls` INTEGER NOT NULL, `secretAlias` TEXT NOT NULL, " +
+                "`verificationStatus` TEXT NOT NULL, `verificationCodeHash` TEXT, " +
+                "`verificationRequestedAtEpochMs` INTEGER, `verifiedAtEpochMs` INTEGER, " +
+                "`enabled` INTEGER NOT NULL, `lastSyncAtEpochMs` INTEGER, `lastSyncError` TEXT, " +
+                "`createdAtEpochMs` INTEGER NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`accountId`))",
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_email_accounts_email` " +
+                "ON `email_accounts` (`email`)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `email_attachment_imports` (" +
+                "`accountId` TEXT NOT NULL, `messageKey` TEXT NOT NULL, " +
+                "`attachmentSha256` TEXT NOT NULL, `attachmentName` TEXT NOT NULL, " +
+                "`subject` TEXT NOT NULL, `receivedAtEpochMs` INTEGER NOT NULL, " +
+                "`status` TEXT NOT NULL, `attemptId` TEXT, `errorMessage` TEXT, " +
+                "`createdAtEpochMs` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`accountId`, `messageKey`, `attachmentSha256`))",
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_email_attachment_imports_attachmentSha256` " +
+                "ON `email_attachment_imports` (`attachmentSha256`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_email_attachment_imports_accountId_receivedAtEpochMs` " +
+                "ON `email_attachment_imports` (`accountId`, `receivedAtEpochMs`)",
         )
     }
 }

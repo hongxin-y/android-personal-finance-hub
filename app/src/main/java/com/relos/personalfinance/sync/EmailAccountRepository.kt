@@ -1,0 +1,278 @@
+package com.relos.personalfinance.sync
+
+import com.relos.personalfinance.data.EmailAccountDraft
+import com.relos.personalfinance.data.EmailAccountEntity
+import com.relos.personalfinance.data.EmailAttachmentImportEntity
+import com.relos.personalfinance.data.EmailProviderPresets
+import com.relos.personalfinance.data.EmailVerificationStatus
+import com.relos.personalfinance.data.FinanceDatabase
+import com.relos.personalfinance.data.ProviderKey
+import com.relos.personalfinance.importer.ConfirmOutcome
+import com.relos.personalfinance.importer.ImportRepository
+import com.relos.personalfinance.importer.PrepareOutcome
+import com.relos.personalfinance.importer.StatementInput
+import com.relos.personalfinance.importer.StatementParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.UUID
+
+data class EmailSyncSummary(
+    val checkedAccounts: Int,
+    val importedAttachments: Int,
+    val skippedAttachments: Int,
+    val failedAttachments: Int,
+    val errors: List<String> = emptyList(),
+)
+
+/** 本地邮箱账户、验证和附件同步的业务层。 */
+class EmailAccountRepository(
+    private val database: FinanceDatabase,
+    private val sourceDirectory: File,
+    private val secretStore: EmailSecretStore,
+    private val mailClient: EmailMailClient = EmailMailClient(),
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val dao get() = database.dao()
+    private val importRepository = ImportRepository(database, sourceDirectory, clock)
+
+    fun accountsFlow(): Flow<List<EmailAccountEntity>> = dao.emailAccountsFlow()
+
+    suspend fun addAndSendVerification(draft: EmailAccountDraft): Result<String> = withContext(Dispatchers.IO) {
+        val email = draft.email.trim().lowercase()
+        require(email.contains('@') && email.substringAfter('@').contains('.')) { "请输入有效邮箱地址" }
+        require(draft.password.isNotBlank()) { "请输入邮箱应用专用密码" }
+        require(draft.imapHost.isNotBlank() && draft.smtpHost.isNotBlank()) { "请填写 IMAP 和 SMTP 服务器" }
+        val id = UUID.randomUUID().toString()
+        val secretAlias = "email:$id"
+        val now = clock()
+        val account = EmailAccountEntity(
+            accountId = id,
+            email = email,
+            displayName = draft.displayName.trim().ifBlank { email.substringBefore('@') },
+            provider = EmailProviderPresets.forAddress(email).provider,
+            username = email,
+            imapHost = draft.imapHost.trim(),
+            imapPort = draft.imapPort,
+            imapSsl = draft.imapSsl,
+            smtpHost = draft.smtpHost.trim(),
+            smtpPort = draft.smtpPort,
+            smtpSsl = draft.smtpSsl,
+            smtpStartTls = draft.smtpStartTls,
+            secretAlias = secretAlias,
+            verificationStatus = EmailVerificationStatus.PENDING.name,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+        )
+        secretStore.put(secretAlias, draft.password)
+        try {
+            dao.insertEmailAccount(account)
+            sendVerificationInternal(account)
+            Result.success(id)
+        } catch (error: Throwable) {
+            runCatching { dao.deleteEmailAccount(id) }
+            secretStore.delete(secretAlias)
+            Result.failure(IllegalStateException(toUserMessage(error), error))
+        }
+    }
+
+    suspend fun resendVerification(accountId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val account = dao.emailAccount(accountId) ?: return@withContext Result.failure(IllegalArgumentException("邮箱不存在"))
+        runCatching { sendVerificationInternal(account) }
+            .fold(
+                onSuccess = { Result.success(Unit) },
+                onFailure = { Result.failure(IllegalStateException(toUserMessage(it), it)) },
+            )
+    }
+
+    suspend fun checkVerification(accountId: String): Result<Boolean> = withContext(Dispatchers.IO) {
+        val account = dao.emailAccount(accountId) ?: return@withContext Result.failure(IllegalArgumentException("邮箱不存在"))
+        val password = secretStore.get(account.secretAlias)
+            ?: return@withContext Result.failure(IllegalStateException("邮箱凭证已失效，请重新绑定"))
+        val code = secretStore.get(verificationAlias(account.secretAlias))
+            ?: return@withContext Result.failure(IllegalStateException("没有待验证的验证码，请重新发送验证邮件"))
+        try {
+            val requestedAt = account.verificationRequestedAtEpochMs ?: 0L
+            val found = mailClient.hasVerificationMessage(account, password, code, requestedAt)
+            if (found) {
+                dao.updateEmailAccount(
+                    account.copy(
+                        verificationStatus = EmailVerificationStatus.VERIFIED.name,
+                        verificationCodeHash = null,
+                        verifiedAtEpochMs = clock(),
+                        lastSyncError = null,
+                        updatedAtEpochMs = clock(),
+                    ),
+                )
+                secretStore.delete(verificationAlias(account.secretAlias))
+            }
+            Result.success(found)
+        } catch (error: Throwable) {
+            dao.updateEmailAccount(account.copy(lastSyncError = toUserMessage(error), updatedAtEpochMs = clock()))
+            Result.failure(IllegalStateException(toUserMessage(error), error))
+        }
+    }
+
+    suspend fun delete(accountId: String): Boolean = withContext(Dispatchers.IO) {
+        val account = dao.emailAccount(accountId) ?: return@withContext false
+        val deleted = dao.deleteEmailAccount(accountId) > 0
+        if (deleted) {
+            secretStore.delete(account.secretAlias)
+            secretStore.delete(verificationAlias(account.secretAlias))
+        }
+        deleted
+    }
+
+    suspend fun setEnabled(accountId: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        dao.emailAccount(accountId)?.let { dao.updateEmailAccount(it.copy(enabled = enabled, updatedAtEpochMs = clock())) }
+    }
+
+    suspend fun syncAll(): EmailSyncSummary = withContext(Dispatchers.IO) {
+        val accounts = dao.emailAccountsOnce().filter {
+            it.enabled && it.verificationStatus == EmailVerificationStatus.VERIFIED.name
+        }
+        var imported = 0
+        var skipped = 0
+        var failed = 0
+        val errors = mutableListOf<String>()
+        accounts.forEach { account ->
+            try {
+                val result = syncAccount(account)
+                imported += result.first
+                skipped += result.second
+                failed += result.third
+            } catch (error: Throwable) {
+                val message = toUserMessage(error)
+                errors += "${account.email}：$message"
+                failed++
+                dao.updateEmailAccount(account.copy(lastSyncAtEpochMs = clock(), lastSyncError = message, updatedAtEpochMs = clock()))
+            }
+        }
+        EmailSyncSummary(accounts.size, imported, skipped, failed, errors)
+    }
+
+    private suspend fun sendVerificationInternal(account: EmailAccountEntity) {
+        val password = secretStore.get(account.secretAlias) ?: error("邮箱凭证已失效，请重新绑定")
+        val code = randomCode()
+        val requestedAt = clock()
+        secretStore.put(verificationAlias(account.secretAlias), code)
+        try {
+            mailClient.sendVerification(account, password, code)
+            dao.updateEmailAccount(
+                account.copy(
+                    verificationStatus = EmailVerificationStatus.PENDING.name,
+                    verificationCodeHash = sha256(code),
+                    verificationRequestedAtEpochMs = requestedAt,
+                    lastSyncError = null,
+                    updatedAtEpochMs = clock(),
+                ),
+            )
+        } catch (error: Throwable) {
+            secretStore.delete(verificationAlias(account.secretAlias))
+            dao.updateEmailAccount(
+                account.copy(
+                    verificationStatus = EmailVerificationStatus.ERROR.name,
+                    lastSyncError = toUserMessage(error),
+                    updatedAtEpochMs = clock(),
+                ),
+            )
+            throw error
+        }
+    }
+
+    private suspend fun syncAccount(account: EmailAccountEntity): Triple<Int, Int, Int> {
+        val password = secretStore.get(account.secretAlias) ?: error("邮箱凭证已失效，请重新绑定")
+        val attachments = mailClient.fetchBillAttachments(account, password, account.lastSyncAtEpochMs)
+        var imported = 0
+        var skipped = 0
+        var failed = 0
+        attachments.forEach { attachment ->
+            val sha = StatementParser.sha256(attachment.bytes)
+            if (dao.emailAttachmentBySha(sha) != null) {
+                skipped++
+                return@forEach
+            }
+            val outcome = importRepository.prepare(
+                ProviderKey.ALIPAY,
+                StatementInput(attachment.fileName, attachment.bytes, attachment.mimeType),
+            )
+            val record = when (outcome) {
+                is PrepareOutcome.Ready -> {
+                    val confirm = importRepository.confirm(outcome.preview.attemptId)
+                    when (confirm) {
+                        is ConfirmOutcome.Committed, is ConfirmOutcome.AlreadyCommitted -> {
+                            imported++
+                            EmailAttachmentImportEntity(
+                                accountId = account.accountId,
+                                messageKey = attachment.messageKey,
+                                attachmentSha256 = sha,
+                                attachmentName = attachment.fileName,
+                                subject = attachment.subject,
+                                receivedAtEpochMs = attachment.receivedAtEpochMs,
+                                status = "IMPORTED",
+                                attemptId = outcome.preview.attemptId,
+                                createdAtEpochMs = clock(),
+                            )
+                        }
+                        is ConfirmOutcome.Failed -> {
+                            failed++
+                            EmailAttachmentImportEntity(
+                                accountId = account.accountId,
+                                messageKey = attachment.messageKey,
+                                attachmentSha256 = sha,
+                                attachmentName = attachment.fileName,
+                                subject = attachment.subject,
+                                receivedAtEpochMs = attachment.receivedAtEpochMs,
+                                status = "FAILED",
+                                attemptId = outcome.preview.attemptId,
+                                errorMessage = confirm.message,
+                                createdAtEpochMs = clock(),
+                            )
+                        }
+                    }
+                }
+                is PrepareOutcome.Failed -> {
+                    failed++
+                    EmailAttachmentImportEntity(
+                        accountId = account.accountId,
+                        messageKey = attachment.messageKey,
+                        attachmentSha256 = sha,
+                        attachmentName = attachment.fileName,
+                        subject = attachment.subject,
+                        receivedAtEpochMs = attachment.receivedAtEpochMs,
+                        status = "FAILED",
+                        attemptId = outcome.attemptId,
+                        errorMessage = outcome.message,
+                        createdAtEpochMs = clock(),
+                    )
+                }
+            }
+            dao.insertEmailAttachmentImport(record)
+        }
+        dao.updateEmailAccount(account.copy(lastSyncAtEpochMs = clock(), lastSyncError = null, updatedAtEpochMs = clock()))
+        return Triple(imported, skipped, failed)
+    }
+
+    private fun randomCode(): String = (100000 + SecureRandom().nextInt(900000)).toString()
+
+    private fun verificationAlias(secretAlias: String): String = "$secretAlias:verification"
+
+    private fun sha256(value: String): String = sha256(value.toByteArray())
+
+    private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
+        .digest(bytes)
+        .joinToString("") { "%02x".format(it) }
+
+    private fun toUserMessage(error: Throwable): String {
+        val text = error.message.orEmpty().lowercase()
+        return when {
+            "authentication" in text || "password" in text || "login" in text -> "邮箱认证失败，请确认应用专用密码和服务器设置"
+            "timeout" in text || "timed out" in text -> "连接邮箱超时，请检查网络和服务器地址"
+            "unknownhost" in text || "no such host" in text -> "找不到邮箱服务器，请检查 IMAP/SMTP 地址"
+            else -> error.message?.takeIf { it.isNotBlank() } ?: "邮箱操作失败，请检查配置"
+        }
+    }
+}

@@ -73,6 +73,8 @@ import com.relos.personalfinance.data.AmountSplitPart
 import com.relos.personalfinance.data.AmountSplitRules
 import com.relos.personalfinance.data.CategoryBulkPreview
 import com.relos.personalfinance.data.EditResult
+import com.relos.personalfinance.data.EmailAccountDraft
+import com.relos.personalfinance.data.EmailAccountEntity
 import com.relos.personalfinance.forex.FxContribution
 import com.relos.personalfinance.forex.FxConversionResult
 import com.relos.personalfinance.forex.FxGroupAmount
@@ -87,6 +89,9 @@ import com.relos.personalfinance.importer.PrepareOutcome
 import com.relos.personalfinance.importer.SafStatementReader
 import com.relos.personalfinance.importer.StatementInput
 import com.relos.personalfinance.importer.StatementReadException
+import com.relos.personalfinance.sync.EmailAccountRepository
+import com.relos.personalfinance.sync.EmailSecretStore
+import com.relos.personalfinance.sync.EmailSyncScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -337,6 +342,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         database = mainDatabase,
         sourceDirectory = File(application.filesDir, "source_documents"),
     )
+    private val emailRepository = EmailAccountRepository(
+        database = mainDatabase,
+        sourceDirectory = File(application.filesDir, "source_documents"),
+        secretStore = EmailSecretStore(application),
+    )
+    val emailAccounts: StateFlow<List<EmailAccountEntity>> = emailRepository.accountsFlow()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val _emailBusy = MutableStateFlow(false)
+    val emailBusy: StateFlow<Boolean> = _emailBusy.asStateFlow()
+    private val _emailNotice = MutableStateFlow<String?>(null)
+    val emailNotice: StateFlow<String?> = _emailNotice.asStateFlow()
     private val safReader = SafStatementReader(application.contentResolver)
     private val mainTransactions = TransactionRepository(mainDatabase)
     private val mainReconciliation = ReconciliationRepository(mainDatabase)
@@ -563,6 +579,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setMerchantCategoryLearning(enabled: Boolean) {
         MerchantCategoryRules.setLearningEnabled(merchantCategoryPreferences, enabled)
         _merchantCategoryLearning.value = enabled
+    }
+
+    fun clearEmailNotice() {
+        _emailNotice.value = null
+    }
+
+    fun addEmailAccount(draft: EmailAccountDraft) {
+        viewModelScope.launch {
+            _emailBusy.value = true
+            val result = runCatching { emailRepository.addAndSendVerification(draft) }.getOrElse { Result.failure(it) }
+            _emailBusy.value = false
+            _emailNotice.value = result.fold(
+                onSuccess = { "验证邮件已发送到 ${draft.email}，请稍后点击“检查验证邮件”。" },
+                onFailure = { it.message ?: "邮箱绑定失败" },
+            )
+            if (result.isSuccess) EmailSyncScheduler.schedule(appContext)
+        }
+    }
+
+    fun resendEmailVerification(accountId: String) {
+        viewModelScope.launch {
+            _emailBusy.value = true
+            val account = emailAccounts.value.firstOrNull { it.accountId == accountId }
+            val result = runCatching { emailRepository.resendVerification(accountId) }.getOrElse { Result.failure(it) }
+            _emailBusy.value = false
+            _emailNotice.value = result.fold(
+                onSuccess = { "验证邮件已重新发送到 ${account?.email ?: "邮箱"}。" },
+                onFailure = { it.message ?: "发送验证邮件失败" },
+            )
+        }
+    }
+
+    fun checkEmailVerification(accountId: String) {
+        viewModelScope.launch {
+            _emailBusy.value = true
+            val result = runCatching { emailRepository.checkVerification(accountId) }.getOrElse { Result.failure(it) }
+            _emailBusy.value = false
+            _emailNotice.value = result.fold(
+                onSuccess = { verified -> if (verified) "邮箱验证成功，之后会自动监控账单附件。" else "还没找到验证邮件，请稍后再检查。" },
+                onFailure = { it.message ?: "检查验证邮件失败" },
+            )
+        }
+    }
+
+    fun setEmailEnabled(accountId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            emailRepository.setEnabled(accountId, enabled)
+            _emailNotice.value = if (enabled) "已恢复自动监控。" else "已暂停该邮箱的自动监控。"
+        }
+    }
+
+    fun deleteEmailAccount(accountId: String) {
+        viewModelScope.launch {
+            _emailBusy.value = true
+            val deleted = runCatching { emailRepository.delete(accountId) }.getOrDefault(false)
+            _emailBusy.value = false
+            _emailNotice.value = if (deleted) "邮箱已解绑，已有账单和交易不会删除。" else "邮箱不存在或已解绑。"
+        }
+    }
+
+    fun syncEmailNow() {
+        viewModelScope.launch {
+            _emailBusy.value = true
+            val summary = runCatching { emailRepository.syncAll() }
+            _emailBusy.value = false
+            _emailNotice.value = summary.fold(
+                onSuccess = {
+                    "已检查 ${it.checkedAccounts} 个邮箱：导入 ${it.importedAttachments} 个附件，跳过 ${it.skippedAttachments} 个重复附件" +
+                        if (it.failedAttachments > 0) "，失败 ${it.failedAttachments} 个" else "。"
+                },
+                onFailure = { it.message ?: "邮箱同步失败" },
+            )
+            EmailSyncScheduler.schedule(appContext)
+        }
     }
 
     private val autoRuleUndo = ArrayDeque<List<AutoRule>>()

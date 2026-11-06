@@ -1,0 +1,200 @@
+package com.relos.personalfinance.sync
+
+import com.relos.personalfinance.data.EmailAccountEntity
+import java.util.Date
+import java.util.Properties
+import javax.mail.BodyPart
+import javax.mail.Folder
+import javax.mail.Message
+import javax.mail.Multipart
+import javax.mail.Part
+import javax.mail.Session
+import javax.mail.Store
+import javax.mail.Transport
+import javax.mail.internet.InternetAddress
+import javax.mail.internet.MimeMessage
+import javax.mail.search.ReceivedDateTerm
+import javax.mail.search.SearchTerm
+
+data class DownloadedEmailAttachment(
+    val messageKey: String,
+    val subject: String,
+    val receivedAtEpochMs: Long,
+    val fileName: String,
+    val mimeType: String?,
+    val bytes: ByteArray,
+)
+
+/**
+ * 只负责邮件协议和 MIME 附件读取，不知道 Room、账本或 Compose。
+ * 所有连接均使用 TLS；异常向上抛给同步层转换成脱敏的用户提示。
+ */
+class EmailMailClient {
+    fun sendVerification(account: EmailAccountEntity, password: String, code: String) {
+        val props = Properties().apply {
+            put("mail.smtp.auth", "true")
+            put("mail.smtp.connectiontimeout", CONNECT_TIMEOUT_MS.toString())
+            put("mail.smtp.timeout", CONNECT_TIMEOUT_MS.toString())
+            put("mail.smtp.writetimeout", CONNECT_TIMEOUT_MS.toString())
+            if (account.smtpSsl) {
+                put("mail.smtp.ssl.enable", "true")
+                put("mail.smtps.ssl.enable", "true")
+                put("mail.smtp.ssl.checkserveridentity", "true")
+                put("mail.smtps.ssl.checkserveridentity", "true")
+            }
+            if (account.smtpStartTls) {
+                put("mail.smtp.starttls.enable", "true")
+                put("mail.smtp.starttls.required", "true")
+            }
+        }
+        val session = Session.getInstance(props)
+        val message = MimeMessage(session).apply {
+            setFrom(InternetAddress(account.email, account.displayName, Charsets.UTF_8.name()))
+            setRecipients(Message.RecipientType.TO, InternetAddress.parse(account.email, false))
+            subject = "个人记账 App 邮箱验证 [$code]"
+            setText(
+                "这是个人记账 App 的邮箱验证邮件。验证码：$code\n" +
+                    "如果不是你发起的操作，请忽略本邮件。",
+                Charsets.UTF_8.name(),
+            )
+        }
+        val protocol = if (account.smtpSsl) "smtps" else "smtp"
+        val transport = session.getTransport(protocol)
+        try {
+            transport.connect(account.smtpHost, account.smtpPort, account.username, password)
+            transport.sendMessage(message, message.allRecipients)
+        } finally {
+            runCatching { transport.close() }
+        }
+    }
+
+    /** 验证邮件已经实际回到目标邮箱后才返回 true。 */
+    fun hasVerificationMessage(
+        account: EmailAccountEntity,
+        password: String,
+        code: String,
+        requestedAtEpochMs: Long,
+    ): Boolean {
+        val store = openStore(account, password)
+        return try {
+            val inbox = store.getFolder("INBOX")
+            inbox.open(Folder.READ_ONLY)
+            try {
+                val since = Date((requestedAtEpochMs - VERIFICATION_GRACE_MS).coerceAtLeast(0))
+                val messages = inbox.search(ReceivedDateTerm(ReceivedDateTerm.GT, since))
+                messages.reversed().take(MAX_SEARCH_MESSAGES).any { message ->
+                    message.subject.orEmpty().contains("个人记账 App 邮箱验证") &&
+                        message.subject.orEmpty().contains(code)
+                }
+            } finally {
+                runCatching { inbox.close(false) }
+            }
+        } finally {
+            runCatching { store.close() }
+        }
+    }
+
+    fun fetchBillAttachments(
+        account: EmailAccountEntity,
+        password: String,
+        sinceEpochMs: Long?,
+    ): List<DownloadedEmailAttachment> {
+        val store = openStore(account, password)
+        return try {
+            val inbox = store.getFolder("INBOX")
+            inbox.open(Folder.READ_ONLY)
+            try {
+                val since = Date(((sinceEpochMs ?: (System.currentTimeMillis() - FIRST_SYNC_LOOKBACK_MS)) - 1).coerceAtLeast(0))
+                val messages = inbox.search(ReceivedDateTerm(ReceivedDateTerm.GT, since))
+                    .reversed()
+                    .take(MAX_SYNC_MESSAGES)
+                messages.flatMap { message ->
+                    val subject = message.subject.orEmpty()
+                    val receivedAt = message.receivedDate?.time ?: System.currentTimeMillis()
+                    if (!isBillCandidate(message, subject)) return@flatMap emptyList()
+                    val messageKey = message.getHeader("Message-ID")?.firstOrNull()?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "${receivedAt}:${message.messageNumber}"
+                    val result = mutableListOf<DownloadedEmailAttachment>()
+                    collectAttachments(message, result, messageKey, subject, receivedAt)
+                    result
+                }
+            } finally {
+                runCatching { inbox.close(false) }
+            }
+        } finally {
+            runCatching { store.close() }
+        }
+    }
+
+    private fun openStore(account: EmailAccountEntity, password: String): Store {
+        val protocol = if (account.imapSsl) "imaps" else "imap"
+        val props = Properties().apply {
+            put("mail.$protocol.connectiontimeout", CONNECT_TIMEOUT_MS.toString())
+            put("mail.$protocol.timeout", CONNECT_TIMEOUT_MS.toString())
+            put("mail.$protocol.writetimeout", CONNECT_TIMEOUT_MS.toString())
+            if (account.imapSsl) {
+                put("mail.$protocol.ssl.enable", "true")
+                put("mail.$protocol.ssl.checkserveridentity", "true")
+            } else {
+                put("mail.imap.starttls.enable", "true")
+                put("mail.imap.starttls.required", "true")
+            }
+        }
+        val session = Session.getInstance(props)
+        return session.getStore(protocol).also {
+            it.connect(account.imapHost, account.imapPort, account.username, password)
+        }
+    }
+
+    private fun isBillCandidate(message: Message, subject: String): Boolean {
+        val from = message.from?.joinToString(" ").orEmpty()
+        val text = "$subject $from".lowercase()
+        return BILL_KEYWORDS.any { text.contains(it) }
+    }
+
+    private fun collectAttachments(
+        part: Part,
+        output: MutableList<DownloadedEmailAttachment>,
+        messageKey: String,
+        subject: String,
+        receivedAt: Long,
+    ) {
+        if (part.isMimeType("multipart/*")) {
+            val multipart = part.content as? Multipart ?: return
+            for (index in 0 until multipart.count) {
+                collectAttachments(multipart.getBodyPart(index), output, messageKey, subject, receivedAt)
+            }
+            return
+        }
+        val fileName = PartFileName.resolve(part.fileName) ?: return
+        if (fileName.substringAfterLast('.', "").lowercase() !in BILL_EXTENSIONS) return
+        val bytes = runCatching { part.inputStream.use { it.readBytes() } }.getOrNull() ?: return
+        if (bytes.isEmpty() || bytes.size > MAX_ATTACHMENT_BYTES) return
+        output += DownloadedEmailAttachment(
+            messageKey = messageKey,
+            subject = subject,
+            receivedAtEpochMs = receivedAt,
+            fileName = fileName,
+            mimeType = part.contentType?.substringBefore(';')?.trim(),
+            bytes = bytes,
+        )
+    }
+
+    private object PartFileName {
+        fun resolve(raw: String?): String? = raw?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 20_000
+        const val VERIFICATION_GRACE_MS = 5 * 60 * 1000L
+        const val FIRST_SYNC_LOOKBACK_MS = 90L * 24 * 60 * 60 * 1000
+        const val MAX_SEARCH_MESSAGES = 100
+        const val MAX_SYNC_MESSAGES = 200
+        const val MAX_ATTACHMENT_BYTES = 25L * 1024 * 1024
+        val BILL_EXTENSIONS = setOf("csv", "tsv", "xlsx", "pdf", "zip")
+        val BILL_KEYWORDS = listOf(
+            "支付宝", "微信", "账单", "流水", "交易", "alipay", "wechat", "statement", "transaction",
+        )
+    }
+}

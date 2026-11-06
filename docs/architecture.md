@@ -90,7 +90,7 @@ IBKR       ✓ 官方报表覆盖 2026-01-01..2026-10-25，已核对
 - 文件导入使用 `ACTION_OPEN_DOCUMENT`/分享接收 `content://` URI，复制到 App 私有原始目录并计算 SHA-256。
 - 招商银行若提供官方 OAuth/SDK/深链：由 App 发起官方授权界面，接收授权回调；不在自有 UI 中采集网银密码。若产品要求服务端 AppSecret/私钥，明确降级为文件导入。
 - 不申请 `MANAGE_EXTERNAL_STORAGE`；不读取其他 App 私有目录。
-- 若未来实现邮箱附件导入，使用 OAuth/系统账户授权，令牌由用户撤销；不保存邮箱明文密码，也不把 IMAP 作为 MVP 前置依赖。
+- v0.16.5 已提供设备端 IMAP/SMTP 邮箱附件导入：应用专用密码由 Android Keystore 加密保存，Room 只存连接元数据和同步审计；WorkManager 只做尽力同步。Gmail/Outlook OAuth 仍作为后续方案，不把 OAuth 客户端密钥或网页登录密码写进 APK。
 
 ## 安全
 

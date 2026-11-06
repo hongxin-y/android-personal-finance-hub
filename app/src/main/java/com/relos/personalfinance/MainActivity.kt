@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relos.personalfinance.data.EditResult
+import com.relos.personalfinance.data.EmailVerificationStatus
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.InvalidTransactionDecision
@@ -128,6 +129,9 @@ private fun FinanceHubApp(
     vm: MainViewModel = viewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val emailAccounts by vm.emailAccounts.collectAsStateWithLifecycle()
+    val emailBusy by vm.emailBusy.collectAsStateWithLifecycle()
+    val emailNotice by vm.emailNotice.collectAsStateWithLifecycle()
     val snapshot by vm.ledger.collectAsStateWithLifecycle()
     val refundDiagnosis by vm.refundDiagnosis.collectAsStateWithLifecycle()
     // v0.15：最近一次隐藏 / 恢复显示，用于在详情页给出「撤销刚才的隐藏操作」。
@@ -203,6 +207,9 @@ private fun FinanceHubApp(
     var catalogReturnEvent by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
     var maintenanceOpen by remember(state.demoMode) { mutableStateOf(false) }
     var alipayExportGuideOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var emailEditorOpen by rememberSaveable { mutableStateOf(false) }
+    var emailSetupPromptOpen by rememberSaveable { mutableStateOf(false) }
+    var emailSetupPromptDismissed by rememberSaveable { mutableStateOf(false) }
     var ledgerWorkbenchOpen by remember(state.demoMode) { mutableStateOf(false) }
     val maintenanceLog by vm.maintenanceLog.collectAsStateWithLifecycle()
     val fxPanel = rawFxPanel?.takeIf { it.demoMode == state.demoMode }
@@ -218,6 +225,10 @@ private fun FinanceHubApp(
     val snackbar = remember { SnackbarHostState() }
     val snackbarScope = rememberCoroutineScope()
     val context = LocalContext.current
+    val hasVerifiedEmail = emailAccounts.any { it.verificationStatus == EmailVerificationStatus.VERIFIED.name }
+    LaunchedEffect(hasVerifiedEmail) {
+        if (!hasVerifiedEmail && !emailSetupPromptDismissed) emailSetupPromptOpen = true
+    }
     var pickerProvider by rememberSaveable { mutableStateOf<ProviderKey?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -542,6 +553,15 @@ private fun FinanceHubApp(
                         onExportSourceProvenance = vm::exportSourceProvenanceDiagnostics,
                     // 规格 §4.2：导出结果在设置页直接可看/可复制，用户不必去找文件。
                     provenanceExport = provenanceExport,
+                         emailAccounts = emailAccounts,
+                         emailBusy = emailBusy,
+                         emailNotice = emailNotice,
+                         onOpenEmailEditor = { emailEditorOpen = true },
+                         onResendEmailVerification = vm::resendEmailVerification,
+                         onCheckEmailVerification = vm::checkEmailVerification,
+                         onSyncEmailNow = vm::syncEmailNow,
+                         onSetEmailEnabled = vm::setEmailEnabled,
+                         onDeleteEmailAccount = vm::deleteEmailAccount,
                     )
                     }
                 }
@@ -700,7 +720,49 @@ private fun FinanceHubApp(
         )
     }
     if (alipayExportGuideOpen) {
-        AlipayExportGuideDialog(onDismiss = { alipayExportGuideOpen = false })
+        AlipayExportGuideDialog(
+            onDismiss = { alipayExportGuideOpen = false },
+            onOpenEmailSettings = {
+                alipayExportGuideOpen = false
+                vm.selectTab(FinanceTab.SETTINGS)
+                emailEditorOpen = true
+            },
+        )
+    }
+    if (emailSetupPromptOpen) {
+        AlertDialog(
+            onDismissRequest = {
+                emailSetupPromptOpen = false
+                emailSetupPromptDismissed = true
+            },
+            title = { Text("配置账单邮箱") },
+            text = {
+                Text(
+                    "绑定邮箱后，App 可以监控支付宝或微信发来的账单附件并自动导入。" +
+                        "首次绑定需要应用专用密码，已有本地文件导入不受影响。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    emailSetupPromptOpen = false
+                    emailSetupPromptDismissed = true
+                    emailEditorOpen = true
+                }) { Text("现在配置") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    emailSetupPromptOpen = false
+                    emailSetupPromptDismissed = true
+                }) { Text("稍后设置") }
+            },
+        )
+    }
+    if (emailEditorOpen) {
+        EmailAccountEditorDialog(
+            busy = emailBusy,
+            onDismiss = { emailEditorOpen = false },
+            onSave = vm::addEmailAccount,
+        )
     }
     if (maintenanceOpen) {
         MaintenanceSheet(
@@ -915,7 +977,7 @@ private fun ImportTab(    state: MainUiState,
                     modifier = Modifier.fillMaxWidth().testTag("import-alipay-open-bill"),
                 ) { Text("打开支付宝并开具账单") }
                 Text(
-                    "会跳转到支付宝账单页，并保留开具流水证明的步骤提示。时间范围、邮箱和支付验证需在支付宝内确认；返回后在本页选择收到的 CSV 文件导入。",
+                    "会跳转到支付宝账单页，并保留开具流水证明的步骤提示。时间范围、邮箱和支付验证需在支付宝内确认；可在设置页配置收件邮箱自动监控，或返回后在本页选择文件导入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-alipay-export-help"),
@@ -983,6 +1045,7 @@ private fun ImportTab(    state: MainUiState,
 @Composable
 internal fun AlipayExportGuideDialog(
     onDismiss: () -> Unit,
+    onOpenEmailSettings: () -> Unit = {},
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -995,10 +1058,15 @@ internal fun AlipayExportGuideDialog(
                 Text("3. 选择“用于个人对账（Excel）”并点击申请")
                 Text("4. 选择时间范围；有选项时勾选交易对手和商品说明")
                 Text("5. 填写邮箱并完成身份/支付验证")
-                Text("邮件收到 CSV 或 ZIP 后，回到本 App 选择文件导入。")
+                Text("邮件收到 CSV 或 ZIP 后，可由已验证邮箱自动监控导入，也可以回到本 App 手动选择文件。")
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("知道了") } },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onOpenEmailSettings) { Text("配置收件邮箱") }
+                TextButton(onClick = onDismiss) { Text("知道了") }
+            }
+        },
     )
 }
 

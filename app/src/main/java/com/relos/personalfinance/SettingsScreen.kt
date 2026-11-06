@@ -31,6 +31,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.DefaultLedgerRules
+import com.relos.personalfinance.data.EmailAccountEntity
 import com.relos.personalfinance.data.LedgerOverview
 import com.relos.personalfinance.data.RefundDataAudit
 import com.relos.personalfinance.data.RefundRowDiagnosis
@@ -78,6 +79,15 @@ internal fun SettingsScreen(
     onExportSourceProvenance: () -> Unit,
     /** 规格 §4.2：最近一次只读诊断导出的可查看结果（null = 本次还没导出）。 */
     provenanceExport: ProvenanceExport? = null,
+    emailAccounts: List<EmailAccountEntity> = emptyList(),
+    emailBusy: Boolean = false,
+    emailNotice: String? = null,
+    onOpenEmailEditor: () -> Unit = {},
+    onResendEmailVerification: (String) -> Unit = {},
+    onCheckEmailVerification: (String) -> Unit = {},
+    onSyncEmailNow: () -> Unit = {},
+    onSetEmailEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteEmailAccount: (String) -> Unit = {},
 ) {
     var diagnosisQuery by rememberSaveable { mutableStateOf("") }
     Column(
@@ -111,6 +121,18 @@ internal fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+
+        EmailAccountsCard(
+            accounts = emailAccounts,
+            busy = emailBusy,
+            notice = emailNotice,
+            onAdd = onOpenEmailEditor,
+            onResendVerification = onResendEmailVerification,
+            onCheckVerification = onCheckEmailVerification,
+            onSyncNow = onSyncEmailNow,
+            onSetEnabled = onSetEmailEnabled,
+            onDelete = onDeleteEmailAccount,
+        )
 
         SettingsCard {
             Text("账本口径", style = MaterialTheme.typography.titleMedium)

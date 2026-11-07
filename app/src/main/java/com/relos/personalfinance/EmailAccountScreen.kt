@@ -8,8 +8,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -22,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,7 +49,21 @@ internal fun EmailAccountsCard(
     onDelete: (String) -> Unit,
 ) {
     ContentCard {
-        Text("邮箱账单", style = MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f)) {
+                Text("邮箱账单", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (accounts.isEmpty()) "尚未添加邮箱" else "已添加 ${accounts.size} 个邮箱",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                "本机监控",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         Text(
             "绑定多个邮箱后，App 会在设备上用 IMAP/SMTP 检查账单邮件。应用专用密码只保存在本机安全存储，已有账单不会因解绑邮箱而删除。",
             style = MaterialTheme.typography.bodySmall,
@@ -53,7 +72,7 @@ internal fun EmailAccountsCard(
         if (accounts.isEmpty()) {
             Text("还没有绑定邮箱。", style = MaterialTheme.typography.bodyMedium)
         }
-        accounts.forEach { account ->
+        accounts.forEachIndexed { index, account ->
             EmailAccountRow(
                 account = account,
                 busy = busy,
@@ -63,14 +82,19 @@ internal fun EmailAccountsCard(
                 onSetEnabled = { enabled -> onSetEnabled(account.accountId, enabled) },
                 onDelete = { onDelete(account.accountId) },
             )
+            if (index < accounts.lastIndex) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            PButtonPrimary(onClick = onAdd, enabled = !busy, modifier = Modifier.weight(1f)) {
-                Text("绑定邮箱")
-            }
-            PButtonSecondary(onClick = onSyncNow, enabled = !busy && accounts.any { it.verificationStatus == EmailVerificationStatus.VERIFIED.name }) {
-                Text("立即检查")
-            }
+        PButtonPrimary(onClick = onAdd, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            Text("添加更多邮箱")
+        }
+        PButtonSecondary(
+            onClick = onSyncNow,
+            enabled = !busy && accounts.any { it.verificationStatus == EmailVerificationStatus.VERIFIED.name },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("检查所有已验证邮箱")
         }
         notice?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -96,39 +120,72 @@ private fun EmailAccountRow(
         EmailVerificationStatus.PENDING.name -> "待验证"
         else -> "配置有误"
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f)) {
-                Text(account.email, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f)),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(
+            Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text(account.email, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        account.provider,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Text(
-                    "${account.provider} · $statusLabel" + (if (account.enabled) " · 自动监控" else " · 已暂停"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (verified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    statusLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (verified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 )
             }
-            Switch(checked = account.enabled, onCheckedChange = onSetEnabled, enabled = !busy && verified)
-        }
-        if (!verified) {
-            OutlinedTextField(
-                value = verificationCode,
-                onValueChange = { verificationCode = it.filter(Char::isDigit).take(6) },
-                label = { Text("邮件中的 6 位验证码") },
-                singleLine = true,
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(
+            if (verified) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("自动监控", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            if (account.enabled) "已开启，收到账单附件后自动检查" else "已暂停，不会读取这个邮箱",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = account.enabled, onCheckedChange = onSetEnabled, enabled = !busy)
+                }
+            } else {
+                Text(
+                    "验证码已发送到这个邮箱，填写后完成绑定。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = verificationCode,
+                    onValueChange = { verificationCode = it.filter(Char::isDigit).take(6) },
+                    label = { Text("邮件中的 6 位验证码") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                PButtonPrimary(
                     onClick = { onVerifyCode(account.accountId, verificationCode) },
                     enabled = !busy && verificationCode.length == 6,
+                    modifier = Modifier.fillMaxWidth(),
                 ) { Text("确认验证码") }
-                TextButton(onClick = onCheckVerification, enabled = !busy) { Text("检查验证邮件") }
-                TextButton(onClick = onResendVerification, enabled = !busy) { Text("重新发送") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onCheckVerification, enabled = !busy, modifier = Modifier.weight(1f)) { Text("自动检查") }
+                    TextButton(onClick = onResendVerification, enabled = !busy, modifier = Modifier.weight(1f)) { Text("重新发送") }
+                }
             }
-        }
-        TextButton(onClick = { deleteConfirmOpen = true }, enabled = !busy) { Text("解绑邮箱") }
-        if (account.lastSyncError != null) {
-            Text(account.lastSyncError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { deleteConfirmOpen = true }, enabled = !busy) { Text("解绑邮箱") }
+            if (account.lastSyncError != null) {
+                Text(account.lastSyncError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
         }
     }
     if (deleteConfirmOpen) {
@@ -164,7 +221,7 @@ internal fun EmailAccountEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("绑定邮箱") },
+        title = { Text("添加邮箱") },
         text = {
             Column(
                 Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),

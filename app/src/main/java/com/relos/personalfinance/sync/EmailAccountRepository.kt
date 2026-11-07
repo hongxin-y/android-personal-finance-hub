@@ -44,7 +44,8 @@ class EmailAccountRepository(
     suspend fun addAndSendVerification(draft: EmailAccountDraft): Result<String> = withContext(Dispatchers.IO) {
         val email = draft.email.trim().lowercase()
         require(email.contains('@') && email.substringAfter('@').contains('.')) { "请输入有效邮箱地址" }
-        require(draft.password.isNotBlank()) { "请输入邮箱应用专用密码" }
+        val password = draft.password.trim()
+        require(password.isNotBlank()) { "请输入邮箱应用专用密码" }
         require(draft.imapHost.isNotBlank() && draft.smtpHost.isNotBlank()) { "请填写 IMAP 和 SMTP 服务器" }
         val id = UUID.randomUUID().toString()
         val secretAlias = "email:$id"
@@ -67,7 +68,7 @@ class EmailAccountRepository(
             createdAtEpochMs = now,
             updatedAtEpochMs = now,
         )
-        secretStore.put(secretAlias, draft.password)
+        secretStore.put(secretAlias, password)
         try {
             dao.insertEmailAccount(account)
             sendVerificationInternal(account)
@@ -124,6 +125,17 @@ class EmailAccountRepository(
         val expected = account.verificationCodeHash
             ?: return@withContext Result.failure(IllegalStateException("没有待验证的验证码，请重新发送验证邮件"))
         if (sha256(normalized) != expected) return@withContext Result.success(false)
+        val password = secretStore.get(account.secretAlias)
+            ?: return@withContext Result.failure(IllegalStateException("邮箱凭证已失效，请重新绑定"))
+        try {
+            mailClient.testImapConnection(account, password)
+        } catch (error: Throwable) {
+            val message = toUserMessage(error)
+            dao.updateEmailAccount(account.copy(lastSyncError = message, updatedAtEpochMs = clock()))
+            return@withContext Result.failure(
+                IllegalStateException("验证码正确，但 $message。请确认已开启 IMAP 服务并使用客户端授权码。", error),
+            )
+        }
         val now = clock()
         dao.updateEmailAccount(
             account.copy(
@@ -170,7 +182,8 @@ class EmailAccountRepository(
                 val message = toUserMessage(error)
                 errors += "${account.email}：$message"
                 failed++
-                dao.updateEmailAccount(account.copy(lastSyncAtEpochMs = clock(), lastSyncError = message, updatedAtEpochMs = clock()))
+                // 连接失败时不要推进游标，否则修复凭证后新一轮同步会跳过此前未读的账单。
+                dao.updateEmailAccount(account.copy(lastSyncError = message, updatedAtEpochMs = clock()))
             }
         }
         EmailSyncSummary(accounts.size, imported, skipped, failed, errors)
@@ -213,7 +226,8 @@ class EmailAccountRepository(
         var failed = 0
         attachments.forEach { attachment ->
             val sha = StatementParser.sha256(attachment.bytes)
-            if (dao.emailAttachmentBySha(sha) != null) {
+            val existing = dao.emailAttachmentBySha(sha)
+            if (existing?.status == "IMPORTED") {
                 skipped++
                 return@forEach
             }
@@ -272,9 +286,17 @@ class EmailAccountRepository(
                     )
                 }
             }
-            dao.insertEmailAttachmentImport(record)
+            if (existing == null) {
+                dao.insertEmailAttachmentImport(record)
+            } else {
+                // 失败记录允许重试；成功记录在上面直接跳过，避免重复入账。
+                dao.updateEmailAttachmentImport(record)
+            }
         }
-        dao.updateEmailAccount(account.copy(lastSyncAtEpochMs = clock(), lastSyncError = null, updatedAtEpochMs = clock()))
+        // 解析失败的附件保留在本次同步窗口内，下一次检查可以重试；全部成功后再推进游标。
+        val nextSyncAt = if (failed == 0) clock() else account.lastSyncAtEpochMs
+        val syncError = if (failed > 0) "有 $failed 个邮件附件导入失败，已保留待下次重试" else null
+        dao.updateEmailAccount(account.copy(lastSyncAtEpochMs = nextSyncAt, lastSyncError = syncError, updatedAtEpochMs = clock()))
         return Triple(imported, skipped, failed)
     }
 
@@ -291,6 +313,7 @@ class EmailAccountRepository(
     private fun toUserMessage(error: Throwable): String {
         val text = error.message.orEmpty().lowercase()
         return when {
+            "imap authentication" in text || "imap auth" in text -> "IMAP 认证失败，请确认已开启 IMAP 服务，并填写客户端授权码"
             "authentication" in text || "password" in text || "login" in text -> "邮箱认证失败，请确认应用专用密码和服务器设置"
             "timeout" in text || "timed out" in text -> "连接邮箱超时，请检查网络和服务器地址"
             "unknownhost" in text || "no such host" in text -> "找不到邮箱服务器，请检查 IMAP/SMTP 地址"

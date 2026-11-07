@@ -31,8 +31,11 @@ data class DownloadedEmailAttachment(
  */
 class EmailMailClient {
     fun sendVerification(account: EmailAccountEntity, password: String, code: String) {
+        val normalizedPassword = password.trim()
         val props = Properties().apply {
             put("mail.smtp.auth", "true")
+            put("mail.smtp.auth.login.disable", "false")
+            put("mail.smtp.auth.plain.disable", "false")
             put("mail.smtp.connectiontimeout", CONNECT_TIMEOUT_MS.toString())
             put("mail.smtp.timeout", CONNECT_TIMEOUT_MS.toString())
             put("mail.smtp.writetimeout", CONNECT_TIMEOUT_MS.toString())
@@ -61,7 +64,7 @@ class EmailMailClient {
         val protocol = if (account.smtpSsl) "smtps" else "smtp"
         val transport = session.getTransport(protocol)
         try {
-            transport.connect(account.smtpHost, account.smtpPort, account.username, password)
+            transport.connect(account.smtpHost, account.smtpPort, account.username, normalizedPassword)
             transport.sendMessage(message, message.allRecipients)
         } finally {
             runCatching { transport.close() }
@@ -111,13 +114,16 @@ class EmailMailClient {
                 messages.flatMap { message ->
                     val subject = message.subject.orEmpty()
                     val receivedAt = message.receivedDate?.time ?: System.currentTimeMillis()
-                    if (!isBillCandidate(message, subject)) return@flatMap emptyList()
                     val messageKey = message.getHeader("Message-ID")?.firstOrNull()?.trim()
                         ?.takeIf { it.isNotBlank() }
                         ?: "${receivedAt}:${message.messageNumber}"
                     val result = mutableListOf<DownloadedEmailAttachment>()
                     collectAttachments(message, result, messageKey, subject, receivedAt)
-                    result
+                    if (isBillCandidate(message, subject) || result.any { isBillFileCandidate(it.fileName) }) {
+                        result
+                    } else {
+                        emptyList()
+                    }
                 }
             } finally {
                 runCatching { inbox.close(false) }
@@ -129,7 +135,11 @@ class EmailMailClient {
 
     private fun openStore(account: EmailAccountEntity, password: String): Store {
         val protocol = if (account.imapSsl) "imaps" else "imap"
+        val normalizedPassword = password.trim()
         val props = Properties().apply {
+            put("mail.$protocol.auth", "true")
+            put("mail.$protocol.auth.login.disable", "false")
+            put("mail.$protocol.auth.plain.disable", "false")
             put("mail.$protocol.connectiontimeout", CONNECT_TIMEOUT_MS.toString())
             put("mail.$protocol.timeout", CONNECT_TIMEOUT_MS.toString())
             put("mail.$protocol.writetimeout", CONNECT_TIMEOUT_MS.toString())
@@ -143,14 +153,41 @@ class EmailMailClient {
         }
         val session = Session.getInstance(props)
         return session.getStore(protocol).also {
-            it.connect(account.imapHost, account.imapPort, account.username, password)
+            try {
+                it.connect(account.imapHost, account.imapPort, account.username, normalizedPassword)
+            } catch (error: Throwable) {
+                runCatching { it.close() }
+                val detail = error.message.orEmpty()
+                val lower = detail.lowercase()
+                val exceptionName = error::class.java.simpleName.lowercase()
+                val kind = if (
+                    lower.contains("auth") || lower.contains("login") || lower.contains("password") ||
+                    exceptionName.contains("authentication")
+                ) {
+                    "IMAP authentication failed"
+                } else {
+                    "IMAP connection failed"
+                }
+                throw IllegalStateException("$kind: $detail", error)
+            }
         }
+    }
+
+    /** 验证验证码时同步确认 IMAP 读取通道，避免 SMTP 成功但后台读取失败。 */
+    fun testImapConnection(account: EmailAccountEntity, password: String) {
+        val store = openStore(account, password)
+        runCatching { store.close() }
     }
 
     private fun isBillCandidate(message: Message, subject: String): Boolean {
         val from = message.from?.joinToString(" ").orEmpty()
         val text = "$subject $from".lowercase()
         return BILL_KEYWORDS.any { text.contains(it) }
+    }
+
+    private fun isBillFileCandidate(fileName: String): Boolean {
+        val text = fileName.lowercase()
+        return BILL_FILE_KEYWORDS.any { text.contains(it) }
     }
 
     private fun collectAttachments(
@@ -195,6 +232,9 @@ class EmailMailClient {
         val BILL_EXTENSIONS = setOf("csv", "tsv", "xlsx", "pdf", "zip")
         val BILL_KEYWORDS = listOf(
             "支付宝", "微信", "账单", "流水", "交易", "alipay", "wechat", "statement", "transaction",
+        )
+        val BILL_FILE_KEYWORDS = listOf(
+            "支付宝", "微信", "账单", "流水", "交易", "alipay", "wechat", "statement", "transaction", "record",
         )
     }
 }

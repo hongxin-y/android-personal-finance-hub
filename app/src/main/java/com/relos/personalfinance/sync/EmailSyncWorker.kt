@@ -26,8 +26,13 @@ class EmailSyncWorker(
         return runCatching { repository.syncAll() }
             .fold(
                 onSuccess = { summary ->
-                    if (summary.errors.isNotEmpty() && summary.importedAttachments == 0) Result.retry()
-                    else Result.success()
+                    // 无效凭证不应让 WorkManager 连续重试耗电；网络/超时错误仍交给
+                    // WorkManager 的退避机制重试，认证问题会保存在邮箱卡片上供用户处理。
+                    val retryable = summary.errors.any { error ->
+                        val text = error.lowercase()
+                        "超时" in text || "timeout" in text || "网络" in text || "unknownhost" in text
+                    }
+                    if (retryable) Result.retry() else Result.success()
                 },
                 onFailure = { Result.retry() },
             )
@@ -47,7 +52,8 @@ object EmailSyncScheduler {
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
+            // 更新版本后重新写入约束和 Worker 配置；KEEP 会让旧任务一直沿用旧请求。
+            ExistingPeriodicWorkPolicy.UPDATE,
             request,
         )
     }

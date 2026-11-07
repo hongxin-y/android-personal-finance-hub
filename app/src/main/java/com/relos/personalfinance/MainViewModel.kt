@@ -617,7 +617,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = runCatching { emailRepository.checkVerification(accountId) }.getOrElse { Result.failure(it) }
             _emailBusy.value = false
             _emailNotice.value = result.fold(
-                onSuccess = { verified -> if (verified) "邮箱验证成功，之后会自动监控账单附件。" else "还没找到验证邮件，请稍后再检查。" },
+                onSuccess = { verified ->
+                    if (verified) {
+                        EmailSyncScheduler.runNow(appContext)
+                        "邮箱验证成功，已启动首次账单检查，之后会自动监控账单附件。"
+                    } else {
+                        "还没找到验证邮件，请稍后再检查。"
+                    }
+                },
                 onFailure = { it.message ?: "检查验证邮件失败" },
             )
         }
@@ -629,7 +636,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = runCatching { emailRepository.verifyCode(accountId, code) }.getOrElse { Result.failure(it) }
             _emailBusy.value = false
             _emailNotice.value = result.fold(
-                onSuccess = { verified -> if (verified) "邮箱验证成功，之后会自动监控账单附件。" else "验证码不正确，请核对邮件中的 6 位数字或重新发送。" },
+                onSuccess = { verified ->
+                    if (verified) {
+                        EmailSyncScheduler.runNow(appContext)
+                        "邮箱验证成功，已启动首次账单检查，之后会自动监控账单附件。"
+                    } else {
+                        "验证码不正确，请核对邮件中的 6 位数字或重新发送。"
+                    }
+                },
                 onFailure = { it.message ?: "验证邮箱失败" },
             )
         }
@@ -638,6 +652,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setEmailEnabled(accountId: String, enabled: Boolean) {
         viewModelScope.launch {
             emailRepository.setEnabled(accountId, enabled)
+            if (enabled) EmailSyncScheduler.runNow(appContext)
             _emailNotice.value = if (enabled) "已恢复自动监控。" else "已暂停该邮箱的自动监控。"
         }
     }
@@ -658,8 +673,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _emailBusy.value = false
             _emailNotice.value = summary.fold(
                 onSuccess = {
-                    "已检查 ${it.checkedAccounts} 个邮箱：导入 ${it.importedAttachments} 个附件，跳过 ${it.skippedAttachments} 个重复附件" +
-                        if (it.failedAttachments > 0) "，失败 ${it.failedAttachments} 个" else "。"
+                    buildString {
+                        append("已检查 ${it.checkedAccounts} 个邮箱：导入 ${it.importedAttachments} 个附件，跳过 ${it.skippedAttachments} 个重复附件")
+                        if (it.failedAttachments > 0) append("，失败 ${it.failedAttachments} 个")
+                        if (it.errors.isNotEmpty()) append("。${it.errors.take(2).joinToString("；")}") else append("。")
+                    }
                 },
                 onFailure = { it.message ?: "邮箱同步失败" },
             )

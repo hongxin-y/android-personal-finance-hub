@@ -38,6 +38,13 @@ import com.relos.personalfinance.data.EmailAccountDraft
 import com.relos.personalfinance.data.EmailAccountEntity
 import com.relos.personalfinance.data.EmailProviderPresets
 import com.relos.personalfinance.data.EmailVerificationStatus
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun formatEmailSyncTime(epochMs: Long?): String = epochMs?.let {
+    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(it))
+} ?: "尚未检查"
 
 @Composable
 internal fun EmailAccountsCard(
@@ -156,6 +163,11 @@ private fun EmailAccountRow(
                         Text("自动监控", style = MaterialTheme.typography.labelLarge)
                         Text(
                             if (account.enabled) "已开启，收到账单附件后自动检查" else "已暂停，不会读取这个邮箱",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "最近检查：${formatEmailSyncTime(account.lastSyncAtEpochMs)}；后台约每 6 小时检查一次",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

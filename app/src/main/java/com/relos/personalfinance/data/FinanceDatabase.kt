@@ -53,6 +53,9 @@ interface FinanceDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEmailAttachmentImport(record: EmailAttachmentImportEntity): Long
 
+    @Update
+    suspend fun updateEmailAttachmentImport(record: EmailAttachmentImportEntity)
+
     @Query("SELECT * FROM email_attachment_imports WHERE attachmentSha256 = :sha256 LIMIT 1")
     suspend fun emailAttachmentBySha(sha256: String): EmailAttachmentImportEntity?
 

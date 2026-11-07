@@ -16,19 +16,33 @@ object WechatBillExportLauncher {
 }
 
 object CmbBillExportLauncher {
-    /** 不同版本的招商银行 App 使用过两个包名，按顺序尝试。 */
-    private val CANDIDATE_PACKAGES = listOf("cmb.pb", "com.cmbchina.ccd.pluto.cmbActivity")
+    /** 招商银行 App（普通账户流水）的包名。 */
+    const val CMB_BANK_PACKAGE = "cmb.pb"
 
-    fun launch(context: Context): Boolean = CANDIDATE_PACKAGES.any { launchPackage(context, it) }
+    /** 掌上生活（信用卡账单）的包名。 */
+    const val CMB_LIFE_PACKAGE = "com.cmbchina.ccd.pluto.cmbActivity"
+
+    /** 保留旧入口，普通账单始终打开招商银行 App。 */
+    fun launch(context: Context): Boolean = launchStatement(context)
+
+    fun launchStatement(context: Context): Boolean = launchPackage(context, CMB_BANK_PACKAGE)
+
+    fun launchCreditCard(context: Context): Boolean = launchPackage(context, CMB_LIFE_PACKAGE)
 }
 
 private fun launchPackage(context: Context, packageName: String): Boolean {
     val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+    return launchIntent(context, intent)
+}
+
+private fun launchIntent(context: Context, intent: Intent): Boolean {
     return try {
         if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
         true
     } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
         false
     }
 }

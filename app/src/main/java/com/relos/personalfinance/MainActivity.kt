@@ -509,16 +509,22 @@ private fun FinanceHubApp(
                             }
                         },
                         onOpenCmb = { kind ->
-                            if (CmbBillExportLauncher.launch(context)) {
+                            val opened = if (kind == CmbExportKind.CREDIT_CARD) {
+                                CmbBillExportLauncher.launchCreditCard(context)
+                            } else {
+                                CmbBillExportLauncher.launchStatement(context)
+                            }
+                            if (opened) {
                                 cmbExportGuideKind = kind
                                 snackbarScope.launch {
                                     snackbar.showSnackbar(
-                                        if (kind == CmbExportKind.CREDIT_CARD) "已打开招商银行，请进入信用卡账单导出"
+                                        if (kind == CmbExportKind.CREDIT_CARD) "已打开掌上生活，请进入“查账还款 → 账单”查看明细并导出"
                                         else "已打开招商银行，请进入普通账单/交易明细导出",
                                     )
                                 }
                             } else {
-                                snackbarScope.launch { snackbar.showSnackbar("未检测到招商银行 App，请先安装后再试") }
+                                val appName = if (kind == CmbExportKind.CREDIT_CARD) "掌上生活" else "招商银行 App"
+                                snackbarScope.launch { snackbar.showSnackbar("未检测到$appName，请先安装后再试") }
                             }
                         },
                         onManageImports = {
@@ -1053,9 +1059,9 @@ private fun ImportTab(    state: MainUiState,
                     onClick = { onOpenCmb(CmbExportKind.CREDIT_CARD) },
                     enabled = !state.busy && state.preview == null && !state.demoMode,
                     modifier = Modifier.fillMaxWidth().testTag("import-cmb-open-credit-card"),
-                ) { Text("打开招商银行并申请信用卡账单") }
+                ) { Text("打开掌上生活并申请信用卡账单") }
                 Text(
-                    "两种账单都会监听已验证邮箱；请在招商银行官方 App 内完成对应账期和收件邮箱设置。",
+                    "普通流水打开招商银行 App；信用卡账单打开掌上生活。两种账单都会监听已验证邮箱，请在对应 App 内完成账期和收件邮箱设置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-cmb-export-help"),

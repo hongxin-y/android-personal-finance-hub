@@ -49,14 +49,16 @@ internal fun CmbExportGuideDialog(
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("申请和身份验证必须在招商银行官方 App 内完成：")
                 if (kind == CmbExportKind.CREDIT_CARD) {
-                    Text("1. 进入信用卡 → 账单/电子账单，选择账期后使用“发送到邮箱”")
+                    Text("申请和身份验证必须在掌上生活内完成：")
+                    Text("1. 进入“查账还款 → 账单”，选择本期或历史账期，打开账单明细后使用“发送到邮箱”或“电子账单”")
+                    Text("2. 当前官方公开的跳转协议需要合作方签名参数，没有提供普通第三方可稳定使用的账单明细直达链接；本 App 会打开掌上生活首页，请按上面的路径进入账单")
                 } else {
+                    Text("申请和身份验证必须在招商银行 App 内完成：")
                     Text("1. 进入账户 → 交易明细/账单，选择时间范围后使用“导出”或“发送到邮箱”")
                 }
-                Text("2. 收件邮箱必须是本 App 已验证的邮箱；普通流水通常是 PDF/Excel，信用卡对账单通常是带文字层的 PDF")
-                Text("3. 邮件到达后会自动识别招商银行普通账单或信用卡账单并导入；扫描图片和加密 PDF 仍需在银行重新导出")
+                Text("${if (kind == CmbExportKind.CREDIT_CARD) "3" else "2"}. 收件邮箱必须是本 App 已验证的邮箱；普通流水通常是 PDF/Excel，信用卡对账单通常是带文字层的 PDF")
+                Text("${if (kind == CmbExportKind.CREDIT_CARD) "4" else "3"}. 邮件到达后会自动识别招商银行普通账单或信用卡账单并导入；扫描图片和加密 PDF 仍需在银行重新导出")
             }
         },
         confirmButton = {

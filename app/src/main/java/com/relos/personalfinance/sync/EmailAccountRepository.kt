@@ -116,6 +116,28 @@ class EmailAccountRepository(
         }
     }
 
+    /** 用户从邮箱复制验证码后直接确认；验证码只与本次请求的哈希比对，不落明文数据库。 */
+    suspend fun verifyCode(accountId: String, code: String): Result<Boolean> = withContext(Dispatchers.IO) {
+        val account = dao.emailAccount(accountId) ?: return@withContext Result.failure(IllegalArgumentException("邮箱不存在"))
+        val normalized = code.trim()
+        if (!Regex("\\d{6}").matches(normalized)) return@withContext Result.success(false)
+        val expected = account.verificationCodeHash
+            ?: return@withContext Result.failure(IllegalStateException("没有待验证的验证码，请重新发送验证邮件"))
+        if (sha256(normalized) != expected) return@withContext Result.success(false)
+        val now = clock()
+        dao.updateEmailAccount(
+            account.copy(
+                verificationStatus = EmailVerificationStatus.VERIFIED.name,
+                verificationCodeHash = null,
+                verifiedAtEpochMs = now,
+                lastSyncError = null,
+                updatedAtEpochMs = now,
+            ),
+        )
+        secretStore.delete(verificationAlias(account.secretAlias))
+        Result.success(true)
+    }
+
     suspend fun delete(accountId: String): Boolean = withContext(Dispatchers.IO) {
         val account = dao.emailAccount(accountId) ?: return@withContext false
         val deleted = dao.deleteEmailAccount(accountId) > 0

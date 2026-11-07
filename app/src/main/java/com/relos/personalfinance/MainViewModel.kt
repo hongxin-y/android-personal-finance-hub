@@ -591,7 +591,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = runCatching { emailRepository.addAndSendVerification(draft) }.getOrElse { Result.failure(it) }
             _emailBusy.value = false
             _emailNotice.value = result.fold(
-                onSuccess = { "验证邮件已发送到 ${draft.email}，请稍后点击“检查验证邮件”。" },
+                onSuccess = { "验证邮件已发送到 ${draft.email}，请填写邮件中的 6 位验证码。" },
                 onFailure = { it.message ?: "邮箱绑定失败" },
             )
             if (result.isSuccess) EmailSyncScheduler.schedule(appContext)
@@ -619,6 +619,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _emailNotice.value = result.fold(
                 onSuccess = { verified -> if (verified) "邮箱验证成功，之后会自动监控账单附件。" else "还没找到验证邮件，请稍后再检查。" },
                 onFailure = { it.message ?: "检查验证邮件失败" },
+            )
+        }
+    }
+
+    fun verifyEmailCode(accountId: String, code: String) {
+        viewModelScope.launch {
+            _emailBusy.value = true
+            val result = runCatching { emailRepository.verifyCode(accountId, code) }.getOrElse { Result.failure(it) }
+            _emailBusy.value = false
+            _emailNotice.value = result.fold(
+                onSuccess = { verified -> if (verified) "邮箱验证成功，之后会自动监控账单附件。" else "验证码不正确，请核对邮件中的 6 位数字或重新发送。" },
+                onFailure = { it.message ?: "验证邮箱失败" },
             )
         }
     }

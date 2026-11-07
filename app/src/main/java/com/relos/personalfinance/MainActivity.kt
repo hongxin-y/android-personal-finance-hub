@@ -559,6 +559,7 @@ private fun FinanceHubApp(
                          onOpenEmailEditor = { emailEditorOpen = true },
                          onResendEmailVerification = vm::resendEmailVerification,
                          onCheckEmailVerification = vm::checkEmailVerification,
+                         onVerifyEmailCode = vm::verifyEmailCode,
                          onSyncEmailNow = vm::syncEmailNow,
                          onSetEmailEnabled = vm::setEmailEnabled,
                          onDeleteEmailAccount = vm::deleteEmailAccount,

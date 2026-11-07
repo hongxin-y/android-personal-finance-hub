@@ -38,6 +38,7 @@ internal fun EmailAccountsCard(
     onAdd: () -> Unit,
     onResendVerification: (String) -> Unit,
     onCheckVerification: (String) -> Unit,
+    onVerifyCode: (String, String) -> Unit,
     onSyncNow: () -> Unit,
     onSetEnabled: (String, Boolean) -> Unit,
     onDelete: (String) -> Unit,
@@ -58,6 +59,7 @@ internal fun EmailAccountsCard(
                 busy = busy,
                 onResendVerification = { onResendVerification(account.accountId) },
                 onCheckVerification = { onCheckVerification(account.accountId) },
+                onVerifyCode = onVerifyCode,
                 onSetEnabled = { enabled -> onSetEnabled(account.accountId, enabled) },
                 onDelete = { onDelete(account.accountId) },
             )
@@ -82,10 +84,12 @@ private fun EmailAccountRow(
     busy: Boolean,
     onResendVerification: () -> Unit,
     onCheckVerification: () -> Unit,
+    onVerifyCode: (String, String) -> Unit,
     onSetEnabled: (Boolean) -> Unit,
     onDelete: () -> Unit,
 ) {
     var deleteConfirmOpen by rememberSaveable(account.accountId) { mutableStateOf(false) }
+    var verificationCode by rememberSaveable(account.accountId) { mutableStateOf("") }
     val verified = account.verificationStatus == EmailVerificationStatus.VERIFIED.name
     val statusLabel = when (account.verificationStatus) {
         EmailVerificationStatus.VERIFIED.name -> "已验证"
@@ -105,7 +109,19 @@ private fun EmailAccountRow(
             Switch(checked = account.enabled, onCheckedChange = onSetEnabled, enabled = !busy && verified)
         }
         if (!verified) {
+            OutlinedTextField(
+                value = verificationCode,
+                onValueChange = { verificationCode = it.filter(Char::isDigit).take(6) },
+                label = { Text("邮件中的 6 位验证码") },
+                singleLine = true,
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = { onVerifyCode(account.accountId, verificationCode) },
+                    enabled = !busy && verificationCode.length == 6,
+                ) { Text("确认验证码") }
                 TextButton(onClick = onCheckVerification, enabled = !busy) { Text("检查验证邮件") }
                 TextButton(onClick = onResendVerification, enabled = !busy) { Text("重新发送") }
             }
@@ -155,7 +171,7 @@ internal fun EmailAccountEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "需要填写邮箱应用专用密码，不要填写网页登录密码。保存后 App 会向该邮箱发送验证邮件，并通过 IMAP 检查邮件是否收到。",
+                    "需要填写邮箱应用专用密码/客户端授权码，不要填写网页登录密码。保存后 App 会向该邮箱发送验证邮件，请把邮件中的 6 位验证码填回这里。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -164,7 +180,7 @@ internal fun EmailAccountEditorDialog(
                 OutlinedTextField(
                     password,
                     { password = it },
-                    label = { Text("应用专用密码") },
+                    label = { Text("应用专用密码 / 客户端授权码") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),

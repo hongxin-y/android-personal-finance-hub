@@ -5,6 +5,9 @@
 
     <queries>
         <package android:name="com.eg.android.AlipayGphone" />
+        <package android:name="com.tencent.mm" />
+        <package android:name="cmb.pb" />
+        <package android:name="com.cmbchina.ccd.pluto.cmbActivity" />
     </queries>
 
     <application

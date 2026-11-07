@@ -1,0 +1,57 @@
+package com.relos.personalfinance
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun WechatExportGuideDialog(
+    onDismiss: () -> Unit,
+    onOpenEmailSettings: () -> Unit = {},
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("微信导出账单") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("微信不会向第三方 App 开放直接代填邮箱和身份验证，下面的步骤需要在微信内确认：")
+                Text("1. 打开微信 → 我 → 服务 → 钱包 → 账单")
+                Text("2. 点击右上角“…” → 账单下载")
+                Text("3. 选择个人账单和时间范围，填写收件邮箱并完成身份验证")
+                Text("4. 邮件到达后，已验证的邮箱会自动识别微信账单并导入；也可以返回本页手动选择文件")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onOpenEmailSettings) { Text("配置收件邮箱") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("知道了") } },
+    )
+}
+
+@Composable
+internal fun CmbExportGuideDialog(
+    onDismiss: () -> Unit,
+    onOpenEmailSettings: () -> Unit = {},
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("招商银行导出账单") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("招商银行普通账单和信用卡账单都支持邮件监听，但申请和身份验证必须在招商银行官方 App 内完成：")
+                Text("1. 普通账单：进入账户/交易明细/账单，选择时间范围后使用“导出”或“发送到邮箱”")
+                Text("2. 信用卡账单：进入信用卡 → 账单/电子账单，选择账期后发送到邮箱")
+                Text("3. 收件邮箱必须是本 App 已验证的邮箱；普通流水通常是 PDF/Excel，信用卡对账单通常是带文字层的 PDF")
+                Text("4. 邮件到达后会自动识别招商银行普通账单或信用卡账单并导入；扫描图片和加密 PDF 仍需在银行重新导出")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onOpenEmailSettings) { Text("配置收件邮箱") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("知道了") } },
+    )
+}

@@ -207,6 +207,8 @@ private fun FinanceHubApp(
     var catalogReturnEvent by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
     var maintenanceOpen by remember(state.demoMode) { mutableStateOf(false) }
     var alipayExportGuideOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var wechatExportGuideOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var cmbExportGuideOpen by remember(state.demoMode) { mutableStateOf(false) }
     var emailEditorOpen by rememberSaveable { mutableStateOf(false) }
     var emailSetupPromptOpen by rememberSaveable { mutableStateOf(false) }
     var emailSetupPromptDismissed by rememberSaveable { mutableStateOf(false) }
@@ -498,6 +500,22 @@ private fun FinanceHubApp(
                                 }
                             }
                         },
+                        onOpenWechat = {
+                            if (WechatBillExportLauncher.launch(context)) {
+                                wechatExportGuideOpen = true
+                                snackbarScope.launch { snackbar.showSnackbar("已打开微信，请进入“我 → 服务 → 钱包 → 账单”") }
+                            } else {
+                                snackbarScope.launch { snackbar.showSnackbar("未检测到微信，请先安装微信后再试") }
+                            }
+                        },
+                        onOpenCmb = {
+                            if (CmbBillExportLauncher.launch(context)) {
+                                cmbExportGuideOpen = true
+                                snackbarScope.launch { snackbar.showSnackbar("已打开招商银行，请选择普通账单或信用卡账单导出") }
+                            } else {
+                                snackbarScope.launch { snackbar.showSnackbar("未检测到招商银行 App，请先安装后再试") }
+                            }
+                        },
                         onManageImports = {
                             vm.startHistorySelection()
                             vm.selectTab(FinanceTab.HISTORY)
@@ -730,6 +748,26 @@ private fun FinanceHubApp(
             },
         )
     }
+    if (wechatExportGuideOpen) {
+        WechatExportGuideDialog(
+            onDismiss = { wechatExportGuideOpen = false },
+            onOpenEmailSettings = {
+                wechatExportGuideOpen = false
+                vm.selectTab(FinanceTab.SETTINGS)
+                emailEditorOpen = true
+            },
+        )
+    }
+    if (cmbExportGuideOpen) {
+        CmbExportGuideDialog(
+            onDismiss = { cmbExportGuideOpen = false },
+            onOpenEmailSettings = {
+                cmbExportGuideOpen = false
+                vm.selectTab(FinanceTab.SETTINGS)
+                emailEditorOpen = true
+            },
+        )
+    }
     if (emailSetupPromptOpen) {
         AlertDialog(
             onDismissRequest = {
@@ -739,7 +777,7 @@ private fun FinanceHubApp(
             title = { Text("配置账单邮箱") },
             text = {
                 Text(
-                    "绑定邮箱后，App 可以监控支付宝或微信发来的账单附件并自动导入。" +
+                    "绑定邮箱后，App 可以监控支付宝、微信或招商银行发来的账单附件并自动导入。" +
                         "首次绑定需要应用专用密码，已有本地文件导入不受影响。",
                 )
             },
@@ -945,6 +983,8 @@ private fun ImportTab(    state: MainUiState,
     folderPick: FolderPickState? = null,
     onPickFile: (ProviderKey) -> Unit,
     onOpenAlipay: () -> Unit,
+    onOpenWechat: () -> Unit,
+    onOpenCmb: () -> Unit,
     onPickFiles: (ProviderKey) -> Unit = {},
     onPickFolder: (ProviderKey) -> Unit = {},
     onManageImports: () -> Unit = {},
@@ -982,6 +1022,32 @@ private fun ImportTab(    state: MainUiState,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-alipay-export-help"),
+                )
+            }
+            if (state.provider == ProviderKey.WECHAT) {
+                PButtonSecondary(
+                    onClick = onOpenWechat,
+                    enabled = !state.busy && state.preview == null && !state.demoMode,
+                    modifier = Modifier.fillMaxWidth().testTag("import-wechat-open-bill"),
+                ) { Text("打开微信并申请账单") }
+                Text(
+                    "会打开微信账单下载入口；时间范围、收件邮箱和身份验证需在微信内完成，邮件到达后由已验证邮箱自动导入。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("import-wechat-export-help"),
+                )
+            }
+            if (state.provider == ProviderKey.CMB) {
+                PButtonSecondary(
+                    onClick = onOpenCmb,
+                    enabled = !state.busy && state.preview == null && !state.demoMode,
+                    modifier = Modifier.fillMaxWidth().testTag("import-cmb-open-bill"),
+                ) { Text("打开招商银行并申请账单") }
+                Text(
+                    "普通账单和信用卡账单都支持；请在招商银行官方 App 内选择对应账期并发送到已验证邮箱。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("import-cmb-export-help"),
                 )
             }
             // v0.13.25：多选账单文件。

@@ -232,7 +232,7 @@ class EmailAccountRepository(
                 return@forEach
             }
             val outcome = importRepository.prepare(
-                ProviderKey.ALIPAY,
+                attachment.provider,
                 StatementInput(attachment.fileName, attachment.bytes, attachment.mimeType),
             )
             val record = when (outcome) {

@@ -1,6 +1,7 @@
 package com.relos.personalfinance.sync
 
 import com.relos.personalfinance.data.EmailAccountEntity
+import com.relos.personalfinance.data.ProviderKey
 import java.util.Date
 import java.util.Properties
 import javax.mail.BodyPart
@@ -23,6 +24,8 @@ data class DownloadedEmailAttachment(
     val fileName: String,
     val mimeType: String?,
     val bytes: ByteArray,
+    /** 根据邮件标题/发件人/文件名推断；无法安全判断的附件不会自动入账。 */
+    val provider: ProviderKey,
 )
 
 /**
@@ -113,12 +116,14 @@ class EmailMailClient {
                     .take(MAX_SYNC_MESSAGES)
                 messages.flatMap { message ->
                     val subject = message.subject.orEmpty()
+                    val from = message.from?.joinToString(" ").orEmpty()
                     val receivedAt = message.receivedDate?.time ?: System.currentTimeMillis()
                     val messageKey = message.getHeader("Message-ID")?.firstOrNull()?.trim()
                         ?.takeIf { it.isNotBlank() }
                         ?: "${receivedAt}:${message.messageNumber}"
                     val result = mutableListOf<DownloadedEmailAttachment>()
-                    collectAttachments(message, result, messageKey, subject, receivedAt)
+                    val messageProvider = detectProvider(subject, from)
+                    collectAttachments(message, result, messageKey, subject, receivedAt, messageProvider)
                     if (isBillCandidate(message, subject) || result.any { isBillFileCandidate(it.fileName) }) {
                         result
                     } else {
@@ -190,17 +195,39 @@ class EmailMailClient {
         return BILL_FILE_KEYWORDS.any { text.contains(it) }
     }
 
+    private fun detectProvider(subject: String, from: String): ProviderKey? {
+        val text = "$subject $from".lowercase()
+        return when {
+            WECHAT_KEYWORDS.any { text.contains(it) } -> ProviderKey.WECHAT
+            CMB_KEYWORDS.any { text.contains(it) } -> ProviderKey.CMB
+            ALIPAY_KEYWORDS.any { text.contains(it) } -> ProviderKey.ALIPAY
+            else -> null
+        }
+    }
+
+    private fun providerForAttachment(fileName: String, messageProvider: ProviderKey?): ProviderKey? {
+        if (messageProvider != null) return messageProvider
+        val lower = fileName.lowercase()
+        return when {
+            CMB_FILE_KEYWORDS.any { lower.contains(it) } || lower.endsWith(".pdf") -> ProviderKey.CMB
+            WECHAT_FILE_KEYWORDS.any { lower.contains(it) } -> ProviderKey.WECHAT
+            ALIPAY_FILE_KEYWORDS.any { lower.contains(it) } -> ProviderKey.ALIPAY
+            else -> null
+        }
+    }
+
     private fun collectAttachments(
         part: Part,
         output: MutableList<DownloadedEmailAttachment>,
         messageKey: String,
         subject: String,
         receivedAt: Long,
+        messageProvider: ProviderKey?,
     ) {
         if (part.isMimeType("multipart/*")) {
             val multipart = part.content as? Multipart ?: return
             for (index in 0 until multipart.count) {
-                collectAttachments(multipart.getBodyPart(index), output, messageKey, subject, receivedAt)
+                collectAttachments(multipart.getBodyPart(index), output, messageKey, subject, receivedAt, messageProvider)
             }
             return
         }
@@ -208,6 +235,7 @@ class EmailMailClient {
         if (fileName.substringAfterLast('.', "").lowercase() !in BILL_EXTENSIONS) return
         val bytes = runCatching { part.inputStream.use { it.readBytes() } }.getOrNull() ?: return
         if (bytes.isEmpty() || bytes.size > MAX_ATTACHMENT_BYTES) return
+        val provider = providerForAttachment(fileName, messageProvider) ?: return
         output += DownloadedEmailAttachment(
             messageKey = messageKey,
             subject = subject,
@@ -215,6 +243,7 @@ class EmailMailClient {
             fileName = fileName,
             mimeType = part.contentType?.substringBefore(';')?.trim(),
             bytes = bytes,
+            provider = provider,
         )
     }
 
@@ -236,5 +265,11 @@ class EmailMailClient {
         val BILL_FILE_KEYWORDS = listOf(
             "支付宝", "微信", "账单", "流水", "交易", "alipay", "wechat", "statement", "transaction", "record",
         )
+        val ALIPAY_KEYWORDS = listOf("支付宝", "alipay", "蚂蚁金服", "alipay.com")
+        val WECHAT_KEYWORDS = listOf("微信支付", "微信账单", "wechat", "tenpay", "财付通", "weixin")
+        val CMB_KEYWORDS = listOf("招商银行", "招行", "cmbchina", "cmb", "信用卡对账单", "交易流水")
+        val ALIPAY_FILE_KEYWORDS = listOf("支付宝", "alipay")
+        val WECHAT_FILE_KEYWORDS = listOf("微信", "wechat", "tenpay")
+        val CMB_FILE_KEYWORDS = listOf("招商", "招行", "cmb", "信用卡", "交易流水", "对账单")
     }
 }

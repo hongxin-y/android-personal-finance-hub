@@ -76,7 +76,7 @@ internal fun EmailAccountsCard(
             )
         }
         Text(
-            "绑定多个邮箱后，App 会在设备上用 IMAP/SMTP 检查账单邮件。应用专用密码只保存在本机安全存储，已有账单不会因解绑邮箱而删除。",
+            "绑定多个邮箱后，App 会在设备上用 IMAP/SMTP 检查支付宝、微信和招商银行账单邮件。应用专用密码只保存在本机安全存储，已有账单不会因解绑邮箱而删除。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

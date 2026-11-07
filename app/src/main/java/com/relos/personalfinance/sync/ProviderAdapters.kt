@@ -26,12 +26,12 @@ class CmbAdapter : ProviderAdapter {
         provider = ProviderKey.CMB,
         modes = setOf(SyncMode.FILE_IMPORT, SyncMode.OFFICIAL_AUTHORIZATION),
         verified = false,
-        note = "Open API 产品和移动授权尚需真实开发者账号/真机验证；文件导入可先用",
+        note = "支持招商银行官方 App 导出普通账单/信用卡对账单后发到已验证邮箱；Open API 仍需官方授权",
     )
 
     override fun startSync(): SyncOutcome = SyncOutcome.NeedsUserAction(
-        title = "招商银行需要官方授权或明细文件",
-        detail = "先在招行官方页面完成授权，或从手机银行导出 PDF/Excel/CSV。App 不收集网银密码。",
+        title = "招商银行需要官方 App 导出账单",
+        detail = "普通账单和信用卡账单都可以在招商银行官方 App 内发送到已验证邮箱，App 不收集网银密码。",
     )
 }
 
@@ -54,11 +54,11 @@ class WechatAdapter : ProviderAdapter {
         provider = ProviderKey.WECHAT,
         modes = setOf(SyncMode.FILE_IMPORT),
         verified = false,
-        note = "接口预留；当前版本需要真实账单样本适配",
+        note = "支持微信官方账单下载后发送到已验证邮箱；当前仍保留文件导入入口",
     )
 
     override fun startSync(): SyncOutcome = SyncOutcome.NeedsUserAction(
-        title = "微信需要导入官方账单",
-        detail = "请从微信账单下载个人对账文件后导入。",
+        title = "微信需要在官方页面申请账单",
+        detail = "从微信账单下载个人对账文件并发送到已验证邮箱，或下载后手动导入。",
     )
 }

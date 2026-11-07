@@ -26,8 +26,8 @@ android {
         applicationId = "com.relos.personalfinance"
         minSdk = 26
         targetSdk = 35
-        versionCode = 88
-        versionName = "0.16.13"
+        versionCode = 89
+        versionName = "0.16.14"
         buildConfigField("String", "GIT_SHA", "\"$sourceGitSha${if (sourceGitDirty) "-dirty" else ""}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

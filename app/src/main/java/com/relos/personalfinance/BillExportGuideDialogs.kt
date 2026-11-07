@@ -24,7 +24,7 @@ internal fun WechatExportGuideDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("微信不会向第三方 App 开放直接代填邮箱和身份验证，下面的步骤需要在微信内确认：")
-                Text("1. 打开微信 → 我 → 服务 → 钱包 → 账单")
+                Text("1. 本 App 会优先尝试打开微信支付账单页面；如果当前微信版本不支持，请进入微信 → 我 → 服务 → 钱包 → 账单")
                 Text("2. 点击右上角“…” → 账单下载")
                 Text("3. 选择个人账单和时间范围，填写收件邮箱并完成身份验证")
                 Text("4. 邮件到达后，已验证的邮箱会自动识别微信账单并导入；也可以返回本页手动选择文件")

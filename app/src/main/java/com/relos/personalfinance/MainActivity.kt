@@ -503,7 +503,7 @@ private fun FinanceHubApp(
                         onOpenWechat = {
                             if (WechatBillExportLauncher.launch(context)) {
                                 wechatExportGuideOpen = true
-                                snackbarScope.launch { snackbar.showSnackbar("已打开微信，请进入“我 → 服务 → 钱包 → 账单”") }
+                                snackbarScope.launch { snackbar.showSnackbar("已尝试打开微信支付账单，请选择账单下载") }
                             } else {
                                 snackbarScope.launch { snackbar.showSnackbar("未检测到微信，请先安装微信后再试") }
                             }

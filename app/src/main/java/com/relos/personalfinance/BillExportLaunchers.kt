@@ -13,7 +13,16 @@ import android.net.Uri
 object WechatBillExportLauncher {
     const val WECHAT_PACKAGE = "com.tencent.mm"
 
-    fun launch(context: Context): Boolean = launchPackage(context, WECHAT_PACKAGE)
+    /** 微信内部的支付账单页面入口，微信版本不支持时回退到首页。 */
+    private const val WECHAT_PAYMENT_RECORD_URI = "weixin://dl/paymentrecord"
+
+    fun launch(context: Context): Boolean {
+        val paymentRecordIntent = Intent(Intent.ACTION_VIEW, Uri.parse(WECHAT_PAYMENT_RECORD_URI)).apply {
+            setPackage(WECHAT_PACKAGE)
+        }
+        if (launchIntent(context, paymentRecordIntent)) return true
+        return launchPackage(context, WECHAT_PACKAGE)
+    }
 }
 
 object CmbBillExportLauncher {

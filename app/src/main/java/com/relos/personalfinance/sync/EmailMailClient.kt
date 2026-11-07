@@ -37,6 +37,8 @@ class EmailMailClient {
         val normalizedPassword = password.trim()
         val props = Properties().apply {
             put("mail.smtp.auth", "true")
+            put("mail.smtp.auth.mechanisms", "LOGIN")
+            put("mail.smtp.sasl.enable", "false")
             put("mail.smtp.auth.login.disable", "false")
             put("mail.smtp.auth.plain.disable", "false")
             put("mail.smtp.connectiontimeout", CONNECT_TIMEOUT_MS.toString())
@@ -69,6 +71,19 @@ class EmailMailClient {
         try {
             transport.connect(account.smtpHost, account.smtpPort, account.username, normalizedPassword)
             transport.sendMessage(message, message.allRecipients)
+        } catch (error: Throwable) {
+            val detail = error.message.orEmpty()
+            val exceptionName = error::class.java.simpleName.lowercase()
+            val lower = detail.lowercase()
+            val kind = if (
+                lower.contains("auth") || lower.contains("login") || lower.contains("password") ||
+                    exceptionName.contains("authentication")
+            ) {
+                "SMTP authentication failed"
+            } else {
+                "SMTP connection failed"
+            }
+            throw IllegalStateException("$kind: $detail", error)
         } finally {
             runCatching { transport.close() }
         }
@@ -143,6 +158,8 @@ class EmailMailClient {
         val normalizedPassword = password.trim()
         val props = Properties().apply {
             put("mail.$protocol.auth", "true")
+            put("mail.$protocol.auth.mechanisms", "LOGIN")
+            put("mail.$protocol.sasl.enable", "false")
             put("mail.$protocol.auth.login.disable", "false")
             put("mail.$protocol.auth.plain.disable", "false")
             put("mail.$protocol.connectiontimeout", CONNECT_TIMEOUT_MS.toString())

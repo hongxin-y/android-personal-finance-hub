@@ -81,7 +81,8 @@ class EmailAccountRepository(
     }
 
     suspend fun resendVerification(accountId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val account = dao.emailAccount(accountId) ?: return@withContext Result.failure(IllegalArgumentException("邮箱不存在"))
+        val account = dao.emailAccount(accountId)?.let { normalizeKnownProviderSettings(it) }
+            ?: return@withContext Result.failure(IllegalArgumentException("邮箱不存在"))
         runCatching { sendVerificationInternal(account) }
             .fold(
                 onSuccess = { Result.success(Unit) },
@@ -90,7 +91,8 @@ class EmailAccountRepository(
     }
 
     suspend fun checkVerification(accountId: String): Result<Boolean> = withContext(Dispatchers.IO) {
-        val account = dao.emailAccount(accountId) ?: return@withContext Result.failure(IllegalArgumentException("邮箱不存在"))
+        val account = dao.emailAccount(accountId)?.let { normalizeKnownProviderSettings(it) }
+            ?: return@withContext Result.failure(IllegalArgumentException("邮箱不存在"))
         val password = secretStore.get(account.secretAlias)
             ?: return@withContext Result.failure(IllegalStateException("邮箱凭证已失效，请重新绑定"))
         val code = secretStore.get(verificationAlias(account.secretAlias))
@@ -112,14 +114,16 @@ class EmailAccountRepository(
             }
             Result.success(found)
         } catch (error: Throwable) {
-            dao.updateEmailAccount(account.copy(lastSyncError = toUserMessage(error), updatedAtEpochMs = clock()))
-            Result.failure(IllegalStateException(toUserMessage(error), error))
+            val message = toUserMessage(error, account)
+            dao.updateEmailAccount(account.copy(lastSyncError = message, updatedAtEpochMs = clock()))
+            Result.failure(IllegalStateException(message, error))
         }
     }
 
     /** 用户从邮箱复制验证码后直接确认；验证码只与本次请求的哈希比对，不落明文数据库。 */
     suspend fun verifyCode(accountId: String, code: String): Result<Boolean> = withContext(Dispatchers.IO) {
-        val account = dao.emailAccount(accountId) ?: return@withContext Result.failure(IllegalArgumentException("邮箱不存在"))
+        val account = dao.emailAccount(accountId)?.let { normalizeKnownProviderSettings(it) }
+            ?: return@withContext Result.failure(IllegalArgumentException("邮箱不存在"))
         val normalized = code.trim()
         if (!Regex("\\d{6}").matches(normalized)) return@withContext Result.success(false)
         val expected = account.verificationCodeHash
@@ -130,7 +134,7 @@ class EmailAccountRepository(
         try {
             mailClient.testImapConnection(account, password)
         } catch (error: Throwable) {
-            val message = toUserMessage(error)
+            val message = toUserMessage(error, account)
             dao.updateEmailAccount(account.copy(lastSyncError = message, updatedAtEpochMs = clock()))
             return@withContext Result.failure(
                 IllegalStateException("验证码正确，但 $message。请确认已开启 IMAP 服务并使用客户端授权码。", error),
@@ -172,14 +176,15 @@ class EmailAccountRepository(
         var skipped = 0
         var failed = 0
         val errors = mutableListOf<String>()
-        accounts.forEach { account ->
+        accounts.forEach { rawAccount ->
+            val account = normalizeKnownProviderSettings(rawAccount)
             try {
                 val result = syncAccount(account)
                 imported += result.first
                 skipped += result.second
                 failed += result.third
             } catch (error: Throwable) {
-                val message = toUserMessage(error)
+                val message = toUserMessage(error, account)
                 errors += "${account.email}：$message"
                 failed++
                 // 连接失败时不要推进游标，否则修复凭证后新一轮同步会跳过此前未读的账单。
@@ -310,14 +315,42 @@ class EmailAccountRepository(
         .digest(bytes)
         .joinToString("") { "%02x".format(it) }
 
-    private fun toUserMessage(error: Throwable): String {
+    private fun toUserMessage(error: Throwable, account: EmailAccountEntity? = null): String {
         val text = error.message.orEmpty().lowercase()
+        val endpoint = account?.let { "（${it.imapHost}:${it.imapPort}）" }.orEmpty()
         return when {
-            "imap authentication" in text || "imap auth" in text -> "IMAP 认证失败，请确认已开启 IMAP 服务，并填写客户端授权码"
+            "imap authentication" in text || "imap auth" in text -> "IMAP 认证失败$endpoint，请确认已开启 IMAP/SMTP 服务，并填写客户端授权码"
+            "smtp authentication" in text || "smtp auth" in text -> "SMTP 认证失败，请确认已开启 SMTP 服务，并填写客户端授权码"
             "authentication" in text || "password" in text || "login" in text -> "邮箱认证失败，请确认应用专用密码和服务器设置"
             "timeout" in text || "timed out" in text -> "连接邮箱超时，请检查网络和服务器地址"
             "unknownhost" in text || "no such host" in text -> "找不到邮箱服务器，请检查 IMAP/SMTP 地址"
             else -> error.message?.takeIf { it.isNotBlank() } ?: "邮箱操作失败，请检查配置"
         }
+    }
+
+    /**
+     * 163/126/yeah 的个人邮箱参数固定。早期版本允许账号留下错误端口或关闭 SSL，
+     * 但账号没有编辑入口，导致 SMTP 绑定成功后 IMAP 一直失败。每次连接前按域名校正，
+     * 不影响自定义域名邮箱。
+     */
+    private suspend fun normalizeKnownProviderSettings(account: EmailAccountEntity): EmailAccountEntity {
+        val domain = account.email.substringAfter('@', "").lowercase()
+        if (domain != "163.com" && domain != "126.com" && domain != "yeah.net") return account
+        val preset = EmailProviderPresets.forAddress(account.email)
+        val normalizedValues = account.copy(
+            provider = preset.provider,
+            username = account.email,
+            imapHost = preset.imapHost,
+            imapPort = preset.imapPort,
+            imapSsl = preset.imapSsl,
+            smtpHost = preset.smtpHost,
+            smtpPort = preset.smtpPort,
+            smtpSsl = preset.smtpSsl,
+            smtpStartTls = preset.smtpStartTls,
+        )
+        if (normalizedValues == account) return account
+        val normalized = normalizedValues.copy(updatedAtEpochMs = clock())
+        dao.updateEmailAccount(normalized)
+        return normalized
     }
 }

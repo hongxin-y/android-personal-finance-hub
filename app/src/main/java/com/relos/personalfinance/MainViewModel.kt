@@ -598,6 +598,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateEmailAccount(accountId: String, draft: EmailAccountDraft) {
+        viewModelScope.launch {
+            _emailBusy.value = true
+            val result = runCatching {
+                emailRepository.updateAndSendVerification(accountId, draft)
+            }.getOrElse { Result.failure(it) }
+            _emailBusy.value = false
+            _emailNotice.value = result.fold(
+                onSuccess = { "邮箱配置已更新，验证邮件已重新发送，请填写邮件中的 6 位验证码。" },
+                onFailure = { it.message ?: "更新邮箱配置失败" },
+            )
+        }
+    }
+
     fun resendEmailVerification(accountId: String) {
         viewModelScope.launch {
             _emailBusy.value = true

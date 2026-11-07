@@ -90,6 +90,53 @@ class EmailAccountRepository(
             )
     }
 
+    /** 编辑已绑定邮箱的服务器或授权码，并重新走一次邮箱验证。 */
+    suspend fun updateAndSendVerification(accountId: String, draft: EmailAccountDraft): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val current = dao.emailAccount(accountId)
+                ?: return@withContext Result.failure(IllegalArgumentException("邮箱不存在"))
+            val email = draft.email.trim().lowercase()
+            require(email.contains('@') && email.substringAfter('@').contains('.')) { "请输入有效邮箱地址" }
+            val password = draft.password.trim()
+            require(password.isNotBlank()) { "请输入邮箱应用专用密码" }
+            require(draft.imapHost.isNotBlank() && draft.smtpHost.isNotBlank()) { "请填写 IMAP 和 SMTP 服务器" }
+            val now = clock()
+            val updated = current.copy(
+                email = email,
+                displayName = draft.displayName.trim().ifBlank { email.substringBefore('@') },
+                provider = EmailProviderPresets.forAddress(email).provider,
+                username = email,
+                imapHost = draft.imapHost.trim(),
+                imapPort = draft.imapPort,
+                imapSsl = draft.imapSsl,
+                smtpHost = draft.smtpHost.trim(),
+                smtpPort = draft.smtpPort,
+                smtpSsl = draft.smtpSsl,
+                smtpStartTls = draft.smtpStartTls,
+                verificationStatus = EmailVerificationStatus.PENDING.name,
+                verificationCodeHash = null,
+                verificationRequestedAtEpochMs = null,
+                verifiedAtEpochMs = null,
+                lastSyncError = null,
+                updatedAtEpochMs = now,
+            )
+            val previousPassword = secretStore.get(current.secretAlias)
+            secretStore.put(current.secretAlias, password)
+            try {
+                dao.updateEmailAccount(updated)
+                sendVerificationInternal(updated)
+                Result.success(Unit)
+            } catch (error: Throwable) {
+                // 邮箱地址重复等更新前错误不能让旧凭证被新密码覆盖。
+                val persisted = dao.emailAccount(accountId)
+                if (persisted?.email != email) {
+                    previousPassword?.let { secretStore.put(current.secretAlias, it) }
+                        ?: secretStore.delete(current.secretAlias)
+                }
+                Result.failure(IllegalStateException(toUserMessage(error, updated), error))
+            }
+        }
+
     suspend fun checkVerification(accountId: String): Result<Boolean> = withContext(Dispatchers.IO) {
         val account = dao.emailAccount(accountId)?.let { normalizeKnownProviderSettings(it) }
             ?: return@withContext Result.failure(IllegalArgumentException("邮箱不存在"))
@@ -319,6 +366,7 @@ class EmailAccountRepository(
         val text = error.message.orEmpty().lowercase()
         val endpoint = account?.let { "（${it.imapHost}:${it.imapPort}）" }.orEmpty()
         return when {
+            "unsafe login" in text -> "邮箱服务器拒绝当前 IMAP 客户端身份$endpoint，请重新验证邮箱；客户端身份已自动补齐"
             "imap authentication" in text || "imap auth" in text -> "IMAP 认证失败$endpoint，请确认已开启 IMAP/SMTP 服务，并填写客户端授权码"
             "smtp authentication" in text || "smtp auth" in text -> "SMTP 认证失败，请确认已开启 SMTP 服务，并填写客户端授权码"
             "authentication" in text || "password" in text || "login" in text -> "邮箱认证失败，请确认应用专用密码和服务器设置"

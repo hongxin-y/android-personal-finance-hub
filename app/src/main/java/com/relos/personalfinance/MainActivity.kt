@@ -210,6 +210,7 @@ private fun FinanceHubApp(
     var wechatExportGuideOpen by remember(state.demoMode) { mutableStateOf(false) }
     var cmbExportGuideKind by remember(state.demoMode) { mutableStateOf<CmbExportKind?>(null) }
     var emailEditorOpen by rememberSaveable { mutableStateOf(false) }
+    var emailEditorAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var emailSetupPromptOpen by rememberSaveable { mutableStateOf(false) }
     var emailSetupPromptDismissed by rememberSaveable { mutableStateOf(false) }
     var ledgerWorkbenchOpen by remember(state.demoMode) { mutableStateOf(false) }
@@ -585,12 +586,19 @@ private fun FinanceHubApp(
                          emailAccounts = emailAccounts,
                          emailBusy = emailBusy,
                          emailNotice = emailNotice,
-                         onOpenEmailEditor = { emailEditorOpen = true },
+                         onOpenEmailEditor = {
+                             emailEditorAccountId = null
+                             emailEditorOpen = true
+                         },
                          onResendEmailVerification = vm::resendEmailVerification,
                          onCheckEmailVerification = vm::checkEmailVerification,
                          onVerifyEmailCode = vm::verifyEmailCode,
                          onSyncEmailNow = vm::syncEmailNow,
                          onSetEmailEnabled = vm::setEmailEnabled,
+                         onEditEmail = { accountId ->
+                             emailEditorAccountId = accountId
+                             emailEditorOpen = true
+                         },
                          onDeleteEmailAccount = vm::deleteEmailAccount,
                     )
                     }
@@ -755,6 +763,7 @@ private fun FinanceHubApp(
             onOpenEmailSettings = {
                 alipayExportGuideOpen = false
                 vm.selectTab(FinanceTab.SETTINGS)
+                emailEditorAccountId = null
                 emailEditorOpen = true
             },
         )
@@ -765,6 +774,7 @@ private fun FinanceHubApp(
             onOpenEmailSettings = {
                 wechatExportGuideOpen = false
                 vm.selectTab(FinanceTab.SETTINGS)
+                emailEditorAccountId = null
                 emailEditorOpen = true
             },
         )
@@ -776,6 +786,7 @@ private fun FinanceHubApp(
             onOpenEmailSettings = {
                 cmbExportGuideKind = null
                 vm.selectTab(FinanceTab.SETTINGS)
+                emailEditorAccountId = null
                 emailEditorOpen = true
             },
         )
@@ -797,6 +808,7 @@ private fun FinanceHubApp(
                 TextButton(onClick = {
                     emailSetupPromptOpen = false
                     emailSetupPromptDismissed = true
+                    emailEditorAccountId = null
                     emailEditorOpen = true
                 }) { Text("现在配置") }
             },
@@ -810,9 +822,16 @@ private fun FinanceHubApp(
     }
     if (emailEditorOpen) {
         EmailAccountEditorDialog(
+            account = emailAccounts.firstOrNull { it.accountId == emailEditorAccountId },
             busy = emailBusy,
-            onDismiss = { emailEditorOpen = false },
-            onSave = vm::addEmailAccount,
+            onDismiss = {
+                emailEditorOpen = false
+                emailEditorAccountId = null
+            },
+            onSave = { draft ->
+                val accountId = emailEditorAccountId
+                if (accountId == null) vm.addEmailAccount(draft) else vm.updateEmailAccount(accountId, draft)
+            },
         )
     }
     if (maintenanceOpen) {

@@ -57,6 +57,7 @@ internal fun EmailAccountsCard(
     onVerifyCode: (String, String) -> Unit,
     onSyncNow: () -> Unit,
     onSetEnabled: (String, Boolean) -> Unit,
+    onEdit: (String) -> Unit,
     onDelete: (String) -> Unit,
 ) {
     ContentCard {
@@ -91,6 +92,7 @@ internal fun EmailAccountsCard(
                 onCheckVerification = { onCheckVerification(account.accountId) },
                 onVerifyCode = onVerifyCode,
                 onSetEnabled = { enabled -> onSetEnabled(account.accountId, enabled) },
+                onEdit = { onEdit(account.accountId) },
                 onDelete = { onDelete(account.accountId) },
             )
             if (index < accounts.lastIndex) {
@@ -121,6 +123,7 @@ private fun EmailAccountRow(
     onCheckVerification: () -> Unit,
     onVerifyCode: (String, String) -> Unit,
     onSetEnabled: (Boolean) -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     var deleteConfirmOpen by rememberSaveable(account.accountId) { mutableStateOf(false) }
@@ -158,21 +161,46 @@ private fun EmailAccountRow(
                 )
             }
             if (verified) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("自动监控", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            if (account.enabled) "已开启，收到账单附件后自动检查" else "已暂停，不会读取这个邮箱",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            "最近检查：${formatEmailSyncTime(account.lastSyncAtEpochMs)}；后台约每 6 小时检查一次",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !busy) { onSetEnabled(!account.enabled) },
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (account.enabled) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        },
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (account.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (account.enabled) "自动监控已开启" else "自动监控已暂停",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (account.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                if (account.enabled) "收到账单附件后自动检查，点击此区域可暂停" else "当前不会读取这个邮箱，点击此区域即可开启",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "最近检查：${formatEmailSyncTime(account.lastSyncAtEpochMs)}；后台约每 6 小时检查一次",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = account.enabled, onCheckedChange = onSetEnabled, enabled = !busy)
                     }
-                    Switch(checked = account.enabled, onCheckedChange = onSetEnabled, enabled = !busy)
                 }
             } else {
                 Text(
@@ -198,9 +226,19 @@ private fun EmailAccountRow(
                     TextButton(onClick = onResendVerification, enabled = !busy, modifier = Modifier.weight(1f)) { Text("重新发送") }
                 }
             }
-            TextButton(onClick = { deleteConfirmOpen = true }, enabled = !busy) { Text("解绑邮箱") }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(onClick = onEdit, enabled = !busy, modifier = Modifier.weight(1f)) { Text("编辑邮箱") }
+                TextButton(onClick = { deleteConfirmOpen = true }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("解绑邮箱") }
+            }
             if (account.lastSyncError != null) {
-                Text(account.lastSyncError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text(
+                    "上次检查失败：${account.lastSyncError}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
         }
     }
@@ -219,33 +257,38 @@ private fun EmailAccountRow(
 
 @Composable
 internal fun EmailAccountEditorDialog(
+    account: EmailAccountEntity? = null,
     busy: Boolean,
     onDismiss: () -> Unit,
     onSave: (EmailAccountDraft) -> Unit,
 ) {
-    var email by rememberSaveable { mutableStateOf("") }
-    var displayName by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
-    var imapHost by rememberSaveable { mutableStateOf("") }
-    var imapPort by rememberSaveable { mutableStateOf("993") }
-    var imapSsl by rememberSaveable { mutableStateOf(true) }
-    var smtpHost by rememberSaveable { mutableStateOf("") }
-    var smtpPort by rememberSaveable { mutableStateOf("465") }
-    var smtpSsl by rememberSaveable { mutableStateOf(true) }
-    var smtpStartTls by rememberSaveable { mutableStateOf(false) }
-    var advanced by rememberSaveable { mutableStateOf(false) }
-    var credentialInfoOpen by rememberSaveable { mutableStateOf(false) }
+    var email by rememberSaveable(account?.accountId) { mutableStateOf(account?.email.orEmpty()) }
+    var displayName by rememberSaveable(account?.accountId) { mutableStateOf(account?.displayName.orEmpty()) }
+    var password by rememberSaveable(account?.accountId) { mutableStateOf("") }
+    var imapHost by rememberSaveable(account?.accountId) { mutableStateOf(account?.imapHost.orEmpty()) }
+    var imapPort by rememberSaveable(account?.accountId) { mutableStateOf((account?.imapPort ?: 993).toString()) }
+    var imapSsl by rememberSaveable(account?.accountId) { mutableStateOf(account?.imapSsl ?: true) }
+    var smtpHost by rememberSaveable(account?.accountId) { mutableStateOf(account?.smtpHost.orEmpty()) }
+    var smtpPort by rememberSaveable(account?.accountId) { mutableStateOf((account?.smtpPort ?: 465).toString()) }
+    var smtpSsl by rememberSaveable(account?.accountId) { mutableStateOf(account?.smtpSsl ?: true) }
+    var smtpStartTls by rememberSaveable(account?.accountId) { mutableStateOf(account?.smtpStartTls ?: false) }
+    var advanced by rememberSaveable(account?.accountId) { mutableStateOf(account != null) }
+    var credentialInfoOpen by rememberSaveable(account?.accountId) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("添加邮箱") },
+        title = { Text(if (account == null) "添加邮箱" else "编辑邮箱") },
         text = {
             Column(
                 Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "需要填写邮箱应用专用密码/客户端授权码，不要填写网页登录密码。保存后 App 会向该邮箱发送验证邮件，请把邮件中的 6 位验证码填回这里。",
+                    if (account == null) {
+                        "需要填写邮箱应用专用密码/客户端授权码，不要填写网页登录密码。保存后 App 会向该邮箱发送验证邮件，请把邮件中的 6 位验证码填回这里。"
+                    } else {
+                        "不会显示已保存的授权码。请重新填写客户端授权码，保存后会重新验证这个邮箱，已有账单不会删除。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -330,7 +373,7 @@ internal fun EmailAccountEditorDialog(
                     onDismiss()
                 },
                 enabled = !busy && email.contains("@") && password.isNotBlank() && imapHost.isNotBlank() && smtpHost.isNotBlank(),
-            ) { Text("发送验证邮件") }
+            ) { Text(if (account == null) "发送验证邮件" else "保存并重新验证") }
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") } },
     )

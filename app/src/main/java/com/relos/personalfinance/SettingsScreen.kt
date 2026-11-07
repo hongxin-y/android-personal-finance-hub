@@ -88,6 +88,7 @@ internal fun SettingsScreen(
     onVerifyEmailCode: (String, String) -> Unit = { _, _ -> },
     onSyncEmailNow: () -> Unit = {},
     onSetEmailEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onEditEmail: (String) -> Unit = {},
     onDeleteEmailAccount: (String) -> Unit = {},
 ) {
     var diagnosisQuery by rememberSaveable { mutableStateOf("") }
@@ -133,6 +134,7 @@ internal fun SettingsScreen(
             onVerifyCode = onVerifyEmailCode,
             onSyncNow = onSyncEmailNow,
             onSetEnabled = onSetEmailEnabled,
+            onEdit = onEditEmail,
             onDelete = onDeleteEmailAccount,
         )
 

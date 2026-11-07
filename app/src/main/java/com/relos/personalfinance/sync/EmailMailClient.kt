@@ -1,5 +1,7 @@
 package com.relos.personalfinance.sync
 
+import com.sun.mail.imap.IMAPStore
+import com.relos.personalfinance.BuildConfig
 import com.relos.personalfinance.data.EmailAccountEntity
 import com.relos.personalfinance.data.ProviderKey
 import java.util.Date
@@ -177,6 +179,25 @@ class EmailMailClient {
         return session.getStore(protocol).also {
             try {
                 it.connect(account.imapHost, account.imapPort, account.username, normalizedPassword)
+                // 网易邮箱会在未收到 RFC 2971 IMAP ID 时返回「Unsafe Login」，
+                // 表现为登录成功后打开 INBOX 失败。JavaMail 的 IMAPStore 提供了
+                // id 扩展，连接后立即发送客户端身份即可兼容这类服务器。
+                if (it is IMAPStore) {
+                    try {
+                        it.id(
+                            mapOf(
+                                "name" to "PersonalFinanceHub",
+                                "version" to "${BuildConfig.VERSION_NAME}",
+                                "vendor" to "PersonalFinanceHub",
+                                "support-email" to "support@personalfinance.local",
+                            ),
+                        )
+                    } catch (idError: Throwable) {
+                        if (!idError.message.orEmpty().contains("ID not supported", ignoreCase = true)) {
+                            throw idError
+                        }
+                    }
+                }
             } catch (error: Throwable) {
                 runCatching { it.close() }
                 val detail = error.message.orEmpty()

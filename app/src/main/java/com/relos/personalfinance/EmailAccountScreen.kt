@@ -1,6 +1,7 @@
 package com.relos.personalfinance
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -26,6 +28,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -218,6 +222,7 @@ internal fun EmailAccountEditorDialog(
     var smtpSsl by rememberSaveable { mutableStateOf(true) }
     var smtpStartTls by rememberSaveable { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
+    var credentialInfoOpen by rememberSaveable { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -237,7 +242,24 @@ internal fun EmailAccountEditorDialog(
                 OutlinedTextField(
                     password,
                     { password = it },
-                    label = { Text("应用专用密码 / 客户端授权码") },
+                    label = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("应用专用密码 / 客户端授权码")
+                            Box(
+                                modifier = Modifier
+                                    .padding(start = 4.dp)
+                                    .semantics { contentDescription = "如何获取邮箱授权码" }
+                                    .clickable { credentialInfoOpen = true },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "ⓘ",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
+                    },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
@@ -300,4 +322,26 @@ internal fun EmailAccountEditorDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") } },
     )
+    if (credentialInfoOpen) {
+        AlertDialog(
+            onDismissRequest = { credentialInfoOpen = false },
+            title = { Text("如何获取这个码") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("这里填写邮箱服务商生成的第三方客户端密码，不是邮箱网页登录密码。")
+                    Text("163 邮箱：用浏览器打开 mail.163.com → 设置 → POP3/SMTP/IMAP → 开启 IMAP/SMTP 服务 → 按提示验证 → 复制客户端授权码。")
+                    Text("QQ 邮箱：网页版邮箱设置 → 账户 → POP3/IMAP/SMTP 服务 → 开启 IMAP/SMTP → 生成授权码。")
+                    Text("Gmail：Google 账号 → 安全性 → 开启两步验证 → 应用专用密码 → 生成邮件客户端密码。")
+                    Text("Outlook：Microsoft 账号的高级安全选项 → 两步验证 → 应用密码（如果账号提供此选项）。")
+                    Text("授权码通常只显示一次，可以在邮箱安全设置中撤销并重新生成。不要把邮箱主密码填在这里。")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { credentialInfoOpen = false }) { Text("知道了") }
+            },
+        )
+    }
 }

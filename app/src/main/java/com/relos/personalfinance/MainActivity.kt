@@ -518,7 +518,7 @@ private fun FinanceHubApp(
                                 cmbExportGuideKind = kind
                                 snackbarScope.launch {
                                     snackbar.showSnackbar(
-                                        if (kind == CmbExportKind.CREDIT_CARD) "已打开掌上生活，请进入“查账还款 → 账单”查看明细并导出"
+                                        if (kind == CmbExportKind.CREDIT_CARD) "已尝试打开掌上生活账单入口，请查看账单明细并导出"
                                         else "已打开招商银行，请进入普通账单/交易明细导出",
                                     )
                                 }

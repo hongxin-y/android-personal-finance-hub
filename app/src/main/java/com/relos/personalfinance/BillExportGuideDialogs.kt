@@ -8,6 +8,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
+internal enum class CmbExportKind {
+    STATEMENT,
+    CREDIT_CARD,
+}
+
 @Composable
 internal fun WechatExportGuideDialog(
     onDismiss: () -> Unit,
@@ -34,19 +39,24 @@ internal fun WechatExportGuideDialog(
 
 @Composable
 internal fun CmbExportGuideDialog(
+    kind: CmbExportKind,
     onDismiss: () -> Unit,
     onOpenEmailSettings: () -> Unit = {},
 ) {
+    val title = if (kind == CmbExportKind.CREDIT_CARD) "招商银行信用卡账单" else "招商银行普通账单"
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("招商银行导出账单") },
+        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("招商银行普通账单和信用卡账单都支持邮件监听，但申请和身份验证必须在招商银行官方 App 内完成：")
-                Text("1. 普通账单：进入账户/交易明细/账单，选择时间范围后使用“导出”或“发送到邮箱”")
-                Text("2. 信用卡账单：进入信用卡 → 账单/电子账单，选择账期后发送到邮箱")
-                Text("3. 收件邮箱必须是本 App 已验证的邮箱；普通流水通常是 PDF/Excel，信用卡对账单通常是带文字层的 PDF")
-                Text("4. 邮件到达后会自动识别招商银行普通账单或信用卡账单并导入；扫描图片和加密 PDF 仍需在银行重新导出")
+                Text("申请和身份验证必须在招商银行官方 App 内完成：")
+                if (kind == CmbExportKind.CREDIT_CARD) {
+                    Text("1. 进入信用卡 → 账单/电子账单，选择账期后使用“发送到邮箱”")
+                } else {
+                    Text("1. 进入账户 → 交易明细/账单，选择时间范围后使用“导出”或“发送到邮箱”")
+                }
+                Text("2. 收件邮箱必须是本 App 已验证的邮箱；普通流水通常是 PDF/Excel，信用卡对账单通常是带文字层的 PDF")
+                Text("3. 邮件到达后会自动识别招商银行普通账单或信用卡账单并导入；扫描图片和加密 PDF 仍需在银行重新导出")
             }
         },
         confirmButton = {

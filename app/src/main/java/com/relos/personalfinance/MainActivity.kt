@@ -208,7 +208,7 @@ private fun FinanceHubApp(
     var maintenanceOpen by remember(state.demoMode) { mutableStateOf(false) }
     var alipayExportGuideOpen by remember(state.demoMode) { mutableStateOf(false) }
     var wechatExportGuideOpen by remember(state.demoMode) { mutableStateOf(false) }
-    var cmbExportGuideOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var cmbExportGuideKind by remember(state.demoMode) { mutableStateOf<CmbExportKind?>(null) }
     var emailEditorOpen by rememberSaveable { mutableStateOf(false) }
     var emailSetupPromptOpen by rememberSaveable { mutableStateOf(false) }
     var emailSetupPromptDismissed by rememberSaveable { mutableStateOf(false) }
@@ -508,10 +508,15 @@ private fun FinanceHubApp(
                                 snackbarScope.launch { snackbar.showSnackbar("未检测到微信，请先安装微信后再试") }
                             }
                         },
-                        onOpenCmb = {
+                        onOpenCmb = { kind ->
                             if (CmbBillExportLauncher.launch(context)) {
-                                cmbExportGuideOpen = true
-                                snackbarScope.launch { snackbar.showSnackbar("已打开招商银行，请选择普通账单或信用卡账单导出") }
+                                cmbExportGuideKind = kind
+                                snackbarScope.launch {
+                                    snackbar.showSnackbar(
+                                        if (kind == CmbExportKind.CREDIT_CARD) "已打开招商银行，请进入信用卡账单导出"
+                                        else "已打开招商银行，请进入普通账单/交易明细导出",
+                                    )
+                                }
                             } else {
                                 snackbarScope.launch { snackbar.showSnackbar("未检测到招商银行 App，请先安装后再试") }
                             }
@@ -758,11 +763,12 @@ private fun FinanceHubApp(
             },
         )
     }
-    if (cmbExportGuideOpen) {
+    cmbExportGuideKind?.let { kind ->
         CmbExportGuideDialog(
-            onDismiss = { cmbExportGuideOpen = false },
+            kind = kind,
+            onDismiss = { cmbExportGuideKind = null },
             onOpenEmailSettings = {
-                cmbExportGuideOpen = false
+                cmbExportGuideKind = null
                 vm.selectTab(FinanceTab.SETTINGS)
                 emailEditorOpen = true
             },
@@ -984,7 +990,7 @@ private fun ImportTab(    state: MainUiState,
     onPickFile: (ProviderKey) -> Unit,
     onOpenAlipay: () -> Unit,
     onOpenWechat: () -> Unit,
-    onOpenCmb: () -> Unit,
+    onOpenCmb: (CmbExportKind) -> Unit,
     onPickFiles: (ProviderKey) -> Unit = {},
     onPickFolder: (ProviderKey) -> Unit = {},
     onManageImports: () -> Unit = {},
@@ -1039,12 +1045,17 @@ private fun ImportTab(    state: MainUiState,
             }
             if (state.provider == ProviderKey.CMB) {
                 PButtonSecondary(
-                    onClick = onOpenCmb,
+                    onClick = { onOpenCmb(CmbExportKind.STATEMENT) },
                     enabled = !state.busy && state.preview == null && !state.demoMode,
-                    modifier = Modifier.fillMaxWidth().testTag("import-cmb-open-bill"),
-                ) { Text("打开招商银行并申请账单") }
+                    modifier = Modifier.fillMaxWidth().testTag("import-cmb-open-statement"),
+                ) { Text("打开招商银行并申请普通账单") }
+                PButtonSecondary(
+                    onClick = { onOpenCmb(CmbExportKind.CREDIT_CARD) },
+                    enabled = !state.busy && state.preview == null && !state.demoMode,
+                    modifier = Modifier.fillMaxWidth().testTag("import-cmb-open-credit-card"),
+                ) { Text("打开招商银行并申请信用卡账单") }
                 Text(
-                    "普通账单和信用卡账单都支持；请在招商银行官方 App 内选择对应账期并发送到已验证邮箱。",
+                    "两种账单都会监听已验证邮箱；请在招商银行官方 App 内完成对应账期和收件邮箱设置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-cmb-export-help"),

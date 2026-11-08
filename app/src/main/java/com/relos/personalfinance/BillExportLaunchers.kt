@@ -22,9 +22,12 @@ object WechatBillExportLauncher {
             setPackage(WECHAT_PACKAGE)
             addCategory(Intent.CATEGORY_BROWSABLE)
         }
-        // 直接把解析到的微信 Activity 写入 ComponentName，避免双开/分身环境
-        // 弹出选择器后路由没有继续执行。找不到账单路由时再回退到微信首页。
-        if (launchResolvedActivity(context, paymentRecordIntent)) return true
+        // 双开/分身时系统会为同一个包名显示多个微信实例。自定义账单路由
+        // 交给这个选择器后，部分微信版本选中实例却不会继续处理 URI；此时
+        // 直接走微信首页，保证选择实例后至少能进入微信，再按说明进入账单。
+        val routeTargets = context.packageManager.queryIntentActivities(paymentRecordIntent, 0)
+            .filter { it.activityInfo.packageName == WECHAT_PACKAGE }
+        if (routeTargets.size == 1 && launchResolvedActivity(context, paymentRecordIntent)) return true
         return launchPackage(context, WECHAT_PACKAGE)
     }
 

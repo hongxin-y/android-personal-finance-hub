@@ -19,6 +19,7 @@ object WechatBillExportLauncher {
     fun launch(context: Context): Boolean {
         val paymentRecordIntent = Intent(Intent.ACTION_VIEW, Uri.parse(WECHAT_PAYMENT_RECORD_URI)).apply {
             setPackage(WECHAT_PACKAGE)
+            addCategory(Intent.CATEGORY_BROWSABLE)
         }
         if (launchIntent(context, paymentRecordIntent)) return true
         return launchPackage(context, WECHAT_PACKAGE)
@@ -54,12 +55,17 @@ object CmbBillExportLauncher {
 }
 
 private fun launchPackage(context: Context, packageName: String): Boolean {
-    val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+    val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+        ?: Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            setPackage(packageName)
+        }
     return launchIntent(context, intent)
 }
 
 private fun launchIntent(context: Context, intent: Intent): Boolean {
     return try {
+        if (intent.resolveActivity(context.packageManager) == null) return false
         if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
         true

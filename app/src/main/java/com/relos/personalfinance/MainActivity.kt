@@ -520,7 +520,7 @@ private fun FinanceHubApp(
                                 snackbarScope.launch {
                                     snackbar.showSnackbar(
                                         if (kind == CmbExportKind.CREDIT_CARD) "已尝试打开掌上生活账单入口，请查看账单明细并导出"
-                                        else "已打开招商银行，请进入普通账单/交易明细导出",
+                                        else "已打开招商银行，请进入“账户总览 → 选择账户 → 交易明细”",
                                     )
                                 }
                             } else {
@@ -1073,14 +1073,14 @@ private fun ImportTab(    state: MainUiState,
                     onClick = { onOpenCmb(CmbExportKind.STATEMENT) },
                     enabled = !state.busy && state.preview == null && !state.demoMode,
                     modifier = Modifier.fillMaxWidth().testTag("import-cmb-open-statement"),
-                ) { Text("打开招商银行并申请普通账单") }
+                ) { Text("打开招商银行并查看交易明细") }
                 PButtonSecondary(
                     onClick = { onOpenCmb(CmbExportKind.CREDIT_CARD) },
                     enabled = !state.busy && state.preview == null && !state.demoMode,
                     modifier = Modifier.fillMaxWidth().testTag("import-cmb-open-credit-card"),
                 ) { Text("打开掌上生活并申请信用卡账单") }
                 Text(
-                    "普通流水打开招商银行 App；信用卡账单打开掌上生活。两种账单都会监听已验证邮箱，请在对应 App 内完成账期和收件邮箱设置。",
+                    "普通流水打开招商银行 App，并提示进入账户总览查看交易明细；信用卡账单打开掌上生活。两种账单都会监听已验证邮箱，请在对应 App 内完成账期和收件邮箱设置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-cmb-export-help"),

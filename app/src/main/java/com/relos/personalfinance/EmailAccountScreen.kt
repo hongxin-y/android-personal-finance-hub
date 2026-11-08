@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +82,18 @@ internal fun EmailAccountsCard(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        notice?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (it.contains("失败") || it.contains("不正确") || it.contains("错误")) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
+                modifier = Modifier.testTag("email-notice"),
+            )
+        }
         if (accounts.isEmpty()) {
             Text("还没有绑定邮箱。", style = MaterialTheme.typography.bodyMedium)
         }
@@ -108,9 +121,6 @@ internal fun EmailAccountsCard(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("检查所有已验证邮箱")
-        }
-        notice?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
     }
 }

@@ -76,6 +76,13 @@ import com.relos.personalfinance.importer.ImportDeleteMode
 import com.relos.personalfinance.importer.ImportDeletePreview
 import kotlinx.coroutines.launch
 
+private enum class BillExportGuideTarget {
+    ALIPAY,
+    WECHAT,
+    CMB_STATEMENT,
+    CMB_CREDIT_CARD,
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -205,9 +212,7 @@ private fun FinanceHubApp(
     // 从交易详情跳去规则页时记住原交易，返回时把详情原样打开（规格 §B5）。
     var catalogReturnEvent by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
     var maintenanceOpen by remember(state.demoMode) { mutableStateOf(false) }
-    var alipayExportGuideOpen by remember(state.demoMode) { mutableStateOf(false) }
-    var wechatExportGuideOpen by remember(state.demoMode) { mutableStateOf(false) }
-    var cmbExportGuideKind by remember(state.demoMode) { mutableStateOf<CmbExportKind?>(null) }
+    var billExportGuideTarget by remember(state.demoMode) { mutableStateOf<BillExportGuideTarget?>(null) }
     var emailEditorOpen by rememberSaveable { mutableStateOf(false) }
     var emailEditorAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var emailSetupPromptOpen by rememberSaveable { mutableStateOf(false) }
@@ -493,13 +498,17 @@ private fun FinanceHubApp(
                             folderPicker.launch(null)
                         },
                         onOpenAlipay = {
-                            alipayExportGuideOpen = true
+                            billExportGuideTarget = BillExportGuideTarget.ALIPAY
                         },
                         onOpenWechat = {
-                            wechatExportGuideOpen = true
+                            billExportGuideTarget = BillExportGuideTarget.WECHAT
                         },
                         onOpenCmb = { kind ->
-                            cmbExportGuideKind = kind
+                            billExportGuideTarget = if (kind == CmbExportKind.CREDIT_CARD) {
+                                BillExportGuideTarget.CMB_CREDIT_CARD
+                            } else {
+                                BillExportGuideTarget.CMB_STATEMENT
+                            }
                         },
                         onManageImports = {
                             vm.startHistorySelection()
@@ -730,11 +739,11 @@ private fun FinanceHubApp(
             onDismiss = vm::dismissBatchImportDelete,
         )
     }
-    if (alipayExportGuideOpen) {
+    if (billExportGuideTarget == BillExportGuideTarget.ALIPAY) {
         AlipayExportGuideDialog(
-            onDismiss = { alipayExportGuideOpen = false },
+            onDismiss = { billExportGuideTarget = null },
             onLaunchAlipay = {
-                alipayExportGuideOpen = false
+                billExportGuideTarget = null
                 when (val result = AlipayBillExportLauncher.launch(context)) {
                     AlipayBillExportLauncher.Result.BILL_PAGE_OPENED -> snackbarScope.launch {
                         snackbar.showSnackbar("已打开支付宝账单页；请在支付宝选择“开具交易流水证明”并发送到邮箱")
@@ -748,18 +757,18 @@ private fun FinanceHubApp(
                 }
             },
             onOpenEmailSettings = {
-                alipayExportGuideOpen = false
+                billExportGuideTarget = null
                 vm.selectTab(FinanceTab.SETTINGS)
                 emailEditorAccountId = null
                 emailEditorOpen = true
             },
         )
     }
-    if (wechatExportGuideOpen) {
+    if (billExportGuideTarget == BillExportGuideTarget.WECHAT) {
         WechatExportGuideDialog(
-            onDismiss = { wechatExportGuideOpen = false },
+            onDismiss = { billExportGuideTarget = null },
             onLaunchWechat = {
-                wechatExportGuideOpen = false
+                billExportGuideTarget = null
                 if (WechatBillExportLauncher.launch(context)) {
                     snackbarScope.launch { snackbar.showSnackbar("已尝试打开微信支付账单，请选择账单下载") }
                 } else {
@@ -767,19 +776,24 @@ private fun FinanceHubApp(
                 }
             },
             onOpenEmailSettings = {
-                wechatExportGuideOpen = false
+                billExportGuideTarget = null
                 vm.selectTab(FinanceTab.SETTINGS)
                 emailEditorAccountId = null
                 emailEditorOpen = true
             },
         )
     }
-    cmbExportGuideKind?.let { kind ->
+    val cmbGuideKind = when (billExportGuideTarget) {
+        BillExportGuideTarget.CMB_CREDIT_CARD -> CmbExportKind.CREDIT_CARD
+        BillExportGuideTarget.CMB_STATEMENT -> CmbExportKind.STATEMENT
+        else -> null
+    }
+    cmbGuideKind?.let { kind ->
         CmbExportGuideDialog(
             kind = kind,
-            onDismiss = { cmbExportGuideKind = null },
+            onDismiss = { billExportGuideTarget = null },
             onLaunchCmb = {
-                cmbExportGuideKind = null
+                billExportGuideTarget = null
                 val opened = if (kind == CmbExportKind.CREDIT_CARD) {
                     CmbBillExportLauncher.launchCreditCard(context)
                 } else {
@@ -798,7 +812,7 @@ private fun FinanceHubApp(
                 }
             },
             onOpenEmailSettings = {
-                cmbExportGuideKind = null
+                billExportGuideTarget = null
                 vm.selectTab(FinanceTab.SETTINGS)
                 emailEditorAccountId = null
                 emailEditorOpen = true

@@ -493,48 +493,13 @@ private fun FinanceHubApp(
                             folderPicker.launch(null)
                         },
                         onOpenAlipay = {
-                            val result = AlipayBillExportLauncher.launch(context)
-                            if (result != AlipayBillExportLauncher.Result.NOT_INSTALLED) {
-                                alipayExportGuideOpen = true
-                            }
-                            when (result) {
-                                AlipayBillExportLauncher.Result.BILL_PAGE_OPENED -> snackbarScope.launch {
-                                    snackbar.showSnackbar("已打开支付宝账单页；请在支付宝选择“开具交易流水证明”并发送到邮箱")
-                                }
-                                AlipayBillExportLauncher.Result.APP_OPENED -> snackbarScope.launch {
-                                    snackbar.showSnackbar("已打开支付宝，请进入“我的 → 账单”开始导出")
-                                }
-                                AlipayBillExportLauncher.Result.NOT_INSTALLED -> snackbarScope.launch {
-                                    snackbar.showSnackbar("未检测到支付宝，请先安装支付宝后再试")
-                                }
-                            }
+                            alipayExportGuideOpen = true
                         },
                         onOpenWechat = {
-                            if (WechatBillExportLauncher.launch(context)) {
-                                wechatExportGuideOpen = true
-                                snackbarScope.launch { snackbar.showSnackbar("已尝试打开微信支付账单，请选择账单下载") }
-                            } else {
-                                snackbarScope.launch { snackbar.showSnackbar("未检测到微信，请先安装微信后再试") }
-                            }
+                            wechatExportGuideOpen = true
                         },
                         onOpenCmb = { kind ->
-                            val opened = if (kind == CmbExportKind.CREDIT_CARD) {
-                                CmbBillExportLauncher.launchCreditCard(context)
-                            } else {
-                                CmbBillExportLauncher.launchStatement(context)
-                            }
-                            if (opened) {
-                                cmbExportGuideKind = kind
-                                snackbarScope.launch {
-                                    snackbar.showSnackbar(
-                                        if (kind == CmbExportKind.CREDIT_CARD) "已尝试打开掌上生活账单入口，请查看账单明细并导出"
-                                        else "已打开招商银行，请进入“账户总览 → 选择账户 → 交易明细”",
-                                    )
-                                }
-                            } else {
-                                val appName = if (kind == CmbExportKind.CREDIT_CARD) "掌上生活" else "招商银行 App"
-                                snackbarScope.launch { snackbar.showSnackbar("未检测到$appName，请先安装后再试") }
-                            }
+                            cmbExportGuideKind = kind
                         },
                         onManageImports = {
                             vm.startHistorySelection()
@@ -768,6 +733,20 @@ private fun FinanceHubApp(
     if (alipayExportGuideOpen) {
         AlipayExportGuideDialog(
             onDismiss = { alipayExportGuideOpen = false },
+            onLaunchAlipay = {
+                alipayExportGuideOpen = false
+                when (val result = AlipayBillExportLauncher.launch(context)) {
+                    AlipayBillExportLauncher.Result.BILL_PAGE_OPENED -> snackbarScope.launch {
+                        snackbar.showSnackbar("已打开支付宝账单页；请在支付宝选择“开具交易流水证明”并发送到邮箱")
+                    }
+                    AlipayBillExportLauncher.Result.APP_OPENED -> snackbarScope.launch {
+                        snackbar.showSnackbar("已打开支付宝，请进入“我的 → 账单”开始导出")
+                    }
+                    AlipayBillExportLauncher.Result.NOT_INSTALLED -> snackbarScope.launch {
+                        snackbar.showSnackbar("未检测到支付宝，请先安装支付宝后再试")
+                    }
+                }
+            },
             onOpenEmailSettings = {
                 alipayExportGuideOpen = false
                 vm.selectTab(FinanceTab.SETTINGS)
@@ -779,6 +758,14 @@ private fun FinanceHubApp(
     if (wechatExportGuideOpen) {
         WechatExportGuideDialog(
             onDismiss = { wechatExportGuideOpen = false },
+            onLaunchWechat = {
+                wechatExportGuideOpen = false
+                if (WechatBillExportLauncher.launch(context)) {
+                    snackbarScope.launch { snackbar.showSnackbar("已尝试打开微信支付账单，请选择账单下载") }
+                } else {
+                    snackbarScope.launch { snackbar.showSnackbar("未检测到微信，请先安装微信后再试") }
+                }
+            },
             onOpenEmailSettings = {
                 wechatExportGuideOpen = false
                 vm.selectTab(FinanceTab.SETTINGS)
@@ -791,6 +778,25 @@ private fun FinanceHubApp(
         CmbExportGuideDialog(
             kind = kind,
             onDismiss = { cmbExportGuideKind = null },
+            onLaunchCmb = {
+                cmbExportGuideKind = null
+                val opened = if (kind == CmbExportKind.CREDIT_CARD) {
+                    CmbBillExportLauncher.launchCreditCard(context)
+                } else {
+                    CmbBillExportLauncher.launchStatement(context)
+                }
+                if (opened) {
+                    snackbarScope.launch {
+                        snackbar.showSnackbar(
+                            if (kind == CmbExportKind.CREDIT_CARD) "已尝试打开掌上生活账单入口，请查看账单明细并导出"
+                            else "已打开招商银行，请进入“账户总览 → 选择账户 → 交易明细”",
+                        )
+                    }
+                } else {
+                    val appName = if (kind == CmbExportKind.CREDIT_CARD) "掌上生活" else "招商银行 App"
+                    snackbarScope.launch { snackbar.showSnackbar("未检测到$appName，请先安装后再试") }
+                }
+            },
             onOpenEmailSettings = {
                 cmbExportGuideKind = null
                 vm.selectTab(FinanceTab.SETTINGS)
@@ -1057,7 +1063,7 @@ private fun ImportTab(    state: MainUiState,
                     modifier = Modifier.fillMaxWidth().testTag("import-alipay-open-bill"),
                 ) { Text("打开支付宝并开具账单") }
                 Text(
-                    "会跳转到支付宝账单页，并保留开具流水证明的步骤提示。时间范围、邮箱和支付验证需在支付宝内确认；可在设置页配置收件邮箱自动监控，或返回后在本页选择文件导入。",
+                    "点击后先查看操作说明，再由说明弹窗中的按钮打开支付宝。时间范围、邮箱和支付验证需在支付宝内确认；可在设置页配置收件邮箱自动监控，或返回后在本页选择文件导入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-alipay-export-help"),
@@ -1070,7 +1076,7 @@ private fun ImportTab(    state: MainUiState,
                     modifier = Modifier.fillMaxWidth().testTag("import-wechat-open-bill"),
                 ) { Text("打开微信并申请账单") }
                 Text(
-                    "会打开微信账单下载入口；时间范围、收件邮箱和身份验证需在微信内完成，邮件到达后由已验证邮箱自动导入。",
+                    "点击后先查看操作说明，再由说明弹窗中的按钮打开微信；时间范围、收件邮箱和身份验证需在微信内完成，邮件到达后由已验证邮箱自动导入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-wechat-export-help"),
@@ -1088,7 +1094,7 @@ private fun ImportTab(    state: MainUiState,
                     modifier = Modifier.fillMaxWidth().testTag("import-cmb-open-credit-card"),
                 ) { Text("打开掌上生活并申请信用卡账单") }
                 Text(
-                    "普通流水打开招商银行 App，并提示进入账户总览查看交易明细；信用卡账单打开掌上生活。两种账单都会监听已验证邮箱，请在对应 App 内完成账期和收件邮箱设置。",
+                    "点击后先查看操作说明，再由说明弹窗中的按钮打开招商银行或掌上生活；普通流水进入账户总览查看交易明细。两种账单都会监听已验证邮箱，请在对应 App 内完成账期和收件邮箱设置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-cmb-export-help"),
@@ -1156,6 +1162,7 @@ private fun ImportTab(    state: MainUiState,
 @Composable
 internal fun AlipayExportGuideDialog(
     onDismiss: () -> Unit,
+    onLaunchAlipay: () -> Unit = {},
     onOpenEmailSettings: () -> Unit = {},
 ) {
     AlertDialog(
@@ -1163,7 +1170,7 @@ internal fun AlipayExportGuideDialog(
         title = { Text("支付宝开具账单") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("支付宝没有向第三方 App 开放直接提交流水证明的接口，以下步骤需要在支付宝内确认：")
+                Text("支付宝没有向第三方 App 开放直接提交流水证明的接口。点击下方“打开支付宝”后，以下步骤需要在支付宝内确认：")
                 Text("1. 在账单页点击右上角“…”")
                 Text("2. 选择“开具交易流水证明”")
                 Text("3. 选择“用于个人对账（Excel）”并点击申请")
@@ -1174,6 +1181,7 @@ internal fun AlipayExportGuideDialog(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onLaunchAlipay) { Text("打开支付宝") }
                 TextButton(onClick = onOpenEmailSettings) { Text("配置收件邮箱") }
                 TextButton(onClick = onDismiss) { Text("知道了") }
             }

@@ -2,6 +2,7 @@ package com.relos.personalfinance
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -21,8 +22,19 @@ object WechatBillExportLauncher {
             setPackage(WECHAT_PACKAGE)
             addCategory(Intent.CATEGORY_BROWSABLE)
         }
-        if (launchIntent(context, paymentRecordIntent)) return true
+        // 直接把解析到的微信 Activity 写入 ComponentName，避免双开/分身环境
+        // 弹出选择器后路由没有继续执行。找不到账单路由时再回退到微信首页。
+        if (launchResolvedActivity(context, paymentRecordIntent)) return true
         return launchPackage(context, WECHAT_PACKAGE)
+    }
+
+    private fun launchResolvedActivity(context: Context, intent: Intent): Boolean {
+        val activityInfo = context.packageManager.queryIntentActivities(intent, 0)
+            .firstOrNull { it.activityInfo.packageName == WECHAT_PACKAGE }
+            ?.activityInfo
+            ?: return false
+        val explicitIntent = intent.setComponent(ComponentName(activityInfo.packageName, activityInfo.name))
+        return launchIntent(context, explicitIntent)
     }
 }
 

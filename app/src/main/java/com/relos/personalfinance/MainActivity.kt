@@ -808,7 +808,17 @@ private fun FinanceHubApp(
                     }
                 } else {
                     val appName = if (kind == CmbExportKind.CREDIT_CARD) "掌上生活" else "招商银行 App"
-                    snackbarScope.launch { snackbar.showSnackbar("未检测到$appName，请先安装后再试") }
+                    val packageName = if (kind == CmbExportKind.CREDIT_CARD) {
+                        CmbBillExportLauncher.CMB_LIFE_PACKAGE
+                    } else {
+                        CmbBillExportLauncher.CMB_BANK_PACKAGE
+                    }
+                    val message = if (CmbBillExportLauncher.isDisabled(context, packageName)) {
+                        "$appName 被手机支付安全策略暂时停用，请关闭 USB 调试后重新打开 $appName，再回到这里重试"
+                    } else {
+                        "未检测到$appName，请先安装后再试"
+                    }
+                    snackbarScope.launch { snackbar.showSnackbar(message) }
                 }
             },
             onOpenEmailSettings = {

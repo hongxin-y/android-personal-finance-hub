@@ -25,6 +25,14 @@ object CmbBillExportLauncher {
     /** 招商银行 App（普通账户流水）的包名。 */
     const val CMB_BANK_PACKAGE = "cmb.pb"
 
+    /**
+     * 招行公开的跨应用入口协议。它只负责把请求交给招行并打开首页，
+     * 不绕过登录、设备风控或账户选择；招行没有公开“流水打印”的稳定
+     * functionId，因此不能安全地拼接一个未经支持的直达地址。
+     */
+    const val CMB_HOME_URI =
+        "cmbmobilebank://CMBLS/FunctionJump?action=gochannel&channelname=Home"
+
     /** 掌上生活（信用卡账单）的包名。 */
     const val CMB_LIFE_PACKAGE = "com.cmbchina.ccd.pluto.cmbActivity"
 
@@ -38,7 +46,23 @@ object CmbBillExportLauncher {
     /** 保留旧入口，普通账单始终打开招商银行 App。 */
     fun launch(context: Context): Boolean = launchStatement(context)
 
-    fun launchStatement(context: Context): Boolean = launchPackage(context, CMB_BANK_PACKAGE)
+    /** 手机安全策略可能把招行标记为“停用直到使用”，此时启动 Intent 会静默失败。 */
+    fun isDisabled(context: Context, packageName: String = CMB_BANK_PACKAGE): Boolean {
+        return try {
+            !context.packageManager.getApplicationInfo(packageName, 0).enabled
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            false
+        }
+    }
+
+    fun launchStatement(context: Context): Boolean {
+        // 优先走招行公开的 URI 请求；部分版本未注册该协议时回退到官方启动入口。
+        val requestIntent = Intent(Intent.ACTION_VIEW, Uri.parse(CMB_HOME_URI)).apply {
+            setPackage(CMB_BANK_PACKAGE)
+        }
+        if (launchIntent(context, requestIntent)) return true
+        return launchPackage(context, CMB_BANK_PACKAGE)
+    }
 
     fun launchCreditCard(context: Context): Boolean {
         val billIntent = Intent(Intent.ACTION_VIEW, Uri.parse(CMB_LIFE_BILL_URI)).apply {

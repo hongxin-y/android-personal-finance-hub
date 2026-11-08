@@ -2,7 +2,6 @@ package com.relos.personalfinance
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -14,31 +13,12 @@ import android.net.Uri
 object WechatBillExportLauncher {
     const val WECHAT_PACKAGE = "com.tencent.mm"
 
-    /** 微信内部的支付账单页面入口，微信版本不支持时回退到首页。 */
-    private const val WECHAT_PAYMENT_RECORD_URI = "weixin://dl/paymentrecord"
-
-    fun launch(context: Context): Boolean {
-        val paymentRecordIntent = Intent(Intent.ACTION_VIEW, Uri.parse(WECHAT_PAYMENT_RECORD_URI)).apply {
-            setPackage(WECHAT_PACKAGE)
-            addCategory(Intent.CATEGORY_BROWSABLE)
-        }
-        // 双开/分身时系统会为同一个包名显示多个微信实例。自定义账单路由
-        // 交给这个选择器后，部分微信版本选中实例却不会继续处理 URI；此时
-        // 直接走微信首页，保证选择实例后至少能进入微信，再按说明进入账单。
-        val routeTargets = context.packageManager.queryIntentActivities(paymentRecordIntent, 0)
-            .filter { it.activityInfo.packageName == WECHAT_PACKAGE }
-        if (routeTargets.size == 1 && launchResolvedActivity(context, paymentRecordIntent)) return true
-        return launchPackage(context, WECHAT_PACKAGE)
-    }
-
-    private fun launchResolvedActivity(context: Context, intent: Intent): Boolean {
-        val activityInfo = context.packageManager.queryIntentActivities(intent, 0)
-            .firstOrNull { it.activityInfo.packageName == WECHAT_PACKAGE }
-            ?.activityInfo
-            ?: return false
-        val explicitIntent = intent.setComponent(ComponentName(activityInfo.packageName, activityInfo.name))
-        return launchIntent(context, explicitIntent)
-    }
+    /**
+     * 双开/分身和不同微信版本对 paymentrecord URI 的处理不一致：系统可能显示
+     * 选择器，但选中实例后不再消费 URI。直接打开微信首页是跨版本、跨分身最稳定
+     * 的入口，用户再按引导进入「我 → 服务 → 钱包 → 账单」。
+     */
+    fun launch(context: Context): Boolean = launchPackage(context, WECHAT_PACKAGE)
 }
 
 object CmbBillExportLauncher {

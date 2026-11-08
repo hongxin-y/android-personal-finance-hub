@@ -2,6 +2,7 @@ package com.relos.personalfinance
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -12,13 +13,22 @@ import android.net.Uri
  */
 object WechatBillExportLauncher {
     const val WECHAT_PACKAGE = "com.tencent.mm"
+    private const val WECHAT_SCHEME_ENTRY =
+        "com.tencent.mm.plugin.base.stub.WXCustomSchemeEntryActivity"
+    const val PAYMENT_RECORD_URI = "weixin://dl/paymentrecord"
 
     /**
-     * 双开/分身和不同微信版本对 paymentrecord URI 的处理不一致：系统可能显示
-     * 选择器，但选中实例后不再消费 URI。直接打开微信首页是跨版本、跨分身最稳定
-     * 的入口，用户再按引导进入「我 → 服务 → 钱包 → 账单」。
+     * 优先调用微信公开的 paymentrecord URI，并指定微信的公开 scheme 入口 Activity，
+     * 避免双开设备把 URI 分发给两个实例后丢失参数。旧版微信或分身实现不接受该
+     * Activity 时，再回退到微信首页，用户可按引导进入「我 → 服务 → 钱包 → 账单」。
      */
-    fun launch(context: Context): Boolean = launchPackage(context, WECHAT_PACKAGE)
+    fun launch(context: Context): Boolean {
+        val billIntent = Intent(Intent.ACTION_VIEW, Uri.parse(PAYMENT_RECORD_URI)).apply {
+            component = ComponentName(WECHAT_PACKAGE, WECHAT_SCHEME_ENTRY)
+        }
+        if (launchIntent(context, billIntent)) return true
+        return launchPackage(context, WECHAT_PACKAGE)
+    }
 }
 
 object CmbBillExportLauncher {

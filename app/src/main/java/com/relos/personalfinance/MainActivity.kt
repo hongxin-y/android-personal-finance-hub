@@ -64,7 +64,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relos.personalfinance.data.EditResult
-import com.relos.personalfinance.data.EmailVerificationStatus
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.InvalidTransactionDecision
@@ -228,9 +227,18 @@ private fun FinanceHubApp(
     val snackbar = remember { SnackbarHostState() }
     val snackbarScope = rememberCoroutineScope()
     val context = LocalContext.current
-    val hasVerifiedEmail = emailAccounts.any { it.verificationStatus == EmailVerificationStatus.VERIFIED.name }
-    LaunchedEffect(hasVerifiedEmail) {
-        if (!hasVerifiedEmail && !emailSetupPromptDismissed) emailSetupPromptOpen = true
+    val emailAccountsLoaded by vm.emailAccountsLoaded.collectAsStateWithLifecycle()
+    // “已配置”只表示本机已有邮箱账户；待验证账户也不应反复弹出首次配置提示。
+    // 是否已验证由设置页和邮箱卡片单独提示，不影响这里的首次引导判断。
+    val hasConfiguredEmail = emailAccounts.isNotEmpty()
+    LaunchedEffect(emailAccountsLoaded, hasConfiguredEmail, emailSetupPromptDismissed) {
+        if (!emailAccountsLoaded) return@LaunchedEffect
+        if (hasConfiguredEmail) {
+            // 数据库加载完成后发现已有账户，关闭首帧期间可能已经打开的提示。
+            emailSetupPromptOpen = false
+        } else if (!emailSetupPromptDismissed) {
+            emailSetupPromptOpen = true
+        }
     }
     var pickerProvider by rememberSaveable { mutableStateOf<ProviderKey?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

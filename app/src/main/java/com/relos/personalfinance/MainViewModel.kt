@@ -349,6 +349,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val emailAccounts: StateFlow<List<EmailAccountEntity>> = emailRepository.accountsFlow()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /**
+     * Room Flow 的首个值可能晚于首帧 Compose；单独暴露加载状态，避免把已有邮箱
+     * 暂时还没读出来误判成“尚未配置”并弹出配置提示。
+     */
+    val emailAccountsLoaded: StateFlow<Boolean> = emailRepository.accountsFlow()
+        .map { true }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     private val _emailBusy = MutableStateFlow(false)
     val emailBusy: StateFlow<Boolean> = _emailBusy.asStateFlow()
     private val _emailNotice = MutableStateFlow<String?>(null)

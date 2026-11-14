@@ -23,6 +23,8 @@ token*
 *credentials*
 *password*
 work/
+.oil-ui/
+AGENTS.md
 .idea/workspace.xml
 .idea/caches/
 .codex-attachments/
@@ -33,6 +35,40 @@ third_party/
 *.db-shm
 *.db-wal
 *.sqlite
+
+# 私人账单审计、真机/构建验收和实验记录只存于本机项目产物库。
+taskbook.md
+docs/acceptance_matrix_coverage.md
+docs/audit-fix-2026-10-31.md
+docs/build.md
+docs/downloadfile-12.md
+docs/downloadfile-13.md
+docs/environment_installation.md
+docs/fixes_and_historical_fx_v06.md
+docs/implementation-status-2026-11-01.md
+docs/implementation-status-2026-11-02.md
+docs/implementation_status.md
+docs/labor_review.md
+docs/ledger_reconciliation_validation_v3.py
+docs/offline-replay-baseline.md
+docs/offline-replay-verification.md
+docs/reconciliation_and_cmb_pdf_v05.md
+docs/s7-strict-verification.md
+docs/transaction_ui_v03.md
+docs/ui-audit-2026-10-30.md
+docs/v015-list-visibility.md
+docs/v016-organize-navigation-and-rule-catalog.md
+docs/v07_labor_result.md
+docs/v08_labor_result.md
+docs/v08_statistics_filters.md
+docs/v09_ui_and_reconciliation.md
+docs/verification_v02.md
+docs/verification_v03.md
+docs/verification_v05.md
+docs/verification_v06.md
+docs/verification_v07.md
+docs/verification_v08.md
+docs/verification_v09.md
 
 # Bundled fictional fixtures required by the debug demo and its tests.
 !app/src/debug/assets/demo/alipay_demo_*.csv

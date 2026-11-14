@@ -8,3 +8,8 @@ This library also includes font/CMap/glyph resources and Bouncy Castle libraries
 Their original font/CMap/glyph notices are retained in the dependency resources.
 Bouncy Castle's license is reproduced in BouncyCastle-LICENSE.txt.
 The included test PDF is fictional and is not part of the application.
+
+Noto Sans SC
+The application UI includes Noto Sans SC font software.
+Source: https://fonts.google.com/noto/specimen/Noto+Sans+SC
+License: SIL Open Font License 1.1 (OFL-1.1), reproduced in OFL-1.1.txt.

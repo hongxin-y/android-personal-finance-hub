@@ -154,7 +154,7 @@ v0.1 的 `StatementParser.parseDelimited` 用 `text.lineSequence().filter { it.i
 | `MigrationTest` | 6 | 手写 v1 库迁移保留旧行/哈希/指纹、来源补回、新唯一键、重导幂等、同号变体标复核、多重集数量守恒、不同金额行错位不误匹配、新旧原始行证据隔离 |
 | `DemoModeTest` | 1 | 演示库隔离（主库 0 条）、失败审计、重复进入不重复导入 |
 
-合计 **52** 个 JVM 用例全部通过，最终检查与 APK 哈希见 `docs/verification_v02.md`。
+合计 **52** 个 JVM 用例全部通过，最终检查与 APK 哈希见产物库中的 `docs/verification_v02.md`。
 
 ## 8. 明确未验证 / 不支持
 

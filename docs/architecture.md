@@ -133,4 +133,4 @@ DAO 全库筛选/搜索/匹配计数 → ViewModel 模式快照 → Compose 账�
 ```
 
 旧字段、N2/R2 身份、源文档及原始行均保留；用户标签独立于原账单，不能改变收支或解除复核。
-API 将来可进入同一数据模型，但尚无相关账户连接实现。验收与预览见 [verification_v03.md](verification_v03.md)。
+API 将来可进入同一数据模型，但尚无相关账户连接实现。验收与预览记录保存在项目产物库的 `docs/verification_v03.md`。

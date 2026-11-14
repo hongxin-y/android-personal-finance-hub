@@ -90,4 +90,4 @@ Cr Asset:Bank            200 CNY
 - `event_categories(eventId, categoryId, updatedAtEpochMs)` 独立保存用户覆盖；生效分类为 `COALESCE(用户覆盖, 建议分类)`。清除覆盖恢复建议，不是删除交易。
 - `EventWithProvenance` 投影增加元数据、生效分类及来源。筛选/计数先在数据库执行，再应用显示上限。
 - `MIGRATION_2_3` 加列/表且保留 v2 schema；旧文件的展示信息由校验哈希后的本机补齐流程写入，不能修改身份、金额或原始来源。
-- schema 见 `app/schemas/com.relos.personalfinance.data.FinanceDatabase/3.json`；规则与 UI 说明见 [transaction_ui_v03.md](transaction_ui_v03.md)。
+- schema 见 `app/schemas/com.relos.personalfinance.data.FinanceDatabase/3.json`；规则与 UI 说明保存在产物库中的 `docs/transaction_ui_v03.md`。

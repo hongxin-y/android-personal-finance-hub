@@ -12,4 +12,5 @@ The included test PDF is fictional and is not part of the application.
 Noto Sans SC
 The application UI includes Noto Sans SC font software.
 Source: https://fonts.google.com/noto/specimen/Noto+Sans+SC
+Copyright holder: Google LLC and contributors.
 License: SIL Open Font License 1.1 (OFL-1.1), reproduced in OFL-1.1.txt.

@@ -158,4 +158,4 @@ feature/sync-center/  进度、截止时间、可信度、待操作列表
 
 批准进入编码的范围只有：**IBKR Flex Android PoC、微信/支付宝正式账单导入、招商银行官方授权/文件双路径 PoC、统一本地账务/对账管道**。国信金太阳、支付宝理财和其他银行在真机证据完成前继续保持导入/快照状态；不采用 PC/NAS、常驻 Gateway、Hook/Root、短信推断、密码代填或私有协议。
 
-详细证据见 [`integration_research.md`](integration_research.md)、[`feasibility_matrix.md`](feasibility_matrix.md) 和 [`poc_plan.md`](poc_plan.md)。
+详细证据见 [`integration_research.md`](integration_research.md) 和 [`feasibility_matrix.md`](feasibility_matrix.md)。设备验收记录属于本地验证材料，不纳入公开文档。

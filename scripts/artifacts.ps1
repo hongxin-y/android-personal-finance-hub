@@ -54,7 +54,14 @@ $privateFileMappings = @(
     'docs/verification_v06.md',
     'docs/verification_v07.md',
     'docs/verification_v08.md',
-    'docs/verification_v09.md'
+    'docs/verification_v09.md',
+    'docs/acceptance_tests.md',
+    'docs/cmb_poc.md',
+    'docs/email-account-sync-implementation.md',
+    'docs/poc_plan.md',
+    'docs/source_task_brief.md',
+    'docs/user_setup_checklist.md',
+    'research/open_source_audit.md'
 )
 
 function Get-ArtifactStats([string]$path) {

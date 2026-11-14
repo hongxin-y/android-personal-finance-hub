@@ -20,6 +20,8 @@
 
 - `taskbook.md`
 - `docs/downloadfile-12.md`、`docs/downloadfile-13.md`、`docs/ledger_reconciliation_validation_v3.py`
+- `docs/source_task_brief.md`、`docs/poc_plan.md`、`docs/user_setup_checklist.md`、`docs/acceptance_tests.md`、
+  `docs/cmb_poc.md`、`docs/email-account-sync-implementation.md`、`research/open_source_audit.md`
 - 历史 `verification_*`、`v07/v08/v09`、`offline-replay-*`、`s7-*`、`implementation-status*`、`labor_review.md`、
   `build.md`、`environment_installation.md`、`audit-fix-*`、`ui-audit-*`、`acceptance_matrix_coverage.md` 等记录
 

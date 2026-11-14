@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640" role="img" aria-labelledby="title desc">
+  <title id="title">账本首页演示截图</title>
+  <desc id="desc">深绿色个人记账应用首页，展示虚构的本月收入、支出和分类数据。</desc>
+  <rect width="960" height="640" rx="28" fill="#0d1d17"/>
+  <rect x="28" y="28" width="904" height="584" rx="24" fill="#142a22" stroke="#2e5546" stroke-width="2"/>
+  <text x="68" y="86" fill="#b9e7cf" font-size="28" font-family="Noto Sans SC, sans-serif" font-weight="700">我的账本</text>
+  <text x="68" y="118" fill="#83b99d" font-size="16" font-family="Noto Sans SC, sans-serif">2026 年 10 月 · 演示数据</text>
+  <rect x="60" y="150" width="840" height="142" rx="20" fill="#1c3b2f"/>
+  <text x="92" y="188" fill="#83b99d" font-size="17" font-family="Noto Sans SC, sans-serif">本月净额</text>
+  <text x="92" y="240" fill="#e7fff0" font-size="42" font-family="Noto Sans SC, sans-serif" font-weight="700">¥ 2,486.30</text>
+  <text x="585" y="190" fill="#83b99d" font-size="16" font-family="Noto Sans SC, sans-serif">收入</text>
+  <text x="585" y="224" fill="#9fe7b9" font-size="25" font-family="Noto Sans SC, sans-serif" font-weight="700">¥ 8,200.00</text>
+  <text x="760" y="190" fill="#83b99d" font-size="16" font-family="Noto Sans SC, sans-serif">支出</text>
+  <text x="760" y="224" fill="#ffb5a9" font-size="25" font-family="Noto Sans SC, sans-serif" font-weight="700">¥ 5,713.70</text>
+  <text x="68" y="346" fill="#e7fff0" font-size="21" font-family="Noto Sans SC, sans-serif" font-weight="700">支出分类</text>
+  <text x="68" y="378" fill="#83b99d" font-size="14" font-family="Noto Sans SC, sans-serif">按当前筛选范围统计，不跨币种相加</text>
+  <rect x="68" y="416" width="620" height="22" rx="11" fill="#2a4b3d"/>
+  <rect x="68" y="416" width="290" height="22" rx="11" fill="#79d7a6"/>
+  <rect x="358" y="416" width="164" height="22" fill="#d3a96d"/>
+  <rect x="522" y="416" width="104" height="22" fill="#b18bd4"/>
+  <rect x="626" y="416" width="62" height="22" rx="11" fill="#78a9c6"/>
+  <circle cx="78" cy="492" r="7" fill="#79d7a6"/><text x="98" y="498" fill="#dff9e9" font-size="16" font-family="Noto Sans SC, sans-serif">日常餐饮　¥ 2,640.00</text>
+  <circle cx="350" cy="492" r="7" fill="#d3a96d"/><text x="370" y="498" fill="#dff9e9" font-size="16" font-family="Noto Sans SC, sans-serif">交通出行　¥ 1,482.20</text>
+  <circle cx="610" cy="492" r="7" fill="#b18bd4"/><text x="630" y="498" fill="#dff9e9" font-size="16" font-family="Noto Sans SC, sans-serif">居家购物　¥ 930.50</text>
+  <rect x="68" y="548" width="824" height="1" fill="#2e5546"/>
+  <text x="68" y="580" fill="#83b99d" font-size="15" font-family="Noto Sans SC, sans-serif">账单　　统计　　整理　　导入　　记录　　设置</text>
+</svg>

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640" role="img" aria-labelledby="title desc">
+  <title id="title">交易明细演示截图</title>
+  <desc id="desc">交易明细页演示截图，展示虚构商户、分类、币种和筛选状态。</desc>
+  <rect width="960" height="640" rx="28" fill="#0d1d17"/>
+  <rect x="28" y="28" width="904" height="584" rx="24" fill="#142a22" stroke="#2e5546" stroke-width="2"/>
+  <text x="68" y="84" fill="#e7fff0" font-size="28" font-family="Noto Sans SC, sans-serif" font-weight="700">交易明细</text>
+  <text x="68" y="116" fill="#83b99d" font-size="16" font-family="Noto Sans SC, sans-serif">2026 年 10 月 · 演示数据</text>
+  <rect x="68" y="144" width="824" height="52" rx="16" fill="#1c3b2f" stroke="#3f725d"/>
+  <text x="92" y="177" fill="#b9e7cf" font-size="16" font-family="Noto Sans SC, sans-serif">⌕  搜索商户或备注</text>
+  <rect x="68" y="214" width="118" height="38" rx="19" fill="#79d7a6"/><text x="94" y="239" fill="#0d1d17" font-size="14" font-family="Noto Sans SC, sans-serif" font-weight="700">全部收支</text>
+  <rect x="198" y="214" width="118" height="38" rx="19" fill="#1c3b2f" stroke="#3f725d"/><text x="224" y="239" fill="#b9e7cf" font-size="14" font-family="Noto Sans SC, sans-serif">仅支出</text>
+  <rect x="328" y="214" width="118" height="38" rx="19" fill="#1c3b2f" stroke="#3f725d"/><text x="354" y="239" fill="#b9e7cf" font-size="14" font-family="Noto Sans SC, sans-serif">支付宝</text>
+  <text x="760" y="239" fill="#83b99d" font-size="14" font-family="Noto Sans SC, sans-serif">共 18 笔</text>
+  <line x1="68" y1="278" x2="892" y2="278" stroke="#2e5546"/>
+  <text x="68" y="312" fill="#83b99d" font-size="14" font-family="Noto Sans SC, sans-serif">10 月 14 日</text>
+  <text x="780" y="312" fill="#83b99d" font-size="14" font-family="Noto Sans SC, sans-serif">支出</text>
+  <rect x="68" y="332" width="824" height="74" rx="16" fill="#183329"/>
+  <circle cx="103" cy="369" r="20" fill="#2d5b48"/><text x="95" y="376" fill="#b9e7cf" font-size="18" font-family="Noto Sans SC, sans-serif">餐</text>
+  <text x="140" y="361" fill="#e7fff0" font-size="18" font-family="Noto Sans SC, sans-serif">河岸咖啡馆</text>
+  <text x="140" y="387" fill="#83b99d" font-size="14" font-family="Noto Sans SC, sans-serif">日常餐饮 · CNY</text>
+  <text x="790" y="375" fill="#ffb5a9" font-size="20" font-family="Noto Sans SC, sans-serif" font-weight="700">−¥ 32.50</text>
+  <rect x="68" y="418" width="824" height="74" rx="16" fill="#183329"/>
+  <circle cx="103" cy="455" r="20" fill="#2d5b48"/><text x="95" y="462" fill="#b9e7cf" font-size="18" font-family="Noto Sans SC, sans-serif">车</text>
+  <text x="140" y="447" fill="#e7fff0" font-size="18" font-family="Noto Sans SC, sans-serif">城市公交</text>
+  <text x="140" y="473" fill="#83b99d" font-size="14" font-family="Noto Sans SC, sans-serif">交通出行 · CNY</text>
+  <text x="790" y="461" fill="#ffb5a9" font-size="20" font-family="Noto Sans SC, sans-serif" font-weight="700">−¥ 4.00</text>
+  <rect x="68" y="514" width="824" height="58" rx="16" fill="#1c3b2f" stroke="#3f725d"/>
+  <text x="92" y="550" fill="#b9e7cf" font-size="15" font-family="Noto Sans SC, sans-serif">点击商户可进入筛选，返回时自动撤销本次商户筛选</text>
+</svg>

@@ -2305,14 +2305,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             var confirmed = 0
             var skipped = 0
-            feed.pending.forEach { pending ->
+            val groupedByBank = feed.pending.groupBy { it.bank.eventId }
+            groupedByBank.forEach { (bankId, group) ->
                 try {
-                    reconciliationFor(mode).confirm(LinkKind.SAME_TRANSACTION, pending.wallet.eventId, pending.bank.eventId)
-                    confirmed++
+                    if (group.size == 1) {
+                        val pending = group.single()
+                        reconciliationFor(mode).confirm(
+                            LinkKind.SAME_TRANSACTION,
+                            pending.wallet.eventId,
+                            pending.bank.eventId,
+                        )
+                        confirmed++
+                    } else {
+                        reconciliationFor(mode).confirmSameTransactionGroup(
+                            walletEventIds = group.map { it.wallet.eventId },
+                            bankEventId = bankId,
+                        )
+                        confirmed += group.size
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    skipped++
+                    skipped += group.size
                 }
             }
             if (demoMode.value == mode) {

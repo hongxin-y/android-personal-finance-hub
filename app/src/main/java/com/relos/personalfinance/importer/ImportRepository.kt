@@ -174,7 +174,12 @@ class ImportRepository(
                 dao.deleteEventCategoriesByEventIds(eventIds)
                 dao.deleteEventTransfersByEventIds(eventIds)
                 dao.deleteSplitsByEventIds(eventIds)
+                // 若被删钱包事件参与了合并付款（多笔钱包 ↔ 单笔银行），同步解绑同组银行流水，避免残缺半组。
+                val affectedMergedBanks = dao.sameTransactionSecondariesByPrimaryIds(eventIds)
                 deletedLinks = dao.deleteEventLinksByEventIds(eventIds)
+                affectedMergedBanks.forEach { bankId ->
+                    deletedLinks += dao.deleteEventLinksByKindAndSecondary("SAME_TRANSACTION", bankId)
+                }
             }
             dao.deleteEventsOfDocument(documentId)
             dao.deleteRawRecords(documentId)

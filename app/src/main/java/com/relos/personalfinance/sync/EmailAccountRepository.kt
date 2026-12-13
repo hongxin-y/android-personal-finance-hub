@@ -8,6 +8,7 @@ import com.relos.personalfinance.data.EmailProviderPresets
 import com.relos.personalfinance.data.EmailVerificationStatus
 import com.relos.personalfinance.data.FinanceDatabase
 import com.relos.personalfinance.data.ProviderKey
+import com.relos.personalfinance.data.ReconciliationRepository
 import com.relos.personalfinance.importer.ConfirmOutcome
 import com.relos.personalfinance.importer.ImportRepository
 import com.relos.personalfinance.importer.PrepareOutcome
@@ -50,6 +51,7 @@ class EmailAccountRepository(
 ) {
     private val dao get() = database.dao()
     private val importRepository = ImportRepository(database, sourceDirectory, clock)
+    private val reconciliationRepository = ReconciliationRepository(database)
     private val pendingZipDirectory get() = File(sourceDirectory, "email_pending")
 
     fun accountsFlow(): Flow<List<EmailAccountEntity>> = dao.emailAccountsFlow()
@@ -618,6 +620,9 @@ class EmailAccountRepository(
                             importedFiles++
                             importedEvents += confirm.insertedEvents
                             skippedExistingEvents += confirm.skippedExisting
+                            runCatching {
+                                reconciliationRepository.autoMatchSameTransactions(documentId = confirm.documentId)
+                            }
                         }
                         is ConfirmOutcome.AlreadyCommitted -> {
                             importedFiles++

@@ -482,7 +482,7 @@ interface FinanceDao {
      */
     @Query(
         """
-        SELECT COUNT(*)
+        SELECT COUNT(DISTINCT sh.secondaryEventId)
         FROM event_links sh
         JOIN normalized_events e ON e.eventId = sh.primaryEventId
 """ + LEDGER_EVENT_JOINS + """
@@ -770,6 +770,18 @@ interface FinanceDao {
 
     @Query("DELETE FROM event_links WHERE linkId = :linkId")
     suspend fun deleteEventLink(linkId: String): Int
+
+    @Query("DELETE FROM event_links WHERE kind = :kind AND secondaryEventId = :secondaryEventId")
+    suspend fun deleteEventLinksByKindAndSecondary(kind: String, secondaryEventId: String): Int
+
+    @Query(
+        """
+        SELECT DISTINCT secondaryEventId
+        FROM event_links
+        WHERE kind = 'SAME_TRANSACTION' AND primaryEventId IN (:eventIds)
+        """,
+    )
+    suspend fun sameTransactionSecondariesByPrimaryIds(eventIds: List<String>): List<String>
 
     /**
      * 清空某一类关联（v0.13.13：「重建退款关联」用）。
@@ -1481,7 +1493,7 @@ interface FinanceDao {
         EmailAccountEntity::class,
         EmailAttachmentImportEntity::class,
     ],
-    version = 15,
+    version = 16,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -1500,7 +1512,7 @@ abstract class FinanceDatabase : RoomDatabase() {
 
         fun open(context: Context, databaseName: String): FinanceDatabase =
             Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
                 .build()
 
         /**
@@ -1521,7 +1533,7 @@ abstract class FinanceDatabase : RoomDatabase() {
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
                 .allowMainThreadQueries()
                 .build()
     }
@@ -1964,5 +1976,27 @@ val MIGRATION_14_15 = object : Migration(14, 15) {
         db.execSQL("ALTER TABLE `email_attachment_imports` ADD COLUMN `localFilePath` TEXT")
         db.execSQL("ALTER TABLE `email_attachment_imports` ADD COLUMN `passwordHint` TEXT")
         db.execSQL("UPDATE `email_accounts` SET `lastSyncAtEpochMs` = NULL")
+    }
+}
+
+/**
+ * 15 -> 16：支持「多笔钱包合并付款 ↔ 单笔银行扣款」的 N 对 1 跨来源同笔关联。
+ *
+ * - 将 `event_links` 的唯一索引从 `(kind, secondaryEventId)` 放宽为 `(kind, primaryEventId, secondaryEventId)`，
+ *   并保留 `(kind, secondaryEventId)` 非唯一索引以维持影子排除与按组取消的性能；
+ * - 退款的「一笔退款只能属于一笔原消费」仍由仓库事务级校验严格保障；
+ * - 不修改任何既有交易、关联、分类或金额数据。
+ */
+val MIGRATION_15_16 = object : Migration(15, 16) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("DROP INDEX IF EXISTS `index_event_links_kind_secondaryEventId`")
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_event_links_kind_primaryEventId_secondaryEventId` " +
+                "ON `event_links` (`kind`, `primaryEventId`, `secondaryEventId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_event_links_kind_secondaryEventId` " +
+                "ON `event_links` (`kind`, `secondaryEventId`)",
+        )
     }
 }

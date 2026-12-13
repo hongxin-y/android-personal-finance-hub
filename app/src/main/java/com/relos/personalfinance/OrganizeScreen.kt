@@ -390,7 +390,7 @@ private fun SameTransactionReviewScreen(
                         onConfigure = { ruleDialog = true },
                     )
                     if (rulesExpanded) Text(
-                        "核对币种、金额、方向和时间，只写入双向唯一的配对；候选不唯一会保留待核对。招行 PDF 同日同额默认不猜，可在规则配置中选择按导入顺序。取消后再次点击可重配。",
+                        "核对币种、金额、方向和时间，只写入双向唯一的配对（含同时间多笔钱包合并付款合计等于单笔招行扣款的自动关联）；候选不唯一会保留待核对。招行 PDF 同日同额默认不猜，可在规则配置中选择按导入顺序。取消后再次点击可重配。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

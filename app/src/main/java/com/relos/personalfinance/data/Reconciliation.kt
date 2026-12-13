@@ -64,14 +64,15 @@ enum class LinkOrigin {
  * 已确认的关联行（v0.5，Room 表 `event_links`）。
  *
  * - 纯加法表：不改写任何既有事件/金额/方向/状态/质量/指纹/来源/分类；
- * - `(kind, secondaryEventId)` 唯一：一笔退款只能属于一笔消费，一笔银行流水只能配一次；
- * - 「每个事件最多一个 [LinkKind.SAME_TRANSACTION] 配对」由仓库在同一个事务里校验，
- *   避免链式配对把三笔记录串成一笔（部分唯一索引 Room 无法在实体里声明）。
+ * - `(kind, primaryEventId, secondaryEventId)` 唯一，避免重复写入同一对关系；
+ * - 退款「一笔退款只能属于一笔原消费」与跨来源「每笔钱包记录最多关联一笔银行流水、
+ *   合并付款多笔钱包合计等于银行流水金额」由仓库在同一个事务里校验。
  */
 @Entity(
     tableName = "event_links",
     indices = [
-        Index(value = ["kind", "secondaryEventId"], unique = true),
+        Index(value = ["kind", "primaryEventId", "secondaryEventId"], unique = true),
+        Index(value = ["kind", "secondaryEventId"]),
         Index(value = ["primaryEventId"]),
     ],
 )
@@ -1585,13 +1586,17 @@ class ReconciliationRepository(
         database.withTransaction {
             val dao = database.dao()
             val scopedEventIds = documentId?.let { dao.eventIdsForDocument(it).toSet() }
-            val replaceable = dao.allEventLinks()
-                .filter {
-                    it.kind == LinkKind.SAME_TRANSACTION.name &&
-                        LinkOrigin.fromIdOrUnknown(it.origin) == LinkOrigin.AUTO &&
-                        (scopedEventIds == null ||
-                            it.primaryEventId in scopedEventIds || it.secondaryEventId in scopedEventIds)
+            val allSameLinks = dao.allEventLinks()
+                .filter { it.kind == LinkKind.SAME_TRANSACTION.name }
+            val linksBySecondary = allSameLinks.groupBy { it.secondaryEventId }
+            val replaceable = linksBySecondary.values
+                .filter { group ->
+                    group.all { LinkOrigin.fromIdOrUnknown(it.origin) == LinkOrigin.AUTO } &&
+                        (scopedEventIds == null || group.any {
+                            it.primaryEventId in scopedEventIds || it.secondaryEventId in scopedEventIds
+                        })
                 }
+                .flatten()
                 .map { it.linkId }
                 .toSet()
             deleteLinksInBatches(dao, replaceable)
@@ -2684,25 +2689,31 @@ class ReconciliationRepository(
                 .flatMap { listOf(it.primaryEventId, it.secondaryEventId) }
                 .distinct()
             val matchedProjections = loadProjections(dao, matchedIds).associateBy { it.eventId }
+            val matchedGroupSizes = sameLinks.groupingBy { it.secondaryEventId }.eachCount()
             val pairs = sameLinks.mapNotNull { link ->
                 val wallet = matchedProjections[link.primaryEventId] ?: return@mapNotNull null
                 val bank = matchedProjections[link.secondaryEventId] ?: return@mapNotNull null
+                val groupSize = matchedGroupSizes[link.secondaryEventId] ?: 1
                 SameTransactionPair(
                     linkId = link.linkId,
                     wallet = wallet,
                     bank = bank,
-                    reasons = listOfNotNull(
+                    reasons = buildList {
+                        if (groupSize >= 2) {
+                            add("合并付款（共 $groupSize 笔钱包记录合计 ${bank.amountDecimal} 对应此笔招行流水）")
+                        }
                         SourceSemantics.evidence(
                             ReconciliationRules.candidateRowOf(wallet),
                             ReconciliationRules.candidateRowOf(bank),
-                        ),
-                    ),
+                        )?.let(::add)
+                    },
                 )
             }.sortedByDescending { it.wallet.occurredAtText }
 
             val plan = buildSameTransactionPlan(dao, rows, links, documentId = null, rule = rule)
             val ambiguousPlans = plan.ambiguous.take(limit)
             val pendingPlans = plan.pairs.take(limit)
+            val pendingGroupSizes = plan.pairs.groupingBy { it.second.eventId }.eachCount()
             val unmatchedPlans = plan.unmatchedWallets
                 .sortedByDescending { it.occurredAtText }
                 .take(minOf(limit, MAX_UNMATCHED_WALLETS_SHOWN))
@@ -2723,10 +2734,16 @@ class ReconciliationRepository(
             val pending = pendingPlans.mapNotNull { (walletRow, bankRow) ->
                 val wallet = projections[walletRow.eventId] ?: return@mapNotNull null
                 val bank = projections[bankRow.eventId] ?: return@mapNotNull null
+                val groupSize = pendingGroupSizes[bankRow.eventId] ?: 1
                 SameTransactionPending(
                     wallet = wallet,
                     bank = bank,
-                    reasons = listOfNotNull(SourceSemantics.evidence(walletRow, bankRow)),
+                    reasons = buildList {
+                        if (groupSize >= 2) {
+                            add("合并付款（共 $groupSize 笔钱包记录合计 ${bank.amountDecimal} 对应此笔招行流水）")
+                        }
+                        SourceSemantics.evidence(walletRow, bankRow)?.let(::add)
+                    },
                 )
             }
             SameTransactionReview(
@@ -2987,6 +3004,36 @@ class ReconciliationRepository(
                 }
             }
         }
+        // Phase 2：合并付款（N 对 1）—— 只在 1 对 1 匹配完毕后，对完全没有 1 对 1 候选的
+        // 剩余钱包记录与剩余招行流水进行匹配（同平台、同币种、同方向、同卡、时间紧密相邻、
+        // 金额精确加和等于单笔招行扣款，且组合唯一）。
+        val phase1MatchedWalletIds = pairs.map { it.first.eventId }.toSet()
+        val phase1MatchedBankIds = pairs.map { it.second.eventId }.toSet()
+        val phase1AmbiguousWalletIds = ambiguous.map { it.wallet.eventId }.toSet()
+        val phase1AmbiguousBankIds = ambiguous.flatMap { it.banks.map { b -> b.eventId } }.toSet()
+        val remWallets = wallets.filter {
+            it.eventId !in phase1MatchedWalletIds && it.eventId !in phase1AmbiguousWalletIds
+        }
+        val remBanks = banks.filter {
+            it.eventId !in phase1MatchedBankIds && it.eventId !in phase1AmbiguousBankIds
+        }
+        val mergedGroups = MergedPaymentMatcher.findMatches(
+            wallets = remWallets,
+            banks = remBanks,
+            walletInstants = walletInstants,
+            bankInstants = bankInstants,
+            scopedIds = scopedIds,
+        )
+        if (mergedGroups.isNotEmpty()) {
+            val mergedWalletIds = HashSet<String>()
+            for ((groupWallets, bank) in mergedGroups) {
+                for (wallet in groupWallets) {
+                    pairs += wallet to bank
+                    mergedWalletIds += wallet.eventId
+                }
+            }
+            unmatched.removeAll { it.eventId in mergedWalletIds }
+        }
         val scopedAmbiguous = if (scopedIds == null) {
             ambiguous
         } else {
@@ -3051,6 +3098,105 @@ class ReconciliationRepository(
     }
 
     /**
+     * 合并付款确认（N 对 1）：在同一个事务里把多笔钱包记录关联到同一笔招行扣款，
+     * 校验币种/方向/时间/支付语义与精确加和守恒，避免只写入半组。
+     */
+    suspend fun confirmSameTransactionGroup(
+        walletEventIds: List<String>,
+        bankEventId: String,
+    ): Int = withContext(Dispatchers.IO) {
+        val ids = walletEventIds.filter { it.isNotBlank() && it != bankEventId }.distinct()
+        if (ids.size < 2 || bankEventId.isBlank()) {
+            throw ReconciliationException("合并付款需要至少两笔钱包记录与一笔招行流水")
+        }
+        database.withTransaction {
+            val dao = database.dao()
+            val bank = dao.eventById(bankEventId)
+                ?: throw ReconciliationException("找不到招行流水，可能已被删除；请刷新后重试")
+            val bankDecision = dao.eventTransfer(bankEventId)?.decision
+            requireNotSelfMarked(bankDecision, "招行流水")
+            val bankRow = ReconciliationRules.rowOf(bank, bankDecision)
+            if (!ReconciliationRules.isBankProvider(bankRow.providerId)) {
+                throw ReconciliationException("目标记录不是招商银行流水，不能建立合并付款关联")
+            }
+            val bankAmount = ReconciliationRules.sameTransactionPairAmount(bankRow)
+                ?: throw ReconciliationException("招行流水状态不可信，不能关联")
+            val bankInstant = ReconciliationRules.instant(bankRow.occurredAtText)
+                ?: throw ReconciliationException("招行流水日期无法确认，不能关联")
+            if (dao.eventLinkCountOfKind(bankEventId, LinkKind.SAME_TRANSACTION.name) > 0) {
+                throw ReconciliationException("这笔招行流水已参与其他「同一笔交易」配对")
+            }
+            if (dao.eventLinkCountOfKind(bankEventId, LinkKind.REFUND.name) > 0) {
+                throw ReconciliationException("这笔招行流水已参与退款关联，不能再作为资金来源配对")
+            }
+
+            var sum = BigDecimal.ZERO
+            var expectedProvider: String? = null
+            for (walletId in ids) {
+                val wallet = dao.eventById(walletId)
+                    ?: throw ReconciliationException("找不到钱包记录，可能已被删除；请刷新后重试")
+                val walletDecision = dao.eventTransfer(walletId)?.decision
+                requireNotSelfMarked(walletDecision, "钱包记录")
+                val walletRow = ReconciliationRules.rowOf(wallet, walletDecision)
+                if (!ReconciliationRules.isWalletProvider(walletRow.providerId)) {
+                    throw ReconciliationException("合并付款的主记录必须来自支付宝或微信")
+                }
+                if (expectedProvider == null) expectedProvider = walletRow.providerId
+                else if (walletRow.providerId != expectedProvider) {
+                    throw ReconciliationException("合并付款的钱包记录必须来自同一个平台")
+                }
+                if (walletRow.direction != bankRow.direction) {
+                    throw ReconciliationException("方向不一致，不能建立合并付款关联")
+                }
+                if (!walletRow.currency.trim().equals(bankRow.currency.trim(), ignoreCase = true)) {
+                    throw ReconciliationException("币种不一致，不做汇率换算，不能建立合并付款关联")
+                }
+                val walletAmount = ReconciliationRules.sameTransactionPairAmount(walletRow)
+                    ?: throw ReconciliationException("钱包记录状态不可信，不能关联")
+                val walletInstant = ReconciliationRules.instant(walletRow.occurredAtText)
+                    ?: throw ReconciliationException("钱包记录日期无法确认，不能关联")
+                if (!walletInstant.withinDays(bankInstant, ReconciliationRules.SAME_TRANSACTION_WINDOW_DAYS)) {
+                    throw ReconciliationException("钱包记录与招行流水相隔过远，不能视为同一次合并付款")
+                }
+                if (
+                    SourceSemantics.sameTransaction(
+                        ReconciliationRules.candidateRowOf(walletRow),
+                        ReconciliationRules.candidateRowOf(bankRow),
+                    ) == SourceSemantics.SourcePaymentMatch.CONFLICT
+                ) {
+                    throw ReconciliationException("支付账户或钱包渠道明确冲突，不能关联")
+                }
+                if (dao.eventLinkCountOfKind(walletId, LinkKind.SAME_TRANSACTION.name) > 0) {
+                    throw ReconciliationException("其中一笔钱包记录已参与其他「同一笔交易」配对")
+                }
+                sum = sum.add(walletAmount)
+            }
+            if (sum.compareTo(bankAmount) != 0) {
+                throw ReconciliationException(
+                    "合并金额不等（钱包合计 ${ReconciliationRules.formatAmount(sum)} / 招行 ${ReconciliationRules.formatAmount(bankAmount)}），必须精确相等",
+                )
+            }
+            val now = clock()
+            for (walletId in ids) {
+                val link = EventLinkEntity(
+                    linkId = linkIdOf(LinkKind.SAME_TRANSACTION, walletId, bankEventId),
+                    kind = LinkKind.SAME_TRANSACTION.name,
+                    primaryEventId = walletId,
+                    secondaryEventId = bankEventId,
+                    createdAtEpochMs = now,
+                    origin = LinkOrigin.MANUAL.name,
+                )
+                try {
+                    dao.insertEventLink(link)
+                } catch (_: SQLiteConstraintException) {
+                    throw ReconciliationException("该合并关联与已有关系冲突，请刷新后重试")
+                }
+            }
+        }
+        ids.size
+    }
+
+    /**
      * 在调用方已开启的事务里校验并写入一条关联。手动确认与批量自动匹配共用，
      * 保证自动写入也走完全相同的金额/方向/时间/占用/额度校验。
      */
@@ -3101,12 +3247,24 @@ class ReconciliationRepository(
 
     /**
      * 取消关联：只删除 `event_links` 行，恢复列表与统计；原始事件一条都不删。
-     * 不存在的 `linkId` 视为已取消（幂等），不抛错。
+     * 若取消的是合并付款（多笔钱包 ↔ 单笔银行）中的任意一条 `SAME_TRANSACTION`，
+     * 会整组同步解绑，避免银行流水残缺半组隐藏。不存在的 `linkId` 视为已取消（幂等）。
      */
     suspend fun unlink(linkId: String) {
         if (linkId.isBlank()) return
         withContext(Dispatchers.IO) {
-            database.withTransaction { database.dao().deleteEventLink(linkId) }
+            database.withTransaction {
+                val dao = database.dao()
+                val existing = dao.eventLink(linkId) ?: return@withTransaction
+                if (existing.kind == LinkKind.SAME_TRANSACTION.name) {
+                    dao.deleteEventLinksByKindAndSecondary(
+                        LinkKind.SAME_TRANSACTION.name,
+                        existing.secondaryEventId,
+                    )
+                } else {
+                    dao.deleteEventLink(linkId)
+                }
+            }
         }
     }
 
@@ -3594,4 +3752,231 @@ class ReconciliationRepository(
             "LNK|${kind.name}|$primaryEventId|$secondaryEventId"
     }
 
+}
+
+/**
+ * 合并付款（N 对 1）跨来源匹配器（纯内存计算，无数据库/Android 依赖）。
+ *
+ * 典型场景：在支付宝/微信一次合并结账（如闲鱼商品 + 验货宝服务费、淘宝多店合单），
+ * 钱包账单会拆成 2–6 条同一分钟内、同一张招行卡支付的子订单，而招行借记卡/信用卡流水
+ * 只有 1 条合计金额的扣款记录。
+ *
+ * 硬性条件（全部满足且唯一才自动关联，绝不猜测）：
+ * 1. 只处理 Phase 1（1 对 1）完全未匹配、且无 1 对 1 候选的剩余记录；
+ * 2. 钱包侧必须同平台（全为支付宝或全为微信）、同币种、同方向，且全部有具体时分秒，
+ *    最早与最晚子单相隔 ≤ [WALLET_SPAN_MS]（2 分钟）；
+ * 3. 每笔子单都通过 [SourceSemantics.sameTransaction] 语义核对（MATCH），且子单之间
+ *    不混用不同卡尾号、不混用储蓄卡与信用卡；
+ * 4. 招行流水含时刻时须与子单簇相隔 ≤ [BANK_TIME_TOLERANCE_MS]（30 分钟）；
+ *    招行流水仅含日期时须在 [BANK_DATE_ONLY_WINDOW_DAYS]（2 天）内；
+ * 5. 子单金额 BigDecimal 精确加和 == 招行金额，且在该招行流水的最小时间距离上唯一，
+ *    也不与其他招行流水争抢同一笔钱包子单。
+ */
+internal object MergedPaymentMatcher {
+    const val MAX_PARTS = 6
+    const val MAX_WINDOW_WALLETS = 12
+    const val WALLET_SPAN_MS = 120_000L
+    const val BANK_TIME_TOLERANCE_MS = 30L * 60L * 1000L
+    const val BANK_DATE_ONLY_WINDOW_DAYS = 2L
+
+    private data class CandidateSubset(
+        val wallets: List<LinkCandidateRow>,
+        val distanceScore: Long,
+    )
+
+    fun findMatches(
+        wallets: List<LinkCandidateRow>,
+        banks: List<LinkCandidateRow>,
+        walletInstants: Map<String, EventInstant>,
+        bankInstants: Map<String, EventInstant>,
+        scopedIds: Set<String>? = null,
+    ): List<Pair<List<LinkCandidateRow>, LinkCandidateRow>> {
+        if (wallets.size < 2 || banks.isEmpty()) return emptyList()
+
+        val walletAmounts = HashMap<String, BigDecimal>(wallets.size)
+        val walletTails = HashMap<String, Set<String>>(wallets.size)
+        val walletKinds = HashMap<String, String?>(wallets.size)
+        val timedWallets = wallets.filter { w ->
+            val inst = walletInstants[w.eventId] ?: return@filter false
+            if (!inst.hasTimeOfDay) return@filter false
+            val amt = ReconciliationRules.amount(w.amountDecimal) ?: return@filter false
+            if (amt.signum() <= 0) return@filter false
+            walletAmounts[w.eventId] = amt
+            walletTails[w.eventId] = SourceSemantics.walletCardTails(w)
+            walletKinds[w.eventId] = SourceSemantics.walletCardKind(w)
+            true
+        }
+        if (timedWallets.size < 2) return emptyList()
+
+        val uniqueByBank = ArrayList<Pair<List<LinkCandidateRow>, LinkCandidateRow>>()
+        for (bank in banks) {
+            val bankAmount = ReconciliationRules.amount(bank.amountDecimal) ?: continue
+            if (bankAmount.signum() <= 0) continue
+            val bankInstant = bankInstants[bank.eventId] ?: continue
+            val bankCurrency = bank.currency.trim().uppercase(Locale.ROOT)
+            if (bankCurrency.isEmpty()) continue
+
+            val compatible = timedWallets.filter { w ->
+                if (w.direction != bank.direction) return@filter false
+                if (!w.currency.trim().equals(bankCurrency, ignoreCase = true)) return@filter false
+                val wAmt = walletAmounts.getValue(w.eventId)
+                if (wAmt >= bankAmount) return@filter false
+                val wInst = walletInstants.getValue(w.eventId)
+                if (!withinBankProximity(wInst, bankInstant)) return@filter false
+                SourceSemantics.sameTransaction(w, bank) == SourceSemantics.SourcePaymentMatch.MATCH
+            }
+            if (compatible.size < 2) continue
+
+            val discovered = LinkedHashMap<List<String>, CandidateSubset>()
+            val byProvider = compatible.groupBy { it.providerId }
+            for ((_, providerWallets) in byProvider) {
+                if (providerWallets.size < 2) continue
+                val ordered = providerWallets.sortedWith(
+                    compareBy<LinkCandidateRow>(
+                        { walletInstants.getValue(it.eventId).epochMillis },
+                        { it.documentId.orEmpty() },
+                        { it.sourceRowNumber ?: Int.MAX_VALUE },
+                        { it.eventId },
+                    ),
+                )
+                for (startIdx in ordered.indices) {
+                    val startEpoch = walletInstants.getValue(ordered[startIdx].eventId).epochMillis
+                    val window = ArrayList<LinkCandidateRow>()
+                    for (j in startIdx until ordered.size) {
+                        val candidate = ordered[j]
+                        if (walletInstants.getValue(candidate.eventId).epochMillis - startEpoch <= WALLET_SPAN_MS) {
+                            window += candidate
+                        } else {
+                            break
+                        }
+                    }
+                    if (window.size < 2 || window.size > MAX_WINDOW_WALLETS) continue
+                    val first = window[0]
+                    val current = ArrayList<LinkCandidateRow>(MAX_PARTS).apply { add(first) }
+                    searchSubsets(
+                        window = window,
+                        nextIndex = 1,
+                        current = current,
+                        runningSum = walletAmounts.getValue(first.eventId),
+                        currentTails = walletTails.getValue(first.eventId),
+                        currentKind = walletKinds[first.eventId],
+                        target = bankAmount,
+                        walletAmounts = walletAmounts,
+                        walletTails = walletTails,
+                        walletKinds = walletKinds,
+                        bank = bank,
+                        bankInstant = bankInstant,
+                        walletInstants = walletInstants,
+                        scopedIds = scopedIds,
+                        out = discovered,
+                    )
+                }
+            }
+            if (discovered.isEmpty()) continue
+            val minDistance = discovered.values.minOf { it.distanceScore }
+            val best = discovered.values.filter { it.distanceScore == minDistance }
+            if (best.size == 1) {
+                uniqueByBank += best.single().wallets to bank
+            }
+        }
+        if (uniqueByBank.isEmpty()) return emptyList()
+
+        // 任一钱包子单被多笔招行流水同时认领时，保守放弃冲突组，绝不猜测。
+        val walletClaims = HashMap<String, Int>()
+        for ((groupWallets, _) in uniqueByBank) {
+            for (w in groupWallets) {
+                walletClaims.merge(w.eventId, 1, Int::plus)
+            }
+        }
+        return uniqueByBank.filter { (groupWallets, _) ->
+            groupWallets.all { (walletClaims[it.eventId] ?: 0) == 1 }
+        }
+    }
+
+    private fun withinBankProximity(walletInstant: EventInstant, bankInstant: EventInstant): Boolean =
+        if (bankInstant.hasTimeOfDay) {
+            abs(bankInstant.epochMillis - walletInstant.epochMillis) <= BANK_TIME_TOLERANCE_MS
+        } else {
+            bankInstant.withinDays(walletInstant, BANK_DATE_ONLY_WINDOW_DAYS)
+        }
+
+    private fun searchSubsets(
+        window: List<LinkCandidateRow>,
+        nextIndex: Int,
+        current: MutableList<LinkCandidateRow>,
+        runningSum: BigDecimal,
+        currentTails: Set<String>,
+        currentKind: String?,
+        target: BigDecimal,
+        walletAmounts: Map<String, BigDecimal>,
+        walletTails: Map<String, Set<String>>,
+        walletKinds: Map<String, String?>,
+        bank: LinkCandidateRow,
+        bankInstant: EventInstant,
+        walletInstants: Map<String, EventInstant>,
+        scopedIds: Set<String>?,
+        out: MutableMap<List<String>, CandidateSubset>,
+    ) {
+        if (current.size >= 2 && runningSum.compareTo(target) == 0) {
+            if (scopedIds == null || bank.eventId in scopedIds || current.any { it.eventId in scopedIds }) {
+                val key = current.map { it.eventId }.sorted()
+                val distance = computeDistance(current, bankInstant, walletInstants)
+                val existing = out[key]
+                if (existing == null || distance < existing.distanceScore) {
+                    out[key] = CandidateSubset(current.toList(), distance)
+                }
+            }
+            return
+        }
+        if (current.size >= MAX_PARTS || nextIndex >= window.size) return
+
+        for (i in nextIndex until window.size) {
+            val candidate = window[i]
+            val candAmt = walletAmounts.getValue(candidate.eventId)
+            val nextSum = runningSum.add(candAmt)
+            if (nextSum > target) continue
+
+            val candTails = walletTails.getValue(candidate.eventId)
+            val mergedTails = when {
+                currentTails.isEmpty() -> candTails
+                candTails.isEmpty() -> currentTails
+                else -> currentTails.intersect(candTails)
+            }
+            if (currentTails.isNotEmpty() && candTails.isNotEmpty() && mergedTails.isEmpty()) continue
+
+            val candKind = walletKinds[candidate.eventId]
+            if (currentKind != null && candKind != null && currentKind != candKind) continue
+            val mergedKind = currentKind ?: candKind
+
+            current.add(candidate)
+            searchSubsets(
+                window = window,
+                nextIndex = i + 1,
+                current = current,
+                runningSum = nextSum,
+                currentTails = mergedTails,
+                currentKind = mergedKind,
+                target = target,
+                walletAmounts = walletAmounts,
+                walletTails = walletTails,
+                walletKinds = walletKinds,
+                bank = bank,
+                bankInstant = bankInstant,
+                walletInstants = walletInstants,
+                scopedIds = scopedIds,
+                out = out,
+            )
+            current.removeAt(current.lastIndex)
+        }
+    }
+
+    private fun computeDistance(
+        wallets: List<LinkCandidateRow>,
+        bankInstant: EventInstant,
+        walletInstants: Map<String, EventInstant>,
+    ): Long = if (bankInstant.hasTimeOfDay) {
+        wallets.minOf { abs(bankInstant.epochMillis - walletInstants.getValue(it.eventId).epochMillis) }
+    } else {
+        wallets.minOf { abs(ChronoUnit.DAYS.between(walletInstants.getValue(it.eventId).date, bankInstant.date)) }
+    }
 }

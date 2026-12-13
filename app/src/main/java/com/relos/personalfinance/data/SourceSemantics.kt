@@ -73,6 +73,21 @@ object SourceSemantics {
     private fun cardTails(text: String): Set<String> =
         CARD_TAIL.findAll(normalize(text)).map { it.groupValues[1] }.toSet()
 
+    /** 提取钱包记录中明确出现的银行卡尾号，供合并付款同卡一致性校验。 */
+    internal fun walletCardTails(row: LinkCandidateRow): Set<String> = cardTails(walletText(row))
+
+    /** 区分钱包记录明确指向储蓄卡/借记卡还是信用卡；未写明时返回 null。 */
+    internal fun walletCardKind(row: LinkCandidateRow): String? {
+        val text = walletText(row)
+        val hasDebit = text.contains("储蓄卡") || text.contains("借记卡") || text.contains("一卡通")
+        val hasCredit = text.contains("信用卡") || text.contains("贷记卡")
+        return when {
+            hasDebit && !hasCredit -> "DEBIT"
+            hasCredit && !hasDebit -> "CREDIT"
+            else -> null
+        }
+    }
+
     private fun walletText(row: LinkCandidateRow): String = normalize(
         listOf(
             row.paymentMethod,

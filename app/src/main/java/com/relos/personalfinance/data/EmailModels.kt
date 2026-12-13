@@ -43,7 +43,7 @@ enum class EmailVerificationStatus {
     ERROR,
 }
 
-/** 只记录邮件/附件的处理结果，用于跨邮箱去重和失败可追踪。 */
+/** 只记录邮件/附件的处理结果，用于跨邮箱去重、加密压缩包待解锁与失败可追踪。 */
 @Entity(
     tableName = "email_attachment_imports",
     primaryKeys = ["accountId", "messageKey", "attachmentSha256"],
@@ -63,7 +63,17 @@ data class EmailAttachmentImportEntity(
     val attemptId: String? = null,
     val errorMessage: String? = null,
     val createdAtEpochMs: Long,
+    val providerId: String = "",
+    val localFilePath: String? = null,
+    val passwordHint: String? = null,
 )
+
+object EmailAttachmentImportStatus {
+    const val IMPORTED = "IMPORTED"
+    const val PENDING_PASSWORD = "PENDING_PASSWORD"
+    const val DISMISSED = "DISMISSED"
+    const val FAILED = "FAILED"
+}
 
 data class EmailAccountDraft(
     val email: String,

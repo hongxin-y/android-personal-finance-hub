@@ -31,6 +31,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.DefaultLedgerRules
 import com.relos.personalfinance.data.EmailAccountEntity
+import com.relos.personalfinance.data.EmailAttachmentImportEntity
 import com.relos.personalfinance.data.LedgerOverview
 import com.relos.personalfinance.data.RefundDataAudit
 import com.relos.personalfinance.data.RefundRowDiagnosis
@@ -61,6 +62,7 @@ internal fun SettingsScreen(
     merchantCategoryRuleCount: Int = 0,
     onMerchantCategoryLearning: (Boolean) -> Unit = {},
     emailAccounts: List<EmailAccountEntity> = emptyList(),
+    pendingEmailAttachments: List<EmailAttachmentImportEntity> = emptyList(),
     emailBusy: Boolean = false,
     emailNotice: String? = null,
     onOpenEmailEditor: () -> Unit = {},
@@ -71,6 +73,8 @@ internal fun SettingsScreen(
     onSetEmailEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onEditEmail: (String) -> Unit = {},
     onDeleteEmailAccount: (String) -> Unit = {},
+    onUnlockPendingEmail: (EmailAttachmentImportEntity) -> Unit = {},
+    onDismissPendingEmail: (String) -> Unit = {},
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(LedgerPagePadding),
@@ -97,6 +101,7 @@ internal fun SettingsScreen(
 
         EmailAccountsCard(
             accounts = emailAccounts,
+            pendingAttachments = pendingEmailAttachments,
             busy = emailBusy,
             notice = emailNotice,
             onAdd = onOpenEmailEditor,
@@ -107,6 +112,8 @@ internal fun SettingsScreen(
             onSetEnabled = onSetEmailEnabled,
             onEdit = onEditEmail,
             onDelete = onDeleteEmailAccount,
+            onUnlockAttachment = onUnlockPendingEmail,
+            onDismissAttachment = onDismissPendingEmail,
         )
 
         SettingsCard {

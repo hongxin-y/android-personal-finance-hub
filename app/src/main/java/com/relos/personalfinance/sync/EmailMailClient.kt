@@ -4,9 +4,15 @@ import com.sun.mail.imap.IMAPStore
 import com.relos.personalfinance.BuildConfig
 import com.relos.personalfinance.data.EmailAccountEntity
 import com.relos.personalfinance.data.ProviderKey
+import java.io.ByteArrayOutputStream
+import java.net.URLDecoder
+import java.nio.charset.Charset
+import java.text.SimpleDateFormat
+import java.util.Base64
 import java.util.Date
+import java.util.Locale
 import java.util.Properties
-import javax.mail.BodyPart
+import javax.mail.Address
 import javax.mail.Folder
 import javax.mail.Message
 import javax.mail.Multipart
@@ -14,10 +20,11 @@ import javax.mail.Part
 import javax.mail.Session
 import javax.mail.Store
 import javax.mail.Transport
+import javax.mail.internet.ContentType
 import javax.mail.internet.InternetAddress
 import javax.mail.internet.MimeMessage
+import javax.mail.internet.MimeUtility
 import javax.mail.search.ReceivedDateTerm
-import javax.mail.search.SearchTerm
 
 data class DownloadedEmailAttachment(
     val messageKey: String,
@@ -28,6 +35,8 @@ data class DownloadedEmailAttachment(
     val bytes: ByteArray,
     /** 根据邮件标题/发件人/文件名推断；无法安全判断的附件不会自动入账。 */
     val provider: ProviderKey,
+    /** 加密压缩包等需要用户配合时的非敏感取码提示（绝不包含密码）。 */
+    val passwordHint: String? = null,
 )
 
 /**
@@ -103,11 +112,12 @@ class EmailMailClient {
             val inbox = store.getFolder("INBOX")
             inbox.open(Folder.READ_ONLY)
             try {
-                val since = Date((requestedAtEpochMs - VERIFICATION_GRACE_MS).coerceAtLeast(0))
-                val messages = inbox.search(ReceivedDateTerm(ReceivedDateTerm.GT, since))
+                // IMAP SEARCH SINCE 只有日期粒度（不含时分秒），使用 GE + 1 天缓冲避免当天验证邮件被跳过。
+                val since = Date((requestedAtEpochMs - VERIFICATION_LOOKBACK_MS).coerceAtLeast(0))
+                val messages = inbox.search(ReceivedDateTerm(ReceivedDateTerm.GE, since))
                 messages.reversed().take(MAX_SEARCH_MESSAGES).any { message ->
-                    message.subject.orEmpty().contains("个人记账 App 邮箱验证") &&
-                        message.subject.orEmpty().contains(code)
+                    val subject = EmailMimeDecoder.decodeHeaderText(message.subject)
+                    subject.contains("个人记账 App 邮箱验证") && subject.contains(code)
                 }
             } finally {
                 runCatching { inbox.close(false) }
@@ -127,25 +137,14 @@ class EmailMailClient {
             val inbox = store.getFolder("INBOX")
             inbox.open(Folder.READ_ONLY)
             try {
-                val since = Date(((sinceEpochMs ?: (System.currentTimeMillis() - FIRST_SYNC_LOOKBACK_MS)) - 1).coerceAtLeast(0))
-                val messages = inbox.search(ReceivedDateTerm(ReceivedDateTerm.GT, since))
+                val since = computeSearchSinceDate(sinceEpochMs, System.currentTimeMillis())
+                // 使用 GE（IMAP SEARCH SINCE）配合 2 天重叠窗口；已入账附件靠 SHA-256 幂等跳过，
+                // 彻底避免旧版 GT 在同日内映射到「SINCE 明天」而漏掉当天新账单。
+                val messages = inbox.search(ReceivedDateTerm(ReceivedDateTerm.GE, since))
                     .reversed()
                     .take(MAX_SYNC_MESSAGES)
                 messages.flatMap { message ->
-                    val subject = message.subject.orEmpty()
-                    val from = message.from?.joinToString(" ").orEmpty()
-                    val receivedAt = message.receivedDate?.time ?: System.currentTimeMillis()
-                    val messageKey = message.getHeader("Message-ID")?.firstOrNull()?.trim()
-                        ?.takeIf { it.isNotBlank() }
-                        ?: "${receivedAt}:${message.messageNumber}"
-                    val result = mutableListOf<DownloadedEmailAttachment>()
-                    val messageProvider = detectProvider(subject, from)
-                    collectAttachments(message, result, messageKey, subject, receivedAt, messageProvider)
-                    if (isBillCandidate(message, subject) || result.any { isBillFileCandidate(it.fileName) }) {
-                        result
-                    } else {
-                        emptyList()
-                    }
+                    extractBillItemsFromMessage(message)
                 }
             } finally {
                 runCatching { inbox.close(false) }
@@ -153,6 +152,45 @@ class EmailMailClient {
         } finally {
             runCatching { store.close() }
         }
+    }
+
+    internal fun extractBillItemsFromMessage(message: Message): List<DownloadedEmailAttachment> {
+        val subject = EmailMimeDecoder.decodeHeaderText(message.subject)
+        val from = EmailMimeDecoder.decodeAddresses(message.from)
+        val receivedAt = message.receivedDate?.time ?: System.currentTimeMillis()
+        val messageKey = message.getHeader("Message-ID")?.firstOrNull()?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: "${receivedAt}:${message.messageNumber}"
+        val result = mutableListOf<DownloadedEmailAttachment>()
+        val messageProvider = detectProvider(subject, from)
+        collectAttachments(message, result, messageKey, subject, receivedAt, messageProvider)
+        if (result.isNotEmpty()) {
+            return if (isBillCandidate(subject, from) || result.any { isBillFileCandidate(it.fileName) }) {
+                result
+            } else {
+                emptyList()
+            }
+        }
+        // 无附件邮件：支持抓取招商银行信用卡月度电子账单的 HTML 正文（免密全自动同步）。
+        // 刻意不自动抓取「每日信用管家」，避免与月度电子账单同来源重复记账且缺失退款/还款/外币入账金额。
+        if (isCmbMonthlyHtmlStatementCandidate(subject, from, messageProvider)) {
+            val html = collectFirstHtmlBody(message)
+            if (html != null && looksLikeCmbMonthlyStatementHtml(html)) {
+                val fileName = buildCmbHtmlFileName(html, receivedAt)
+                return listOf(
+                    DownloadedEmailAttachment(
+                        messageKey = messageKey,
+                        subject = subject,
+                        receivedAtEpochMs = receivedAt,
+                        fileName = fileName,
+                        mimeType = "text/html",
+                        bytes = html.toByteArray(Charsets.UTF_8),
+                        provider = ProviderKey.CMB,
+                    ),
+                )
+            }
+        }
+        return emptyList()
     }
 
     private fun openStore(account: EmailAccountEntity, password: String): Store {
@@ -222,8 +260,7 @@ class EmailMailClient {
         runCatching { store.close() }
     }
 
-    private fun isBillCandidate(message: Message, subject: String): Boolean {
-        val from = message.from?.joinToString(" ").orEmpty()
+    private fun isBillCandidate(subject: String, from: String): Boolean {
         val text = "$subject $from".lowercase()
         return BILL_KEYWORDS.any { text.contains(it) }
     }
@@ -236,9 +273,9 @@ class EmailMailClient {
     private fun detectProvider(subject: String, from: String): ProviderKey? {
         val text = "$subject $from".lowercase()
         return when {
+            ALIPAY_KEYWORDS.any { text.contains(it) } -> ProviderKey.ALIPAY
             WECHAT_KEYWORDS.any { text.contains(it) } -> ProviderKey.WECHAT
             CMB_KEYWORDS.any { text.contains(it) } -> ProviderKey.CMB
-            ALIPAY_KEYWORDS.any { text.contains(it) } -> ProviderKey.ALIPAY
             else -> null
         }
     }
@@ -247,9 +284,9 @@ class EmailMailClient {
         if (messageProvider != null) return messageProvider
         val lower = fileName.lowercase()
         return when {
-            CMB_FILE_KEYWORDS.any { lower.contains(it) } || lower.endsWith(".pdf") -> ProviderKey.CMB
-            WECHAT_FILE_KEYWORDS.any { lower.contains(it) } -> ProviderKey.WECHAT
             ALIPAY_FILE_KEYWORDS.any { lower.contains(it) } -> ProviderKey.ALIPAY
+            WECHAT_FILE_KEYWORDS.any { lower.contains(it) } -> ProviderKey.WECHAT
+            CMB_FILE_KEYWORDS.any { lower.contains(it) } -> ProviderKey.CMB
             else -> null
         }
     }
@@ -269,8 +306,9 @@ class EmailMailClient {
             }
             return
         }
-        val fileName = PartFileName.resolve(part.fileName) ?: return
-        if (fileName.substringAfterLast('.', "").lowercase() !in BILL_EXTENSIONS) return
+        val fileName = EmailMimeDecoder.resolvePartFileName(part) ?: return
+        val extension = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (extension !in BILL_EXTENSIONS) return
         val bytes = runCatching { part.inputStream.use { it.readBytes() } }.getOrNull() ?: return
         if (bytes.isEmpty() || bytes.size > MAX_ATTACHMENT_BYTES) return
         val provider = providerForAttachment(fileName, messageProvider) ?: return
@@ -282,21 +320,66 @@ class EmailMailClient {
             mimeType = part.contentType?.substringBefore(';')?.trim(),
             bytes = bytes,
             provider = provider,
+            passwordHint = if (extension == "zip") defaultPasswordHint(provider) else null,
         )
     }
 
-    private object PartFileName {
-        fun resolve(raw: String?): String? = raw?.trim()?.takeIf { it.isNotBlank() }
+    private fun collectFirstHtmlBody(part: Part): String? {
+        if (part.isMimeType("multipart/*")) {
+            val multipart = part.content as? Multipart ?: return null
+            for (index in 0 until multipart.count) {
+                val found = collectFirstHtmlBody(multipart.getBodyPart(index))
+                if (found != null) return found
+            }
+            return null
+        }
+        if (Part.ATTACHMENT.equals(part.disposition, ignoreCase = true)) return null
+        if (!part.isMimeType("text/html")) return null
+        val bytes = runCatching { part.inputStream.use { it.readBytes() } }.getOrNull() ?: return null
+        if (bytes.isEmpty() || bytes.size > MAX_HTML_BODY_BYTES) return null
+        val declaredCharset = runCatching { ContentType(part.contentType).getParameter("charset") }.getOrNull()
+        val charset = EmailMimeDecoder.resolveCharset(declaredCharset) ?: Charsets.UTF_8
+        return String(bytes, charset)
     }
 
-    private companion object {
+    private fun isCmbMonthlyHtmlStatementCandidate(
+        subject: String,
+        from: String,
+        provider: ProviderKey?,
+    ): Boolean {
+        if (provider != ProviderKey.CMB) return false
+        if (subject.contains("每日信用管家") || subject.contains("满意度调查")) return false
+        return subject.contains("信用卡电子账单") ||
+            subject.contains("信用卡对账单") ||
+            (subject.contains("电子账单") && from.lowercase(Locale.ROOT).contains("cmbchina"))
+    }
+
+    private fun looksLikeCmbMonthlyStatementHtml(html: String): Boolean =
+        html.contains("fixBand15") ||
+            (html.contains("statementCycle") && (html.contains("&yen;") || html.contains("¥") || html.contains("￥")))
+
+    private fun buildCmbHtmlFileName(html: String, receivedAtEpochMs: Long): String {
+        val cycle = CMB_CYCLE_REGEX.find(html)
+        if (cycle != null) {
+            val start = cycle.groupValues[1].replace('/', '-')
+            val end = cycle.groupValues[2].replace('/', '-')
+            return "招商银行信用卡电子账单_${start}_${end}.html"
+        }
+        val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(receivedAtEpochMs))
+        return "招商银行信用卡电子账单_${day}.html"
+    }
+
+    internal companion object {
         const val CONNECT_TIMEOUT_MS = 20_000
-        const val VERIFICATION_GRACE_MS = 5 * 60 * 1000L
+        const val VERIFICATION_LOOKBACK_MS = 24L * 60 * 60 * 1000
         const val FIRST_SYNC_LOOKBACK_MS = 90L * 24 * 60 * 60 * 1000
+        const val SYNC_OVERLAP_MS = 2L * 24 * 60 * 60 * 1000
         const val MAX_SEARCH_MESSAGES = 100
         const val MAX_SYNC_MESSAGES = 200
         const val MAX_ATTACHMENT_BYTES = 25L * 1024 * 1024
-        val BILL_EXTENSIONS = setOf("csv", "tsv", "xlsx", "pdf", "zip")
+        const val MAX_HTML_BODY_BYTES = 4L * 1024 * 1024
+        private val CMB_CYCLE_REGEX = Regex("(20\\d{2}/\\d{2}/\\d{2})\\s*-\\s*(20\\d{2}/\\d{2}/\\d{2})")
+        val BILL_EXTENSIONS = setOf("csv", "tsv", "xlsx", "pdf", "zip", "html", "htm")
         val BILL_KEYWORDS = listOf(
             "支付宝", "微信", "账单", "流水", "交易", "alipay", "wechat", "statement", "transaction",
         )
@@ -305,9 +388,235 @@ class EmailMailClient {
         )
         val ALIPAY_KEYWORDS = listOf("支付宝", "alipay", "蚂蚁金服", "alipay.com")
         val WECHAT_KEYWORDS = listOf("微信支付", "微信账单", "wechat", "tenpay", "财付通", "weixin")
-        val CMB_KEYWORDS = listOf("招商银行", "招行", "cmbchina", "cmb", "信用卡对账单", "交易流水")
+        val CMB_KEYWORDS = listOf("招商银行", "招行", "cmbchina", "cmb", "信用卡对账单", "信用卡电子账单")
         val ALIPAY_FILE_KEYWORDS = listOf("支付宝", "alipay")
         val WECHAT_FILE_KEYWORDS = listOf("微信", "wechat", "tenpay")
-        val CMB_FILE_KEYWORDS = listOf("招商", "招行", "cmb", "信用卡", "交易流水", "对账单")
+        val CMB_FILE_KEYWORDS = listOf("招商", "招行", "cmb", "信用卡", "对账单")
+
+        fun computeSearchSinceDate(sinceEpochMs: Long?, nowEpochMs: Long): Date {
+            val base = sinceEpochMs?.let { it - SYNC_OVERLAP_MS }
+                ?: (nowEpochMs - FIRST_SYNC_LOOKBACK_MS)
+            return Date(base.coerceAtLeast(0L))
+        }
+
+        fun defaultPasswordHint(provider: ProviderKey): String = when (provider) {
+            ProviderKey.ALIPAY -> "解压码请在「支付宝 → 我的 → 账单 → 右上角… → 开具交易流水证明 → 申请记录」查看"
+            ProviderKey.CMB -> "解压码请在「招商银行 App → 流水打印 → 申请记录」查看"
+            ProviderKey.WECHAT -> "解压码请在「微信支付公众号 / 账单导出记录」查看"
+        }
+    }
+}
+
+/**
+ * 专门处理国内银行与支付平台常见的 MIME 编码（RFC 2047 折叠编码词、GB18030/GBK/UTF-8 跨块拆分、
+ * RFC 2231 `filename*=` / `filename*0*=` 延续参数），避免 `android-mail` 默认返回未解码原文导致
+ * 附件后缀匹配失败（例如 `...zip?=` 或整段 Base64）。
+ */
+internal object EmailMimeDecoder {
+    private val ENCODED_WORD = Regex("=\\?([^?\\s]+)\\?([BbQq])\\?([^?\\s]*)\\?=")
+    private val FOLDING_WHITESPACE = Regex("\\r?\\n[ \\t]+")
+    private val RFC2231_VALUE = Regex("^([^']*)'[^']*'(.*)$")
+
+    fun resolvePartFileName(part: Part): String? {
+        val rawDirect = runCatching { part.fileName }.getOrNull()
+        val decodedDirect = decodeFileNameValue(rawDirect)
+        if (!decodedDirect.isNullOrBlank()) return decodedDirect
+
+        val disposition = runCatching { part.getHeader("Content-Disposition")?.firstOrNull() }.getOrNull()
+        val fromDisposition = extractHeaderParameter(disposition, "filename")
+        if (!fromDisposition.isNullOrBlank()) return fromDisposition
+
+        val contentType = runCatching { part.getHeader("Content-Type")?.firstOrNull() }.getOrNull()
+        return extractHeaderParameter(contentType, "name")
+    }
+
+    fun decodeAddresses(addresses: Array<Address>?): String {
+        if (addresses.isNullOrEmpty()) return ""
+        return addresses.joinToString(" ") { address ->
+            if (address is InternetAddress) {
+                val personal = decodeHeaderText(address.personal)
+                val email = address.address.orEmpty()
+                if (personal.isNotBlank()) "$personal <$email>" else email
+            } else {
+                decodeHeaderText(address.toString())
+            }
+        }
+    }
+
+    fun decodeHeaderText(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val unfolded = FOLDING_WHITESPACE.replace(raw, " ").trim()
+        if (!unfolded.contains("=?")) return unfolded
+        return decodeEncodedWords(unfolded)
+    }
+
+    fun decodeFileNameValue(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = FOLDING_WHITESPACE.replace(raw, " ").trim().trim('"')
+        if (cleaned.isBlank()) return null
+        val rfc2231 = decodeRfc2231(cleaned)
+        if (rfc2231 != null) return rfc2231.trim().takeIf { it.isNotBlank() }
+        val decoded = if (cleaned.contains("=?")) decodeEncodedWords(cleaned) else cleaned
+        val fallback = if (decoded.contains("=?")) {
+            runCatching { MimeUtility.decodeText(cleaned) }.getOrDefault(decoded)
+        } else {
+            decoded
+        }
+        return fallback.trim().trim('"').takeIf { it.isNotBlank() }
+    }
+
+    fun resolveCharset(name: String?): Charset? {
+        val normalized = name?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: return null
+        val candidates = when (normalized) {
+            "gb2312", "gbk", "gb18030", "gb_2312-80", "csgb2312" -> listOf("GB18030", "GBK", "UTF-8")
+            "utf8", "utf-8" -> listOf("UTF-8")
+            else -> listOf(name.trim(), "UTF-8")
+        }
+        return candidates.firstNotNullOfOrNull { runCatching { Charset.forName(it) }.getOrNull() }
+    }
+
+    private fun decodeEncodedWords(input: String): String {
+        val matches = ENCODED_WORD.findAll(input).toList()
+        if (matches.isEmpty()) return input
+
+        val out = StringBuilder(input.length)
+        var cursor = 0
+        var index = 0
+        while (index < matches.size) {
+            val first = matches[index]
+            if (first.range.first > cursor) {
+                out.append(input, cursor, first.range.first)
+            }
+            val charsetName = first.groupValues[1]
+            val bytesOut = ByteArrayOutputStream()
+            var lastEnd = first.range.last + 1
+            var groupIndex = index
+            // 同字符集且中间仅有空白的连续编码词先拼字节再统一解码，避免多字节汉字跨块被截断成乱码。
+            while (groupIndex < matches.size) {
+                val current = matches[groupIndex]
+                if (groupIndex > index) {
+                    val between = input.substring(lastEnd, current.range.first)
+                    if (between.any { !it.isWhitespace() }) break
+                    if (!current.groupValues[1].equals(charsetName, ignoreCase = true)) break
+                }
+                val chunk = decodeWordBytes(current.groupValues[2], current.groupValues[3])
+                if (chunk == null) break
+                bytesOut.write(chunk)
+                lastEnd = current.range.last + 1
+                groupIndex++
+            }
+            if (groupIndex == index) {
+                out.append(first.value)
+                cursor = first.range.last + 1
+                index++
+            } else {
+                val charset = resolveCharset(charsetName) ?: Charsets.UTF_8
+                out.append(String(bytesOut.toByteArray(), charset))
+                cursor = lastEnd
+                index = groupIndex
+            }
+        }
+        if (cursor < input.length) {
+            out.append(input, cursor, input.length)
+        }
+        return out.toString()
+    }
+
+    private fun decodeWordBytes(encoding: String, payload: String): ByteArray? = when (encoding.uppercase(Locale.ROOT)) {
+        "B" -> runCatching { Base64.getMimeDecoder().decode(payload) }.getOrNull()
+        "Q" -> decodeQPayload(payload)
+        else -> null
+    }
+
+    private fun decodeQPayload(payload: String): ByteArray {
+        val out = ByteArrayOutputStream(payload.length)
+        var i = 0
+        while (i < payload.length) {
+            val c = payload[i]
+            when {
+                c == '_' -> {
+                    out.write(' '.code)
+                    i++
+                }
+                c == '=' && i + 2 < payload.length -> {
+                    val hex = payload.substring(i + 1, i + 3).toIntOrNull(16)
+                    if (hex != null) {
+                        out.write(hex)
+                        i += 3
+                    } else {
+                        out.write(c.code)
+                        i++
+                    }
+                }
+                else -> {
+                    out.write(c.code)
+                    i++
+                }
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun decodeRfc2231(value: String): String? {
+        val match = RFC2231_VALUE.matchEntire(value) ?: return null
+        val charset = resolveCharset(match.groupValues[1]) ?: Charsets.UTF_8
+        val encoded = match.groupValues[2]
+        return runCatching { percentDecode(encoded, charset) }.getOrNull()
+    }
+
+    private fun percentDecode(input: String, charset: Charset): String {
+        val out = ByteArrayOutputStream(input.length)
+        var i = 0
+        while (i < input.length) {
+            if (input[i] == '%' && i + 2 < input.length) {
+                val hex = input.substring(i + 1, i + 3).toIntOrNull(16)
+                if (hex != null) {
+                    out.write(hex)
+                    i += 3
+                    continue
+                }
+            }
+            out.write(input[i].code)
+            i++
+        }
+        return String(out.toByteArray(), charset)
+    }
+
+    private fun extractHeaderParameter(header: String?, paramName: String): String? {
+        if (header.isNullOrBlank()) return null
+        val unfolded = FOLDING_WHITESPACE.replace(header, " ")
+        val segments = unfolded.split(';').drop(1)
+        val continuations = mutableListOf<Pair<Int, Pair<Boolean, String>>>()
+        var starSingle: String? = null
+        var plain: String? = null
+        for (segment in segments) {
+            val eq = segment.indexOf('=')
+            if (eq <= 0) continue
+            val key = segment.substring(0, eq).trim().lowercase(Locale.ROOT)
+            val rawVal = segment.substring(eq + 1).trim().trim('"')
+            when {
+                key == "$paramName*" -> starSingle = rawVal
+                key == paramName -> plain = rawVal
+                key.startsWith("$paramName*") -> {
+                    val rest = key.removePrefix("$paramName*")
+                    val isEncoded = rest.endsWith("*")
+                    val idx = rest.removeSuffix("*").toIntOrNull()
+                    if (idx != null) continuations += idx to (isEncoded to rawVal)
+                }
+            }
+        }
+        if (starSingle != null) {
+            return decodeFileNameValue(starSingle)
+        }
+        if (continuations.isNotEmpty()) {
+            val ordered = continuations.sortedBy { it.first }
+            val combined = ordered.joinToString("") { it.second.second }
+            return if (ordered.any { it.second.first }) {
+                decodeRfc2231(combined) ?: runCatching { URLDecoder.decode(combined, "UTF-8") }.getOrDefault(combined)
+            } else {
+                decodeFileNameValue(combined)
+            }
+        }
+        return decodeFileNameValue(plain)
     }
 }

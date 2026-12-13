@@ -107,6 +107,9 @@ object StatementParser {
             // 不该被一个界面选择挡住；只有认不出招行版式时才给出针对平台的提示。
             return CmbPdfRouter.read(bytes, declaredProvider = provider)
         }
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+            return CmbEmailHtmlReader.read(bytes)
+        }
         if (lower.endsWith(".xls")) {
             throw StatementParseException(
                 "${provider.label} 文件已保存，但当前版本还不能解析旧版 Excel：$fileName。" +
@@ -114,10 +117,24 @@ object StatementParser {
             )
         }
         if (lower.endsWith(".zip")) {
-            throw StatementParseException(
-                "文件已保存，但 ZIP（含加密 ZIP）暂不支持解析：请先在手机上解压，再选择 CSV/TSV/XLSX；" +
-                    "App 不会保存解压密码。",
-            )
+            return when (val extracted = ZipStatementExtractor.extract(fileName, bytes, password = null)) {
+                is ZipExtractResult.Extracted -> {
+                    if (extracted.entries.size == 1) {
+                        val inner = extracted.entries.single()
+                        parse(provider, inner.fileName ?: fileName, inner.bytes)
+                    } else {
+                        throw StatementParseException(
+                            "压缩包内包含 ${extracted.entries.size} 个账单文件，请先解压再通过「选择文件 · 可多选」批量导入。",
+                        )
+                    }
+                }
+                is ZipExtractResult.PasswordRequired, is ZipExtractResult.WrongPassword ->
+                    throw StatementParseException(
+                        "这是加密压缩包：若来自绑定邮箱，可在「设置 → 邮箱账单」或「导入」页直接输入解压码导入；" +
+                            "本地手动文件请先在手机解压后再选择 CSV/TSV/XLSX/PDF。",
+                    )
+                is ZipExtractResult.Unsupported -> throw StatementParseException(extracted.reason)
+            }
         }
         val extension = lower.substringAfterLast('.', "")
         // v0.13.24：有些系统/网盘 provider 不返回文件名，或返回的文件名没有后缀
@@ -247,6 +264,9 @@ object StatementParser {
      */
     fun detectProvider(declared: ProviderKey, fileName: String?, bytes: ByteArray): ProviderKey? {
         val lower = fileName?.lowercase(Locale.ROOT).orEmpty()
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+            return if (CmbEmailHtmlReader.looksLikeCmbHtml(bytes)) ProviderKey.CMB else null
+        }
         if (!lower.endsWith(".pdf")) return null
         return try {
             CmbPdfRouter.read(bytes, declaredProvider = declared).provider

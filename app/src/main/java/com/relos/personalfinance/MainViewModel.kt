@@ -75,6 +75,7 @@ import com.relos.personalfinance.data.CategoryBulkPreview
 import com.relos.personalfinance.data.EditResult
 import com.relos.personalfinance.data.EmailAccountDraft
 import com.relos.personalfinance.data.EmailAccountEntity
+import com.relos.personalfinance.data.EmailAttachmentImportEntity
 import com.relos.personalfinance.forex.FxContribution
 import com.relos.personalfinance.forex.FxConversionResult
 import com.relos.personalfinance.forex.FxGroupAmount
@@ -92,6 +93,7 @@ import com.relos.personalfinance.importer.StatementReadException
 import com.relos.personalfinance.sync.EmailAccountRepository
 import com.relos.personalfinance.sync.EmailSecretStore
 import com.relos.personalfinance.sync.EmailSyncScheduler
+import com.relos.personalfinance.sync.UnlockAttachmentResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -349,6 +351,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val emailAccounts: StateFlow<List<EmailAccountEntity>> = emailRepository.accountsFlow()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val pendingEmailAttachments: StateFlow<List<EmailAttachmentImportEntity>> =
+        emailRepository.pendingPasswordAttachmentsFlow()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     /**
      * Room Flow 的首个值可能晚于首帧 Compose；单独暴露加载状态，避免把已有邮箱
      * 暂时还没读出来误判成“尚未配置”并弹出配置提示。
@@ -695,14 +700,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _emailNotice.value = summary.fold(
                 onSuccess = {
                     buildString {
-                        append("已检查 ${it.checkedAccounts} 个邮箱：导入 ${it.importedAttachments} 个附件，跳过 ${it.skippedAttachments} 个重复附件")
-                        if (it.failedAttachments > 0) append("，失败 ${it.failedAttachments} 个")
+                        append("已检查 ${it.checkedAccounts} 个邮箱：导入 ${it.importedAttachments} 份账单")
+                        if (it.pendingPasswordAttachments > 0) append("，${it.pendingPasswordAttachments} 份加密压缩包待输入解压码")
+                        if (it.skippedAttachments > 0) append("，跳过 ${it.skippedAttachments} 份已处理记录")
+                        if (it.failedAttachments > 0) append("，失败 ${it.failedAttachments} 份")
                         if (it.errors.isNotEmpty()) append("。${it.errors.take(2).joinToString("；")}") else append("。")
                     }
                 },
                 onFailure = { it.message ?: "邮箱同步失败" },
             )
             EmailSyncScheduler.schedule(appContext)
+        }
+    }
+
+    fun unlockPendingEmailAttachment(
+        sha256: String,
+        password: String,
+        onFinished: (Result<UnlockAttachmentResult>) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _emailBusy.value = true
+            val result = runCatching { emailRepository.unlockPendingAttachment(sha256, password) }
+                .getOrElse { Result.failure(it) }
+            _emailBusy.value = false
+            result.onSuccess { unlocked ->
+                _emailNotice.value = buildString {
+                    append("已解压并导入「${unlocked.attachmentName}」：新增 ${unlocked.importedEvents} 笔")
+                    if (unlocked.skippedExistingEvents > 0) {
+                        append("，跳过 ${unlocked.skippedExistingEvents} 笔重复")
+                    }
+                    append("。")
+                }
+            }.onFailure { err ->
+                _emailNotice.value = err.message ?: "解压失败，请核对解压码"
+            }
+            onFinished(result)
+        }
+    }
+
+    fun dismissPendingEmailAttachment(sha256: String) {
+        viewModelScope.launch {
+            _emailBusy.value = true
+            val dismissed = runCatching { emailRepository.dismissPendingAttachment(sha256) }.getOrDefault(false)
+            _emailBusy.value = false
+            if (dismissed) {
+                _emailNotice.value = "已忽略该加密邮件附件，后续检查不会再重复提醒。"
+            }
         }
     }
 

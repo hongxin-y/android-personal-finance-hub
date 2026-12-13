@@ -62,6 +62,15 @@ interface FinanceDao {
     @Query("SELECT * FROM email_attachment_imports WHERE accountId = :accountId ORDER BY receivedAtEpochMs DESC LIMIT :limit")
     suspend fun emailAttachmentImports(accountId: String, limit: Int = 100): List<EmailAttachmentImportEntity>
 
+    @Query("SELECT * FROM email_attachment_imports WHERE status = 'PENDING_PASSWORD' ORDER BY receivedAtEpochMs DESC, createdAtEpochMs DESC")
+    fun pendingPasswordEmailAttachmentsFlow(): Flow<List<EmailAttachmentImportEntity>>
+
+    @Query("SELECT * FROM email_attachment_imports WHERE accountId = :accountId AND status = 'PENDING_PASSWORD'")
+    suspend fun pendingPasswordEmailAttachmentsOfAccount(accountId: String): List<EmailAttachmentImportEntity>
+
+    @Query("DELETE FROM email_attachment_imports WHERE accountId = :accountId AND status = 'PENDING_PASSWORD'")
+    suspend fun deletePendingPasswordEmailAttachmentsOfAccount(accountId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAccount(account: AccountEntity)
 
@@ -1472,7 +1481,7 @@ interface FinanceDao {
         EmailAccountEntity::class,
         EmailAttachmentImportEntity::class,
     ],
-    version = 14,
+    version = 15,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -1491,7 +1500,7 @@ abstract class FinanceDatabase : RoomDatabase() {
 
         fun open(context: Context, databaseName: String): FinanceDatabase =
             Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
                 .build()
 
         /**
@@ -1512,7 +1521,7 @@ abstract class FinanceDatabase : RoomDatabase() {
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
                 .allowMainThreadQueries()
                 .build()
     }
@@ -1939,5 +1948,21 @@ val MIGRATION_13_14 = object : Migration(13, 14) {
             "CREATE INDEX IF NOT EXISTS `index_email_attachment_imports_accountId_receivedAtEpochMs` " +
                 "ON `email_attachment_imports` (`accountId`, `receivedAtEpochMs`)",
         )
+    }
+}
+
+/**
+ * 14 -> 15：支持邮件加密 ZIP 暂存待解锁、MIME 附件名解码与招行月度 HTML 电子账单同步。
+ *
+ * - 为 `email_attachment_imports` 增加 `providerId`、`localFilePath`、`passwordHint` 三列；
+ * - 清空 `email_accounts.lastSyncAtEpochMs` 触发一次 90 天幂等回扫（已导入附件靠
+ *   `attachmentSha256` 唯一索引自动跳过，不会重复入账），补捞旧版因 MIME 编码或按天游标漏掉的账单。
+ */
+val MIGRATION_14_15 = object : Migration(14, 15) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `email_attachment_imports` ADD COLUMN `providerId` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `email_attachment_imports` ADD COLUMN `localFilePath` TEXT")
+        db.execSQL("ALTER TABLE `email_attachment_imports` ADD COLUMN `passwordHint` TEXT")
+        db.execSQL("UPDATE `email_accounts` SET `lastSyncAtEpochMs` = NULL")
     }
 }

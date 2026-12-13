@@ -72,6 +72,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relos.personalfinance.data.EditResult
+import com.relos.personalfinance.data.EmailAttachmentImportEntity
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.InvalidTransactionDecision
@@ -115,10 +116,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** 账单文件的可选 MIME：文本账单、PDF、XLSX/XLS。 */
+/** 账单文件的可选 MIME：文本账单、HTML 电子账单、PDF、XLSX/XLS、ZIP。 */
 private val BILL_MIME_TYPES = arrayOf(
     "text/*",
     "application/pdf",
+    "application/zip",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "application/vnd.ms-excel",
 )
@@ -152,8 +154,11 @@ private fun FinanceHubApp(
     val state by vm.state.collectAsStateWithLifecycle()
     val installUpdate = rememberUpdateInstaller { vm.selectTab(FinanceTab.SETTINGS) }
     val emailAccounts by vm.emailAccounts.collectAsStateWithLifecycle()
+    val pendingEmailAttachments by vm.pendingEmailAttachments.collectAsStateWithLifecycle()
     val emailBusy by vm.emailBusy.collectAsStateWithLifecycle()
     val emailNotice by vm.emailNotice.collectAsStateWithLifecycle()
+    var unlockAttachmentTarget by remember { mutableStateOf<EmailAttachmentImportEntity?>(null) }
+    var unlockAttachmentError by remember { mutableStateOf<String?>(null) }
     val snapshot by vm.ledger.collectAsStateWithLifecycle()
     val refundDiagnosis by vm.refundDiagnosis.collectAsStateWithLifecycle()
     // v0.15：最近一次隐藏 / 恢复显示，用于在详情页给出「撤销刚才的隐藏操作」。
@@ -508,9 +513,16 @@ private fun FinanceHubApp(
                         vm = vm,
                         bulk = bulkImport,
                         folderPick = folderPick,
+                        pendingEmailAttachments = pendingEmailAttachments,
+                        emailBusy = emailBusy,
+                        onUnlockPendingEmail = { item ->
+                            unlockAttachmentError = null
+                            unlockAttachmentTarget = item
+                        },
+                        onDismissPendingEmail = vm::dismissPendingEmailAttachment,
                         onPickFile = { provider ->
                             pickerProvider = provider
-                            picker.launch(arrayOf("text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                            picker.launch(BILL_MIME_TYPES)
                         },
                         onPickFiles = { provider ->
                             bulkPickerProvider = provider
@@ -586,6 +598,7 @@ private fun FinanceHubApp(
                         merchantCategoryRuleCount = merchantCategoryRuleCount,
                         onMerchantCategoryLearning = vm::setMerchantCategoryLearning,
                         emailAccounts = emailAccounts,
+                        pendingEmailAttachments = pendingEmailAttachments,
                         emailBusy = emailBusy,
                         emailNotice = emailNotice,
                         onOpenEmailEditor = {
@@ -602,6 +615,11 @@ private fun FinanceHubApp(
                             emailEditorOpen = true
                         },
                         onDeleteEmailAccount = vm::deleteEmailAccount,
+                        onUnlockPendingEmail = { item ->
+                            unlockAttachmentError = null
+                            unlockAttachmentTarget = item
+                        },
+                        onDismissPendingEmail = vm::dismissPendingEmailAttachment,
                     )
                     }
                 }
@@ -875,6 +893,28 @@ private fun FinanceHubApp(
                     emailSetupPromptOpen = false
                     emailSetupPromptDismissed = true
                 }) { Text("稍后设置") }
+            },
+        )
+    }
+    unlockAttachmentTarget?.let { target ->
+        UnlockEmailAttachmentDialog(
+            attachment = target,
+            busy = emailBusy,
+            errorMessage = unlockAttachmentError,
+            onDismiss = {
+                unlockAttachmentTarget = null
+                unlockAttachmentError = null
+            },
+            onConfirmPassword = { pwd ->
+                unlockAttachmentError = null
+                vm.unlockPendingEmailAttachment(target.attachmentSha256, pwd) { result ->
+                    result.onSuccess {
+                        unlockAttachmentTarget = null
+                        unlockAttachmentError = null
+                    }.onFailure { err ->
+                        unlockAttachmentError = err.message ?: "解压失败，请核对解压码"
+                    }
+                }
             },
         )
     }
@@ -1203,6 +1243,10 @@ private fun ImportTab(
     vm: MainViewModel,
     bulk: BulkImportSession? = null,
     folderPick: FolderPickState? = null,
+    pendingEmailAttachments: List<EmailAttachmentImportEntity> = emptyList(),
+    emailBusy: Boolean = false,
+    onUnlockPendingEmail: (EmailAttachmentImportEntity) -> Unit = {},
+    onDismissPendingEmail: (String) -> Unit = {},
     onPickFile: (ProviderKey) -> Unit,
     onOpenAlipay: () -> Unit,
     onOpenWechat: () -> Unit,
@@ -1216,6 +1260,14 @@ private fun ImportTab(
         verticalArrangement = Arrangement.spacedBy(LedgerSectionGap),
     ) {
         LedgerHeader("导入账单")
+        if (pendingEmailAttachments.isNotEmpty() && !state.demoMode) {
+            PendingEncryptedAttachmentsSection(
+                pendingAttachments = pendingEmailAttachments,
+                busy = emailBusy,
+                onUnlock = onUnlockPendingEmail,
+                onDismiss = onDismissPendingEmail,
+            )
+        }
         if (state.preview != null || bulk?.hasAttention == true) {
             Surface(
                 Modifier.fillMaxWidth().testTag("import-attention-summary"),

@@ -39,8 +39,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.EmailAccountDraft
 import com.relos.personalfinance.data.EmailAccountEntity
+import com.relos.personalfinance.data.EmailAttachmentImportEntity
 import com.relos.personalfinance.data.EmailProviderPresets
 import com.relos.personalfinance.data.EmailVerificationStatus
+import com.relos.personalfinance.data.ProviderKey
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,6 +54,7 @@ private fun formatEmailSyncTime(epochMs: Long?): String = epochMs?.let {
 @Composable
 internal fun EmailAccountsCard(
     accounts: List<EmailAccountEntity>,
+    pendingAttachments: List<EmailAttachmentImportEntity> = emptyList(),
     busy: Boolean,
     notice: String?,
     onAdd: () -> Unit,
@@ -62,6 +65,8 @@ internal fun EmailAccountsCard(
     onSetEnabled: (String, Boolean) -> Unit,
     onEdit: (String) -> Unit,
     onDelete: (String) -> Unit,
+    onUnlockAttachment: (EmailAttachmentImportEntity) -> Unit = {},
+    onDismissAttachment: (String) -> Unit = {},
 ) {
     ContentCard {
         LedgerSectionHeading(
@@ -69,7 +74,7 @@ internal fun EmailAccountsCard(
             subtitle = if (accounts.isEmpty()) null else "已添加 ${accounts.size} 个邮箱",
         )
         Text(
-            "App 会在本机检查支付宝、微信和招商银行账单邮件；授权码只保存在本机，解绑不会删除已导入账单。",
+            "App 会在本机检查支付宝、微信和招商银行账单邮件（含招行信用卡 HTML 电子账单）；加密压缩包拉回后可在此输入解压码导入，授权码与解压码不会上传。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -83,6 +88,14 @@ internal fun EmailAccountsCard(
                     MaterialTheme.colorScheme.primary
                 },
                 modifier = Modifier.testTag("email-notice"),
+            )
+        }
+        if (pendingAttachments.isNotEmpty()) {
+            PendingEncryptedAttachmentsSection(
+                pendingAttachments = pendingAttachments,
+                busy = busy,
+                onUnlock = onUnlockAttachment,
+                onDismiss = onDismissAttachment,
             )
         }
         accounts.forEachIndexed { index, account ->
@@ -373,4 +386,126 @@ internal fun EmailAccountEditorDialog(
             },
         )
     }
+}
+
+@Composable
+internal fun PendingEncryptedAttachmentsSection(
+    pendingAttachments: List<EmailAttachmentImportEntity>,
+    busy: Boolean,
+    onUnlock: (EmailAttachmentImportEntity) -> Unit,
+    onDismiss: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
+            .border(
+                BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)),
+                RoundedCornerShape(12.dp),
+            )
+            .padding(12.dp)
+            .testTag("pending-email-zips"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            "待输入解压码（${pendingAttachments.size} 份）",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        pendingAttachments.forEachIndexed { index, item ->
+            val providerLabel = ProviderKey.entries.firstOrNull { it.name == item.providerId }?.label ?: "账单"
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "$providerLabel · ${item.attachmentName}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "收到于 ${formatEmailSyncTime(item.receivedAtEpochMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                item.passwordHint?.takeIf { it.isNotBlank() }?.let { hint ->
+                    Text(
+                        hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PButtonPrimary(
+                        onClick = { onUnlock(item) },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("输入解压码导入") }
+                    TextButton(
+                        onClick = { onDismiss(item.attachmentSha256) },
+                        enabled = !busy,
+                    ) { Text("忽略") }
+                }
+            }
+            if (index < pendingAttachments.lastIndex) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun UnlockEmailAttachmentDialog(
+    attachment: EmailAttachmentImportEntity,
+    busy: Boolean,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onConfirmPassword: (String) -> Unit,
+) {
+    var password by rememberSaveable(attachment.attachmentSha256) { mutableStateOf("") }
+    val providerLabel = ProviderKey.entries.firstOrNull { it.name == attachment.providerId }?.label ?: "账单"
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("输入解压码 · $providerLabel") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    attachment.attachmentName,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    attachment.passwordHint?.takeIf { it.isNotBlank() }
+                        ?: "请粘贴官方 App 中显示的 6 位解压码；密码仅用于本次内存解压，不会保存。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it.trim() },
+                    label = { Text("解压密码") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().testTag("zip-unlock-password"),
+                )
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirmPassword(password) },
+                enabled = !busy && password.isNotBlank(),
+            ) { Text(if (busy) "正在解压导入…" else "解压并导入") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+        },
+    )
 }

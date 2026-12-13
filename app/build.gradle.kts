@@ -26,8 +26,8 @@ android {
         applicationId = "com.relos.personalfinance"
         minSdk = 26
         targetSdk = 35
-        versionCode = 104
-        versionName = "0.16.29"
+        versionCode = 105
+        versionName = "0.16.30"
         buildConfigField("String", "GIT_SHA", "\"$sourceGitSha${if (sourceGitDirty) "-dirty" else ""}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -95,6 +95,8 @@ dependencies {
     // 本地邮箱连接：仅使用 IMAP/SMTP over TLS，不保存邮箱明文密码。
     implementation("com.sun.mail:android-mail:1.6.7")
     implementation("com.sun.mail:android-activation:1.6.7")
+    // Apache-2.0 纯 Java ZIP 解析：支持支付宝/招行邮件附件的 ZipCrypto 与 AES 加密压缩包，密码仅在内存中一次性使用。
+    implementation("net.lingala.zip4j:zip4j:2.11.5")
     // Apache-2.0 Android port; text extraction runs locally, including Android 8+.
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 

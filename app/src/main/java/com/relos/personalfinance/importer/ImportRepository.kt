@@ -981,6 +981,7 @@ class ImportRepository(
         "text/csv", "text/comma-separated-values" -> "csv"
         "text/tab-separated-values", "text/tsv" -> "tsv"
         "text/plain" -> "txt"
+        "text/html" -> "html"
         "application/pdf" -> "pdf"
         "application/zip", "application/x-zip-compressed" -> "zip"
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"

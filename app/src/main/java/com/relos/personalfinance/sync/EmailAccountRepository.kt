@@ -403,7 +403,23 @@ class EmailAccountRepository(
 
     private suspend fun syncAccount(account: EmailAccountEntity): AccountSyncCounts {
         val password = secretStore.get(account.secretAlias) ?: error("邮箱凭证已失效，请重新绑定")
-        val attachments = mailClient.fetchBillAttachments(account, password, account.lastSyncAtEpochMs)
+        val skipDownloadMessageKeys = dao.emailAttachmentImports(account.accountId, limit = 200)
+            .filter { record ->
+                record.status == EmailAttachmentImportStatus.IMPORTED ||
+                    record.status == EmailAttachmentImportStatus.DISMISSED ||
+                    (
+                        record.status == EmailAttachmentImportStatus.PENDING_PASSWORD &&
+                            record.localFilePath?.let { File(it).isFile } == true
+                        )
+            }
+            .map { it.messageKey }
+            .toSet()
+        val attachments = mailClient.fetchBillAttachments(
+            account = account,
+            password = password,
+            sinceEpochMs = account.lastSyncAtEpochMs,
+            skipDownloadMessageKeys = skipDownloadMessageKeys,
+        )
         var imported = 0
         var skipped = 0
         var pendingPassword = 0

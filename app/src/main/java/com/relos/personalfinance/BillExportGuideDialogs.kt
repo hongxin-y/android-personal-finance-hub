@@ -16,6 +16,7 @@ internal enum class CmbExportKind {
 
 @Composable
 internal fun WechatExportGuideDialog(
+    verifiedEmail: String? = null,
     onDismiss: () -> Unit,
     onLaunchWechat: () -> Unit = {},
     onOpenEmailSettings: () -> Unit = {},
@@ -25,17 +26,27 @@ internal fun WechatExportGuideDialog(
         title = { Text("微信导出账单") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("微信不会向第三方 App 开放直接代填邮箱和身份验证，下面的步骤需要在微信内确认：")
-                Text("1. 点击下方“打开微信”后，请进入微信 → 我 → 服务 → 钱包 → 账单")
-                Text("2. 点击右上角“…” → 账单下载")
-                Text("3. 选择个人账单和时间范围，填写收件邮箱并完成身份验证")
-                Text("4. 邮件到达后，已验证的邮箱会自动识别微信账单并导入；也可以返回本页手动选择文件")
+                Text("微信未向第三方开放钱包/账单页直达协议，因此会先打开微信首页；若开启了系统双开，请先在系统弹窗中选择要导出的微信账号：")
+                Text("1. 进入微信 → 我 → 服务 → 钱包 → 账单")
+                Text("2. 点击右上角“…” → 账单下载 → 用于个人对账")
+                Text(
+                    if (verifiedEmail != null) {
+                        "3. 选择时间范围，粘贴已自动复制的收件邮箱（$verifiedEmail）并完成验证"
+                    } else {
+                        "3. 选择时间范围，填写已绑定的收件邮箱并完成身份验证"
+                    },
+                )
+                Text("4. 邮件到达后，App 会自动从微信 7 天有效链接拉取加密压缩包；在「导入」或「邮箱账单」页粘贴「微信支付」公众号收到的 6 位解压码即可导入")
             }
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onLaunchWechat) { Text("打开微信") }
-                TextButton(onClick = onOpenEmailSettings) { Text("配置收件邮箱") }
+                TextButton(onClick = onLaunchWechat) {
+                    Text(if (verifiedEmail != null) "复制邮箱并打开微信" else "打开微信")
+                }
+                if (verifiedEmail == null) {
+                    TextButton(onClick = onOpenEmailSettings) { Text("配置收件邮箱") }
+                }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("知道了") } },

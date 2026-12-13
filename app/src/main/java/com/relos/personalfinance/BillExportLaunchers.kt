@@ -2,6 +2,7 @@ package com.relos.personalfinance
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -12,14 +13,22 @@ import android.net.Uri
  */
 object WechatBillExportLauncher {
     const val WECHAT_PACKAGE = "com.tencent.mm"
+    private const val WECHAT_LAUNCHER_UI = "com.tencent.mm.ui.LauncherUI"
 
     /**
-     * 双开/分身和不同微信版本对 paymentrecord URI 的处理不一致：系统可能显示
-     * 选择器，显式 scheme Activity 也可能立即结束，导致用户感觉微信没有打开。
-     * 这里使用微信公开的 LauncherUI 作为稳定入口，用户再按引导进入
-     * 「我 → 服务 → 钱包 → 账单」。
+     * 微信 8.x 关闭了钱包/账单页面的外部 Scheme，内部 Activity 均为非导出，
+     * 无法像支付宝那样直接打开账单页；系统级双开（如三星应用分身/MIUI 双开）
+     * 共用 `com.tencent.mm` 包名，Android 多用户隔离要求由系统选择器决定具体分身。
+     * 这里优先显式指向官方 `LauncherUI`（过滤非官方包名分身），失败时回退标准启动器。
      */
-    fun launch(context: Context): Boolean = launchPackage(context, WECHAT_PACKAGE)
+    fun launch(context: Context): Boolean {
+        val explicit = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            component = ComponentName(WECHAT_PACKAGE, WECHAT_LAUNCHER_UI)
+        }
+        if (launchIntent(context, explicit)) return true
+        return launchPackage(context, WECHAT_PACKAGE)
+    }
 }
 
 object CmbBillExportLauncher {

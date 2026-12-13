@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.draw.clip
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -73,6 +75,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relos.personalfinance.data.EditResult
 import com.relos.personalfinance.data.EmailAttachmentImportEntity
+import com.relos.personalfinance.data.EmailVerificationStatus
 import com.relos.personalfinance.data.EventWithProvenance
 import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.InvalidTransactionDecision
@@ -803,12 +806,28 @@ private fun FinanceHubApp(
         )
     }
     if (billExportGuideTarget == BillExportGuideTarget.WECHAT) {
+        val verifiedEmail = emailAccounts.firstOrNull {
+            it.verificationStatus == EmailVerificationStatus.VERIFIED.name
+        }?.email
         WechatExportGuideDialog(
+            verifiedEmail = verifiedEmail,
             onDismiss = { billExportGuideTarget = null },
             onLaunchWechat = {
                 billExportGuideTarget = null
+                if (!verifiedEmail.isNullOrBlank()) {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("收件邮箱", verifiedEmail))
+                }
                 if (WechatBillExportLauncher.launch(context)) {
-                    snackbarScope.launch { snackbar.showSnackbar("已打开微信，请进入“我 → 服务 → 钱包 → 账单”") }
+                    snackbarScope.launch {
+                        snackbar.showSnackbar(
+                            if (!verifiedEmail.isNullOrBlank()) {
+                                "已复制收件邮箱，请进入微信「我 → 服务 → 钱包 → 账单 → … → 账单下载」"
+                            } else {
+                                "已打开微信，请进入“我 → 服务 → 钱包 → 账单”"
+                            },
+                        )
+                    }
                 } else {
                     snackbarScope.launch { snackbar.showSnackbar("未检测到微信，请先安装微信后再试") }
                 }

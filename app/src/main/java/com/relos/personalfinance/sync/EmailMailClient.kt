@@ -4,6 +4,9 @@ import com.sun.mail.imap.IMAPStore
 import com.relos.personalfinance.BuildConfig
 import com.relos.personalfinance.data.EmailAccountEntity
 import com.relos.personalfinance.data.ProviderKey
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.net.URLDecoder
 import java.nio.charset.Charset
@@ -12,6 +15,7 @@ import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.Properties
+import java.util.concurrent.TimeUnit
 import javax.mail.Address
 import javax.mail.Folder
 import javax.mail.Message
@@ -131,6 +135,7 @@ class EmailMailClient {
         account: EmailAccountEntity,
         password: String,
         sinceEpochMs: Long?,
+        skipDownloadMessageKeys: Set<String> = emptySet(),
     ): List<DownloadedEmailAttachment> {
         val store = openStore(account, password)
         return try {
@@ -144,7 +149,7 @@ class EmailMailClient {
                     .reversed()
                     .take(MAX_SYNC_MESSAGES)
                 messages.flatMap { message ->
-                    extractBillItemsFromMessage(message)
+                    extractBillItemsFromMessage(message, skipDownloadMessageKeys)
                 }
             } finally {
                 runCatching { inbox.close(false) }
@@ -154,7 +159,11 @@ class EmailMailClient {
         }
     }
 
-    internal fun extractBillItemsFromMessage(message: Message): List<DownloadedEmailAttachment> {
+    internal fun extractBillItemsFromMessage(
+        message: Message,
+        skipDownloadMessageKeys: Set<String> = emptySet(),
+        urlDownloader: (String) -> DownloadedUrlPayload? = ::downloadWechatOfficialZip,
+    ): List<DownloadedEmailAttachment> {
         val subject = EmailMimeDecoder.decodeHeaderText(message.subject)
         val from = EmailMimeDecoder.decodeAddresses(message.from)
         val receivedAt = message.receivedDate?.time ?: System.currentTimeMillis()
@@ -170,6 +179,32 @@ class EmailMailClient {
             } else {
                 emptyList()
             }
+        }
+        // 微信支付邮件不带直接附件，而是在 HTML 正文给出 7 天有效的官方加密 ZIP 下载链接。
+        if (isWechatBillLinkEmail(subject, from, messageProvider)) {
+            if (messageKey in skipDownloadMessageKeys) return emptyList()
+            val html = collectFirstHtmlBody(message)
+            val downloadUrl = html?.let(::extractOfficialWechatDownloadUrl)
+            if (downloadUrl != null) {
+                val downloaded = runCatching { urlDownloader(downloadUrl) }.getOrNull()
+                if (downloaded != null && isZipPayload(downloaded.bytes)) {
+                    val fileName = downloaded.fileName?.takeIf { it.lowercase(Locale.ROOT).endsWith(".zip") }
+                        ?: buildWechatFallbackZipName(subject, receivedAt)
+                    return listOf(
+                        DownloadedEmailAttachment(
+                            messageKey = messageKey,
+                            subject = subject,
+                            receivedAtEpochMs = receivedAt,
+                            fileName = fileName,
+                            mimeType = "application/zip",
+                            bytes = downloaded.bytes,
+                            provider = ProviderKey.WECHAT,
+                            passwordHint = defaultPasswordHint(ProviderKey.WECHAT),
+                        ),
+                    )
+                }
+            }
+            return emptyList()
         }
         // 无附件邮件：支持抓取招商银行信用卡月度电子账单的 HTML 正文（免密全自动同步）。
         // 刻意不自动抓取「每日信用管家」，避免与月度电子账单同来源重复记账且缺失退款/还款/外币入账金额。
@@ -369,6 +404,101 @@ class EmailMailClient {
         return "招商银行信用卡电子账单_${day}.html"
     }
 
+    internal data class DownloadedUrlPayload(
+        val fileName: String?,
+        val bytes: ByteArray,
+    )
+
+    private fun isWechatBillLinkEmail(
+        subject: String,
+        from: String,
+        provider: ProviderKey?,
+    ): Boolean {
+        if (provider != ProviderKey.WECHAT) return false
+        val lowerFrom = from.lowercase(Locale.ROOT)
+        val officialSender = lowerFrom.contains("wechatpay@tencent.com") ||
+            lowerFrom.contains("@tencent.com") ||
+            lowerFrom.contains("@tenpay.com")
+        val billSubject = subject.contains("账单") || subject.contains("流水")
+        return officialSender && billSubject
+    }
+
+    internal fun extractOfficialWechatDownloadUrl(html: String): String? {
+        val hrefMatches = HREF_REGEX.findAll(html).map { decodeBasicHtmlAmp(it.groupValues[1].trim()) }
+        val plainMatches = PLAIN_HTTPS_URL_REGEX.findAll(html).map { decodeBasicHtmlAmp(it.value.trim()) }
+        return (hrefMatches + plainMatches).firstOrNull { isTrustedWechatBillDownloadUrl(it) }
+    }
+
+    internal fun isTrustedWechatBillDownloadUrl(rawUrl: String): Boolean {
+        val parsed = rawUrl.toHttpUrlOrNull() ?: return false
+        if (!parsed.isHttps) return false
+        val host = parsed.host.lowercase(Locale.ROOT)
+        val trustedHost = host == "tenpay.wechatpay.cn" ||
+            host.endsWith(".wechatpay.cn") ||
+            host == "tenpay.com" ||
+            host.endsWith(".tenpay.com")
+        if (!trustedHost) return false
+        val path = parsed.encodedPath.lowercase(Locale.ROOT)
+        return path.contains("userbilldownload") || path.contains("downloadfilefromemail")
+    }
+
+    private fun downloadWechatOfficialZip(url: String): DownloadedUrlPayload? {
+        if (!isTrustedWechatBillDownloadUrl(url)) return null
+        val client = OkHttpClient.Builder()
+            .connectTimeout(CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(false)
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "PersonalFinanceHub/${BuildConfig.VERSION_NAME}")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            if (!isTrustedWechatBillDownloadUrl(response.request.url.toString())) return null
+            val body = response.body ?: return null
+            val bytes = readBoundedResponse(body.byteStream(), MAX_ATTACHMENT_BYTES) ?: return null
+            if (!isZipPayload(bytes)) return null
+            val cd = response.header("Content-Disposition")
+            val fileName = EmailMimeDecoder.extractHeaderParameter(cd, "filename")
+                ?.let(::percentDecodeUtf8IfNeeded)
+            return DownloadedUrlPayload(fileName = fileName, bytes = bytes)
+        }
+    }
+
+    private fun readBoundedResponse(stream: java.io.InputStream, maxBytes: Long): ByteArray? = stream.use { input ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        out.toByteArray()
+    }
+
+    private fun isZipPayload(bytes: ByteArray): Boolean =
+        bytes.size >= 22 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
+
+    private fun buildWechatFallbackZipName(subject: String, receivedAtEpochMs: Long): String {
+        val range = Regex("\\((\\d{8}-\\d{8})\\)").find(subject)?.groupValues?.get(1)
+        if (range != null) return "微信支付账单流水文件($range).zip"
+        val day = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(receivedAtEpochMs))
+        return "微信支付账单流水文件($day).zip"
+    }
+
+    private fun decodeBasicHtmlAmp(url: String): String =
+        url.replace("&amp;", "&").replace("&#38;", "&")
+
+    private fun percentDecodeUtf8IfNeeded(value: String): String {
+        if (!value.contains('%')) return value
+        return runCatching { URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }.getOrDefault(value)
+    }
+
     internal companion object {
         const val CONNECT_TIMEOUT_MS = 20_000
         const val VERIFICATION_LOOKBACK_MS = 24L * 60 * 60 * 1000
@@ -379,6 +509,8 @@ class EmailMailClient {
         const val MAX_ATTACHMENT_BYTES = 25L * 1024 * 1024
         const val MAX_HTML_BODY_BYTES = 4L * 1024 * 1024
         private val CMB_CYCLE_REGEX = Regex("(20\\d{2}/\\d{2}/\\d{2})\\s*-\\s*(20\\d{2}/\\d{2}/\\d{2})")
+        private val HREF_REGEX = Regex("href\\s*=\\s*['\"]([^'\"]+)['\"]", RegexOption.IGNORE_CASE)
+        private val PLAIN_HTTPS_URL_REGEX = Regex("https://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
         val BILL_EXTENSIONS = setOf("csv", "tsv", "xlsx", "pdf", "zip", "html", "htm")
         val BILL_KEYWORDS = listOf(
             "支付宝", "微信", "账单", "流水", "交易", "alipay", "wechat", "statement", "transaction",
@@ -402,7 +534,7 @@ class EmailMailClient {
         fun defaultPasswordHint(provider: ProviderKey): String = when (provider) {
             ProviderKey.ALIPAY -> "解压码请在「支付宝 → 我的 → 账单 → 右上角… → 开具交易流水证明 → 申请记录」查看"
             ProviderKey.CMB -> "解压码请在「招商银行 App → 流水打印 → 申请记录」查看"
-            ProviderKey.WECHAT -> "解压码请在「微信支付公众号 / 账单导出记录」查看"
+            ProviderKey.WECHAT -> "解压码请在「微信 → 微信支付公众号」查看（已自动从 7 天有效下载链接拉取并缓存到本机）"
         }
     }
 }
@@ -582,7 +714,7 @@ internal object EmailMimeDecoder {
         return String(out.toByteArray(), charset)
     }
 
-    private fun extractHeaderParameter(header: String?, paramName: String): String? {
+    internal fun extractHeaderParameter(header: String?, paramName: String): String? {
         if (header.isNullOrBlank()) return null
         val unfolded = FOLDING_WHITESPACE.replace(header, " ")
         val segments = unfolded.split(';').drop(1)

@@ -274,6 +274,77 @@ class EmailBillSyncComponentsTest {
         assertTrue(client.extractBillItemsFromMessage(thirdPartyInvoiceMsg).isEmpty())
     }
 
+    @Test
+    fun mailClientExtractsWechatOfficialDownloadLinkAndRejectsUntrustedUrls() {
+        val client = EmailMailClient()
+        assertTrue(
+            client.isTrustedWechatBillDownloadUrl(
+                "https://tenpay.wechatpay.cn/userroll/userbilldownload/downloadfilefromemail?encrypted_file_data=abc123",
+            ),
+        )
+        assertFalse(
+            client.isTrustedWechatBillDownloadUrl(
+                "http://tenpay.wechatpay.cn/userroll/userbilldownload/downloadfilefromemail?encrypted_file_data=abc123",
+            ),
+        )
+        assertFalse(
+            client.isTrustedWechatBillDownloadUrl(
+                "https://evil.example.com/userroll/userbilldownload/downloadfilefromemail?encrypted_file_data=abc123",
+            ),
+        )
+        assertFalse(
+            client.isTrustedWechatBillDownloadUrl(
+                "https://tenpay.wechatpay.cn/other/path",
+            ),
+        )
+
+        val session = Session.getInstance(Properties())
+        val wechatMsg = MimeMessage(session).apply {
+            setHeader("Message-ID", "<wx-bill-001@tencent.com>")
+            setFrom(InternetAddress("wechatpay@tencent.com", "微信支付", "UTF-8"))
+            setSubject("微信支付-账单流水文件(20260101-20260331)", "UTF-8")
+            setContent(
+                """<html><body><p>点击下载</p><a href="https://tenpay.wechatpay.cn/userroll/userbilldownload/downloadfilefromemail?encrypted_file_data=SYNTHETIC_TOKEN&amp;k=1">点击下载</a></body></html>""",
+                "text/html; charset=utf-8",
+            )
+            saveChanges()
+        }
+
+        val fakeZip = createZipBytes("微信支付账单流水文件.xlsx", byteArrayOf(0x50, 0x4B, 0x03, 0x04), password = "123456")
+        var downloadedUrl: String? = null
+        val items = client.extractBillItemsFromMessage(
+            message = wechatMsg,
+            urlDownloader = { url ->
+                downloadedUrl = url
+                EmailMailClient.DownloadedUrlPayload(
+                    fileName = "微信支付账单流水文件(20260101-20260331).zip",
+                    bytes = fakeZip,
+                )
+            },
+        )
+        assertEquals(
+            "https://tenpay.wechatpay.cn/userroll/userbilldownload/downloadfilefromemail?encrypted_file_data=SYNTHETIC_TOKEN&k=1",
+            downloadedUrl,
+        )
+        assertEquals(1, items.size)
+        assertEquals(ProviderKey.WECHAT, items[0].provider)
+        assertEquals("微信支付账单流水文件(20260101-20260331).zip", items[0].fileName)
+        assertFalse(items[0].passwordHint.isNullOrBlank())
+
+        // 已处理/已缓存的 messageKey 不重复请求下载链接。
+        var calledAgain = false
+        val skipped = client.extractBillItemsFromMessage(
+            message = wechatMsg,
+            skipDownloadMessageKeys = setOf(items[0].messageKey),
+            urlDownloader = {
+                calledAgain = true
+                null
+            },
+        )
+        assertTrue(skipped.isEmpty())
+        assertFalse(calledAgain)
+    }
+
     private fun toQEncoded(bytes: ByteArray): String = buildString {
         for (b in bytes) {
             val v = b.toInt() and 0xFF

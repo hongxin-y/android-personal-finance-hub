@@ -1,7 +1,10 @@
 package com.relos.personalfinance
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -64,11 +67,19 @@ internal fun MaintenanceSheet(
         scope = ProtoSheetScope(onDismiss = onDismiss),
         title = { Text("数据维护与诊断", style = MaterialTheme.typography.titleLarge) },
         foot = {
-            PButtonPrimary(
-                onClick = onRun,
-                enabled = !state.enrichmentBusy,
-                modifier = Modifier.fillMaxWidth().testTag("maintenance-run"),
-            ) { Text(if (state.enrichmentBusy) "正在检查…" else "立即检查并补全") }
+            if (reanalysisPlan != null) {
+                PButtonPrimary(
+                    onClick = onApplyReanalysis,
+                    enabled = !reanalysisBusy && reanalysisSelection.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().testTag("reanalysis-apply"),
+                ) { Text("应用所选（${reanalysisSelection.size} 项）") }
+            } else {
+                PButtonPrimary(
+                    onClick = onRun,
+                    enabled = !state.enrichmentBusy,
+                    modifier = Modifier.fillMaxWidth().testTag("maintenance-run"),
+                ) { Text(if (state.enrichmentBusy) "正在检查…" else "立即检查并补全") }
+            }
         },
     ) {
         Column(Modifier.fillMaxWidth().padding(bottom = 26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -184,11 +195,13 @@ private fun ReanalysisSection(
             enabled = !busy && plan != null,
             modifier = Modifier.weight(1f).testTag("reanalysis-dismiss"),
         ) { Text("放弃预览") }
+    }
+    if (plan == null) {
         PButtonPrimary(
             onClick = onApply,
-            enabled = !busy && plan != null && selection.isNotEmpty(),
-            modifier = Modifier.weight(1f).testTag("reanalysis-apply"),
-        ) { Text("应用所选") }
+            enabled = false,
+            modifier = Modifier.fillMaxWidth().testTag("reanalysis-apply"),
+        ) { Text("应用所选（0 项）") }
     }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     result?.let { done ->
@@ -215,9 +228,10 @@ private fun ReanalysisSection(
             }
         }
     }
-    plan?.let { current -> ReanalysisPlanBody(current, selection, onToggle, onSelectAll, onClear) }
+    plan?.let { current -> ReanalysisPlanBody(current, selection, onToggle, onSelectAll, onClear, selectionSummary = selectionSummary) }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReanalysisPlanBody(
     plan: ReanalysisPlan,
@@ -234,7 +248,7 @@ private fun ReanalysisPlanBody(
     }
     Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("预览结果", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text("预览结果 · 已选 ${selection.size} 项", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             Text(
                 "扫描 ${plan.scannedEvents} 笔（${plan.scannedDocuments} 份账单）：" +
                     "可安全应用 ${plan.safeAutomatic.size} 项、" +
@@ -264,11 +278,15 @@ private fun ReanalysisPlanBody(
             plan.errors.forEach { message ->
                 Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PButtonSecondary(onClick = onSelectAll, modifier = Modifier.weight(1f).testTag("reanalysis-select-all")) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PButtonSecondary(onClick = onSelectAll, modifier = Modifier.testTag("reanalysis-select-all")) {
                     Text("全选可处理项")
                 }
-                PButtonSecondary(onClick = onClear, modifier = Modifier.weight(1f).testTag("reanalysis-clear")) {
+                PButtonSecondary(onClick = onClear, modifier = Modifier.testTag("reanalysis-clear")) {
                     Text("清空勾选")
                 }
             }
@@ -370,13 +388,23 @@ private fun ReanalysisChangeRow(change: ReanalysisChange, selected: Boolean, onT
         if (change.reasonCodes.isNotEmpty()) append(" · ").append(change.reasonCodes.take(2).joinToString(","))
         if (change.requiresHumanApproval) append(" · 需确认")
     }
-    RuleChip(
-        label = detail,
-        selected = selected,
-        testTag = "reanalysis-change-${change.changeId}",
+    Surface(
         onClick = { onToggle(change.changeId) },
-        toggle = true,
-    )
+        modifier = Modifier.fillMaxWidth().testTag("reanalysis-change-${change.changeId}"),
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+    ) {
+        Text(
+            (if (selected) "✓ " else "○ ") + detail,
+            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        )
+    }
 }
 
 /** 从预览计划的证据 JSON 里拼出「日期 商户 金额 · 文件」；解析失败时返回 null。 */

@@ -62,6 +62,8 @@ data class BulkImportSession(
     val finished: Boolean get() = !parsing && !committing &&
         items.none { it.isPending || it.state == BulkImportState.COMMITTING }
     val hasWorkLeft: Boolean get() = readyCount > 0 || items.any { it.isPending }
+    /** 需要用户回到导入页处理的状态；全部已导入的历史结果不再显示红点。 */
+    val hasAttention: Boolean get() = readyCount > 0 || failedCount > 0 || items.any { it.isPending || it.state == BulkImportState.COMMITTING }
 
     fun summary(): String = buildString {
         append("共 $total 份")

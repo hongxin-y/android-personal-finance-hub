@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>下载本地账本 · Android</title>
+  <style>
+    :root {
+      color: #1b202c;
+      background: #f4f5f8;
+      font: 100%/1.55 system-ui, "Microsoft YaHei", sans-serif;
+      --muted: #434b5c;
+      --line: #c5c3cc;
+      --action: #21436b;
+      --on-action: #fff;
+    }
+    body { margin: 0; }
+    main { max-width: 34rem; margin: clamp(3rem, 10vw, 6rem) auto; padding: 0 1.5rem; }
+    h1 { font-size: clamp(2rem, 6vw, 3rem); line-height: 1.15; margin: 0 0 .75rem; }
+    p { margin: 0 0 1rem; color: var(--muted); }
+    a.download {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 3rem;
+      padding: 0 1rem;
+      color: var(--on-action);
+      background: var(--action);
+      border-radius: .375rem;
+      font-weight: 650;
+      text-decoration: none;
+    }
+    a:focus-visible, summary:focus-visible { outline: .15rem solid var(--action); outline-offset: .25rem; }
+    .install { margin-top: 1rem; }
+    details { margin-top: 1.5rem; padding-top: .875rem; border-top: 1px solid var(--line); }
+    summary { cursor: pointer; }
+    code { display: block; margin-top: .5rem; overflow-wrap: anywhere; color: var(--muted); }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color: #f4f5f8;
+        background: #1b202c;
+        --muted: #d2d5de;
+        --line: #525b6e;
+        --action: #bad3ef;
+        --on-action: #1b202c;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>本地账本</h1>
+    <p>Android · $version · $size MiB</p>
+    <a class="download" href="apk/$apk" download>下载 Android APK</a>
+    <p class="install">下载后打开安装包，按 Android 的提示完成安装。</p>
+    <details>
+      <summary>版本与校验信息</summary>
+      <p>版本号 $version_code · 最低 Android API $min_sdk · 调试签名版</p>
+      <span>SHA-256</span>
+      <code>$sha256</code>
+    </details>
+  </main>
+</body>
+</html>

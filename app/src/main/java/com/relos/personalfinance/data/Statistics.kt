@@ -32,8 +32,8 @@ enum class StatisticsHeatmapMetric(val label: String) {
 
 /** 统计页使用的闭区间日期范围（`yyyy-MM-dd`）。 */
 data class StatisticsDateRange(val from: String, val to: String) {
-    /** 面向用户的简短说明。 */
-    val label: String get() = "$from 至 $to"
+    /** 面向用户的简短说明；起止日期相同时只写一次。 */
+    val label: String get() = if (from == to) from else "$from 至 $to"
 }
 
 /**

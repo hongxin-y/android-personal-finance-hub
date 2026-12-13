@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,19 +54,18 @@ internal fun CapitalRuleCatalogScreen(
     LazyColumn(
         Modifier.fillMaxSize().testTag("capital-rule-catalog"),
         state = listState,
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = LedgerPagePadding,
+        verticalArrangement = Arrangement.spacedBy(LedgerSectionGap),
     ) {
         item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("资金性质与统计规则", style = MaterialTheme.typography.headlineSmall)
+            LedgerHeader("资金性质与统计规则") {
                 TextButton(onClick = onClose, modifier = Modifier.testTag("capital-rule-close")) { Text("完成") }
             }
         }
         item {
             Surface(
                 Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -118,7 +116,7 @@ internal fun CapitalRuleCatalogScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RuleCard(spec: CapitalRuleSpec, highlighted: Boolean) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = MaterialTheme.shapes.medium
     val base = Modifier.fillMaxWidth()
     val decorated = if (highlighted) {
         base.border(2.dp, MaterialTheme.colorScheme.primary, shape)
@@ -127,8 +125,12 @@ private fun RuleCard(spec: CapitalRuleSpec, highlighted: Boolean) {
     }
     Surface(decorated.testTag("capital-rule-${spec.ruleId}"), shape = shape, color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("#${spec.priority} ${spec.label}", style = MaterialTheme.typography.titleMedium)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text("#${spec.priority} ${spec.label}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 Text(spec.source.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
             Text("类别：${spec.category.label}", style = MaterialTheme.typography.bodySmall)
@@ -175,7 +177,7 @@ private fun RuleCard(spec: CapitalRuleSpec, highlighted: Boolean) {
 private fun GuardCard(spec: CapitalGuardSpec) {
     Surface(
         Modifier.fillMaxWidth().testTag("capital-guard-${spec.guardId}"),
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -208,7 +210,7 @@ private fun GuardCard(spec: CapitalGuardSpec) {
 private fun SplitCard(spec: CapitalSplitRuleSpec) {
     Surface(
         Modifier.fillMaxWidth().testTag("capital-rule-${spec.ruleId}"),
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

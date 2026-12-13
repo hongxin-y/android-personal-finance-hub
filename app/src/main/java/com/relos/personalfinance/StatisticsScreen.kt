@@ -1,6 +1,11 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.relos.personalfinance
 
+import androidx.compose.foundation.layout.FlowRow
+
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.KeyboardActions
@@ -10,12 +15,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,28 +32,33 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.input.ImeAction
@@ -74,13 +82,13 @@ import com.relos.personalfinance.data.CurrencySummary
 import com.relos.personalfinance.data.TransactionCategory
 import com.relos.personalfinance.data.CustomCategory
 import com.relos.personalfinance.data.categoryLabelOf
-import com.relos.personalfinance.data.TransactionSummaryCalculator
 import com.relos.personalfinance.forex.FxConversionResult
 import com.relos.personalfinance.forex.FxGroupAmount
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlinx.coroutines.launch
 
 /**
  * 选出统计图表的比较基准币种：先按计入统计的交易笔数，数量相同再优先 CNY，
@@ -147,37 +155,60 @@ internal fun StatisticsScreen(
     var merchantInput by rememberSaveable(filters.merchant) { mutableStateOf(filters.merchant) }
     var groupMode by rememberSaveable { mutableStateOf(StatisticsGroupMode.CATEGORY) }
     val statisticsListState = listState ?: rememberLazyListState()
+    val statisticsScrollScope = rememberCoroutineScope()
 
     LazyColumn(
         state = statisticsListState,
         modifier = Modifier.fillMaxSize().testTag("statistics-screen"),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = LedgerPagePadding,
+        verticalArrangement = Arrangement.spacedBy(LedgerSectionGap),
     ) {
         item {
-            Column {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("统计", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                    TextButton(onClick = onOpenMerchantConfig) { Text("商户配置") }
-                }
-                Text("全部来自本机账单，不联网上传；金额按币种分别统计。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LedgerHeader("统计") {
+                TextButton(
+                    onClick = { statisticsScrollScope.launch { statisticsListState.animateScrollToItem(4) } },
+                    modifier = Modifier.testTag("statistics-jump-heatmap"),
+                ) { Text("热力图") }
+                TextButton(onClick = onOpenMerchantConfig) { Text("商户配置") }
             }
-        }
-        // 审计 S-01：首屏先给「各币种收支总额」，筛选区降到其后；默认只展开常用时间段，
-        // 来源 / 方向 / 分类 / 商户 / 显示规则都收进「更多筛选」。
-        item {
-            CurrencyTotalsCard(
-                snapshot = snapshot,
-                mode = filters.mode,
-                onFxOpen = onFxOpen,
-                fxResult = statisticsFxResult,
-                onFxClear = onFxClear,
-            )
         }
         item {
             FilterCard(
                 filters = filters,
-                dateRange = feed.dateRange,
+                context = {
+                        Surface(
+                            Modifier.fillMaxWidth().testTag("statistics-context-bar"),
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "当前范围",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        when {
+                                            feed.dateRange != null -> feed.dateRange.label
+                                            filters.range == StatisticsRange.CUSTOM -> "自定义日期未完整填写"
+                                            feed.loading -> "正在读取账单日期"
+                                            snapshot.minDate.isNotBlank() && snapshot.maxDate.isNotBlank() ->
+                                                if (snapshot.minDate == snapshot.maxDate) snapshot.minDate
+                                                else "${snapshot.minDate} 至 ${snapshot.maxDate}"
+                                            else -> "暂无账单日期"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                                Text(
+                                    if (feed.loading) "计算中…" else "${snapshot.currencies.size.coerceAtLeast(0)} 种币种",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                },
                 merchantInput = merchantInput,
                 onMerchantInput = { merchantInput = it },
                 onMerchantCommit = { onFilters(filters.copy(merchant = merchantInput.trim())) },
@@ -188,7 +219,16 @@ internal fun StatisticsScreen(
                 onViewOptions = onViewOptions,
             )
         }
-        item { ActiveFilterChips(filters = filters, dateRange = feed.dateRange, onFilters = onFilters, customCategories = customCategories) }
+        item {
+            CurrencyTotalsCard(
+                snapshot = snapshot,
+                mode = filters.mode,
+                loading = feed.loading,
+                onFxOpen = onFxOpen,
+                fxResult = statisticsFxResult,
+                onFxClear = onFxClear,
+            )
+        }
         item {
             SampleRangeCard(
                 filters = filters,
@@ -199,14 +239,12 @@ internal fun StatisticsScreen(
             )
         }
         item {
-            HeatmapControls(snapshot = snapshot, filters = filters, dateRange = feed.dateRange, onFilters = onFilters)
-        }
-        item {
             HeatmapCard(
                 snapshot = snapshot,
                 dateRange = feed.dateRange,
                 loading = feed.loading,
                 filters = filters,
+                onFilters = onFilters,
                 onOpenDate = onOpenDate,
             )
         }
@@ -226,8 +264,7 @@ internal fun StatisticsScreen(
         }
         item {
             Text(
-                "统计只按导入记录汇总，未对账、也不是净消费或投资收益。热力图最多显示最近 " +
-                    "${StatisticsHeatmapBuilder.MAX_WEEKS} 周；更早的历史请选更窄的时间段。",
+                "只汇总已导入记录；热力图显示最近 ${StatisticsHeatmapBuilder.MAX_WEEKS} 周。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -236,95 +273,96 @@ internal fun StatisticsScreen(
 }
 
 @Composable
-private fun HeatmapControls(
+private fun HeatmapControlsContent(
     snapshot: StatisticsSnapshot,
     filters: StatisticsFilters,
     dateRange: StatisticsDateRange?,
     onFilters: (StatisticsFilters) -> Unit,
 ) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("热力图时间跨度", style = MaterialTheme.typography.titleSmall)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ProtoFilterMenu(
-                    label = filters.heatmapRange?.label ?: "跟随统计时间段",
-                    options = listOf(null to "跟随统计时间段") + StatisticsRange.entries.map { it.name to it.label },
-                    selected = filters.heatmapRange?.name,
-                    onSelected = { id ->
-                        val selected = id?.let { value -> StatisticsRange.entries.firstOrNull { it.name == value } }
-                        onFilters(
-                            filters.copy(
-                                heatmapRange = selected,
-                                heatmapCustomFrom = if (selected == StatisticsRange.CUSTOM) filters.heatmapCustomFrom else "",
-                                heatmapCustomTo = if (selected == StatisticsRange.CUSTOM) filters.heatmapCustomTo else "",
-                            ),
-                        )
-                    },
-                )
-                val actualRange = filters.resolvedHeatmapRange(LocalDate.now(), dateRange)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ProtoFilterMenu(
+                label = filters.heatmapRange?.label ?: "跟随统计时间段",
+                options = listOf(null to "跟随统计时间段") + StatisticsRange.entries.map { it.name to it.label },
+                selected = filters.heatmapRange?.name,
+                onSelected = { id ->
+                    val selected = id?.let { value -> StatisticsRange.entries.firstOrNull { it.name == value } }
+                    onFilters(
+                        filters.copy(
+                            heatmapRange = selected,
+                            heatmapCustomFrom = if (selected == StatisticsRange.CUSTOM) filters.heatmapCustomFrom else "",
+                            heatmapCustomTo = if (selected == StatisticsRange.CUSTOM) filters.heatmapCustomTo else "",
+                        ),
+                    )
+                },
+            )
+            val actualRange = filters.resolvedHeatmapRange(LocalDate.now(), dateRange)
+            Text(
+                if (actualRange == null) "按样本全部日期" else actualRange.label,
+                Modifier.align(Alignment.CenterVertically),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (filters.heatmapRange == StatisticsRange.CUSTOM) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DateField("开始日期", filters.heatmapCustomFrom) { onFilters(filters.copy(heatmapCustomFrom = it)) }
+                Text("至", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodySmall)
+                DateField("结束日期", filters.heatmapCustomTo) { onFilters(filters.copy(heatmapCustomTo = it)) }
+            }
+            if (!filters.heatmapCustomRangeValid()) {
                 Text(
-                    if (actualRange == null) "按样本全部日期" else actualRange.label,
+                    "热力图自定义时间段需要两个日期且开始不晚于结束。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.error,
                 )
             }
-            if (filters.heatmapRange == StatisticsRange.CUSTOM) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    DateField("开始日期", filters.heatmapCustomFrom) { onFilters(filters.copy(heatmapCustomFrom = it)) }
-                    Text("至", style = MaterialTheme.typography.bodySmall)
-                    DateField("结束日期", filters.heatmapCustomTo) { onFilters(filters.copy(heatmapCustomTo = it)) }
-                }
-                if (!filters.heatmapCustomRangeValid()) {
-                    Text(
-                        "热力图自定义时间段需要两个日期且开始不晚于结束。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+        }
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("指标", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            StatisticsHeatmapMetric.entries.forEach { metric ->
+                ProtoChip(
+                    selected = filters.heatmapMetric == metric,
+                    onClick = { onFilters(filters.copy(heatmapMetric = metric)) },
+                    label = { Text(metric.label) },
+                    modifier = Modifier.testTag("statistics-heatmap-metric-${metric.name}"),
+                )
             }
-            Text("热力图指标", style = MaterialTheme.typography.titleSmall)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatisticsHeatmapMetric.entries.forEach { metric ->
+        }
+        if (filters.heatmapMetric != StatisticsHeatmapMetric.COUNT) {
+            val currencies = snapshot.currencies.map { it.currency }.distinct()
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("币种", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                currencies.forEach { currency ->
                     ProtoChip(
-                        selected = filters.heatmapMetric == metric,
-                        onClick = { onFilters(filters.copy(heatmapMetric = metric)) },
-                        label = { Text(metric.label) },
-                        modifier = Modifier.testTag("statistics-heatmap-metric-${metric.name}"),
+                        selected = (filters.heatmapCurrency ?: currencies.firstOrNull()) == currency,
+                        onClick = { onFilters(filters.copy(heatmapCurrency = currency)) },
+                        label = { Text(currency) },
+                        modifier = Modifier.testTag("statistics-heatmap-currency-$currency"),
                     )
                 }
+                if (currencies.isEmpty()) Text("暂无币种", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (filters.heatmapMetric != StatisticsHeatmapMetric.COUNT) {
-                val currencies = snapshot.currencies.map { it.currency }.distinct()
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("币种", style = MaterialTheme.typography.bodySmall)
-                    currencies.forEach { currency ->
-                        ProtoChip(
-                            selected = (filters.heatmapCurrency ?: currencies.firstOrNull()) == currency,
-                            onClick = { onFilters(filters.copy(heatmapCurrency = currency)) },
-                            label = { Text(currency) },
-                            modifier = Modifier.testTag("statistics-heatmap-currency-$currency"),
-                        )
-                    }
-                    if (currencies.isEmpty()) Text("暂无币种", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text(
-                    "金额指标只显示选定币种，不把不同币种直接相加。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                // 审计 S-06：币种 chips 可能溢出，明确提示可横滑，避免第三项之后被当成不存在。
-                if (currencies.size > 3) {
-                    Text(
-                        "共 ${currencies.size} 个币种，左右滑动查看全部。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            Text(
+                "金额指标只显示选定币种，不把不同币种直接相加。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -358,7 +396,7 @@ internal fun StatisticsScreenPreview(
 @Composable
 private fun FilterCard(
     filters: StatisticsFilters,
-    dateRange: StatisticsDateRange?,
+    context: @Composable () -> Unit,
     merchantInput: String,
     onMerchantInput: (String) -> Unit,
     onMerchantCommit: () -> Unit,
@@ -371,24 +409,33 @@ private fun FilterCard(
     var advancedOpen by rememberSaveable { mutableStateOf(false) }
     Surface(
         Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatisticsRange.entries.forEach { range ->
-                    ProtoChip(
-                        selected = filters.range == range,
-                        onClick = { onFilters(filters.copy(range = range)) },
-                        label = { Text(range.label) },
-                        modifier = Modifier.testTag("statistics-range-${range.name}"),
-                    )
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            context()
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                StatisticsRange.entries.chunked(3).forEach { ranges ->
+                    LedgerSegments {
+                        ranges.forEach { range ->
+                            LedgerSegment(
+                                label = range.label,
+                                selected = filters.range == range,
+                                onClick = { onFilters(filters.copy(range = range)) },
+                                modifier = Modifier.testTag("statistics-range-${range.name}"),
+                            )
+                        }
+                    }
                 }
             }
             if (filters.range == StatisticsRange.CUSTOM) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     DateField("开始日期", filters.customFrom) { onFilters(filters.copy(customFrom = it)) }
-                    Text("至", style = MaterialTheme.typography.bodySmall)
+                    Text("至", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodySmall)
                     DateField("结束日期", filters.customTo) { onFilters(filters.copy(customTo = it)) }
                 }
                 if (!filters.customRangeValid()) {
@@ -399,6 +446,16 @@ private fun FilterCard(
                     )
                 }
             }
+            ActiveFilterChips(filters, onFilters, customCategories)
+            if (filters.activeCount() > 0 || advancedOpen) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        onClick = onReset,
+                        enabled = filters.activeCount() > 0,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) { Text("清除基本筛选") }
+                }
+            }
             val advancedFilters = listOfNotNull(
                 filters.providerId?.takeIf { it.isNotBlank() },
                 filters.direction,
@@ -407,7 +464,7 @@ private fun FilterCard(
             ).size
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (advancedFilters == 0) "更多筛选：来源 / 方向 / 分类 / 商户 / 显示规则"
+                    if (advancedFilters == 0) "更多筛选与显示规则"
                     else "更多筛选（已用 $advancedFilters 项）",
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
@@ -416,7 +473,10 @@ private fun FilterCard(
                 TextButton(
                     onClick = { advancedOpen = !advancedOpen },
                     modifier = Modifier.testTag("statistics-advanced-toggle"),
-                ) { Text(if (advancedOpen) "收起 ⌃" else "展开 ⌄") }
+                ) {
+                    Text(if (advancedOpen) "收起" else "展开", style = MaterialTheme.typography.labelMedium)
+                    LedgerChevron(advancedOpen)
+                }
             }
             if (advancedOpen) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -491,19 +551,6 @@ private fun FilterCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (dateRange == null) "时间段：全部" else "时间段：${dateRange.label}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = onReset,
-                    enabled = filters.activeCount() > 0,
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) { Text("清除基本筛选") }
-            }
         }
     }
 }
@@ -535,13 +582,12 @@ private fun DateField(label: String, value: String, onPick: (String) -> Unit) {
 @Composable
 private fun ActiveFilterChips(
     filters: StatisticsFilters,
-    dateRange: StatisticsDateRange?,
     onFilters: (StatisticsFilters) -> Unit,
     customCategories: List<CustomCategory> = emptyList(),
 ) {
     val chips = ArrayList<ActiveChip>()
     if (filters.range != StatisticsRange.ALL) {
-        chips += ActiveChip("时间段", dateRange?.label ?: filters.range.label) {
+        chips += ActiveChip("时间段", filters.range.label) {
             onFilters(filters.copy(range = StatisticsRange.ALL, customFrom = "", customTo = ""))
         }
     }
@@ -561,22 +607,12 @@ private fun ActiveFilterChips(
     if (filters.merchant.isNotBlank()) {
         chips += ActiveChip("商户", filters.merchant.trim()) { onFilters(filters.copy(merchant = "")) }
     }
-    Text(
-        "统计口径：${if (filters.mode == SummaryMode.PERSONAL) "消费收支" else "资金流水"} · " +
-            if (filters.excludeSelfTransfers) "排除本人互转" else "计入本人互转",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.testTag("statistics-scope-summary"),
-    )
-    if (chips.isEmpty()) {
-        Text(
-            "没有生效的筛选：当前统计全部记录。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        return
-    }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (chips.isEmpty()) return
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         chips.forEach { chip ->
             ProtoChip(
                 selected = true,
@@ -599,24 +635,51 @@ private fun SampleRangeCard(
     loading: Boolean,
     rangeNotice: String?,
 ) {
-    val sample = when {
-        snapshot.minDate.isNotEmpty() && snapshot.maxDate.isNotEmpty() -> "${snapshot.minDate} 至 ${snapshot.maxDate}"
-        dateRange != null -> dateRange.label
-        else -> "暂无可用日期"
+    val sampleRangeText = when {
+        snapshot.minDate.isBlank() || snapshot.maxDate.isBlank() -> ""
+        snapshot.minDate == snapshot.maxDate -> snapshot.minDate
+        else -> "${snapshot.minDate} 至 ${snapshot.maxDate}"
     }
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    val distinctRange = dateRange != null && sampleRangeText.isNotBlank() &&
+        (snapshot.minDate != dateRange.from || snapshot.maxDate != dateRange.to)
+    val summary = snapshot.summary
+    val exclusionParts = buildList {
+        if (snapshot.excludedSelfTransferCount > 0) add("本人互转 ${snapshot.excludedSelfTransferCount} 笔")
+        if (summary.excludedCapitalTransferCount > 0) add("资金划转 ${summary.excludedCapitalTransferCount} 笔")
+        if (summary.excludedReconciledCount > 0) add("已抵扣退款 ${summary.excludedReconciledCount} 笔")
+        if (summary.deduplicatedSourceCount > 0) add("已合并来源 ${summary.deduplicatedSourceCount} 笔")
+        if (summary.excludedUncertainCount > 0) add("未完成或待核对 ${summary.excludedUncertainCount} 笔")
+        if (summary.pendingRefundCount > 0) add("待匹配退款 ${summary.pendingRefundCount} 笔")
+    }
+    Surface(
+        Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                "当前样本：$sample · ${snapshot.sampleCount} 笔",
+                "当前样本 ${TransactionPresentation.formatCount(snapshot.sampleCount)} 笔" +
+                    if (!distinctRange && sampleRangeText.isNotBlank()) " · $sampleRangeText" else "",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.testTag("statistics-sample-range"),
             )
+            if (distinctRange) {
+                Text(
+                    "筛选区间：${dateRange.label} · 实际样本区间：$sampleRangeText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(
-                "计入 ${snapshot.includedCount} 笔 · 排除本人互转 ${snapshot.excludedSelfTransferCount} 笔 · " +
-                    if (filters.mode == SummaryMode.PERSONAL) "消费收支口径" else "资金流水口径",
+                "计入 ${TransactionPresentation.formatCount(snapshot.includedCount)} 笔" +
+                    (if (exclusionParts.isNotEmpty()) " · 排除：${exclusionParts.joinToString("、")}" else " · 无排除项") +
+                    " · " + (if (filters.mode == SummaryMode.PERSONAL) "消费收支" else "资金流水") +
+                    " · " + (if (filters.excludeSelfTransfers) "排除本人互转" else "计入本人互转"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("statistics-scope-summary"),
             )
             if (loading) Text("正在汇总…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             rangeNotice?.let {
@@ -649,23 +712,36 @@ private fun SampleRangeCard(
 private fun CurrencyTotalsCard(
     snapshot: StatisticsSnapshot,
     mode: SummaryMode,
+    loading: Boolean,
     onFxOpen: () -> Unit,
     fxResult: FxConversionResult? = null,
     onFxClear: () -> Unit = {},
 ) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                if (fxResult != null) {
-                    if (mode == SummaryMode.PERSONAL) "统一币种收支（个人收支口径）" else "统一币种收支（资金流水口径）"
-                } else if (mode == SummaryMode.PERSONAL) "各币种收支（个人收支口径）" else "各币种收支（资金流水口径）",
-                style = MaterialTheme.typography.titleSmall,
-            )
+    Surface(
+        Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (fxResult == null) "各币种收支" else "统一币种收支",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    if (mode == SummaryMode.PERSONAL) "消费收支" else "资金流水",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             fxResult?.let { result ->
                 Surface(
                     Modifier.fillMaxWidth().testTag("statistics-fx-result"),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
@@ -691,7 +767,9 @@ private fun CurrencyTotalsCard(
                     }
                 }
             }
-            if (snapshot.currencies.isEmpty()) {
+            if (loading) {
+                Text("正在计算收支…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else if (snapshot.currencies.isEmpty()) {
                 Text(
                     "没有可计入的记录（被排除的本人互转、待核对或失败记录不计入）。",
                     style = MaterialTheme.typography.bodySmall,
@@ -699,27 +777,17 @@ private fun CurrencyTotalsCard(
                 )
             }
             if (fxResult == null) snapshot.currencies.forEach { currency ->
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(currency.currency, Modifier.width(52.dp), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "收入 ${TransactionPresentation.currencyAmount(currency.incomeDecimal, currency.currency)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            "支出 ${TransactionPresentation.currencyAmount(currency.expenseDecimal, currency.currency)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
+                    Text(currency.currency, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     Text("${currency.includedCount} 笔", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-            if (fxResult != null) {
-                Text(
-                    "上方为统一币种结果；原币种金额未被修改，清除换算后恢复分别显示。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                FlowSummaryValues(
+                    netLabel = null,
+                    incomeLabel = "收入",
+                    expenseLabel = "支出",
+                    income = TransactionPresentation.currencyAmount(currency.incomeDecimal, currency.currency),
+                    expense = TransactionPresentation.currencyAmount(currency.expenseDecimal, currency.currency),
                 )
             }
             if (snapshot.selfTransferAmounts.isNotEmpty()) {
@@ -731,20 +799,12 @@ private fun CurrencyTotalsCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (fxResult == null && snapshot.currencies.size > 1) {
-                Text(
-                    "共 ${snapshot.currencies.size} 种币种，分别统计，不做隐含汇率换算。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             // 审计 U-01 / I-08：折算入口与账单页共用次按钮造型和同一句文案。
-            PButtonSecondary(
-                onClick = onFxOpen,
-                enabled = snapshot.currencies.size > 1,
-                modifier = Modifier.fillMaxWidth().testTag("statistics-fx-button"),
-            ) {
-                Text(if (snapshot.currencies.size > 1) "统一币种（历史汇率，点击后请求）" else "只有一种币种，无需折算")
+            if (snapshot.currencies.size > 1) {
+                PButtonSecondary(
+                    onClick = onFxOpen,
+                    modifier = Modifier.fillMaxWidth().testTag("statistics-fx-button"),
+                ) { Text("统一币种（历史汇率）") }
             }
         }
     }
@@ -782,6 +842,7 @@ private fun HeatmapCard(
     dateRange: StatisticsDateRange?,
     loading: Boolean,
     filters: StatisticsFilters,
+    onFilters: (StatisticsFilters) -> Unit,
     onOpenDate: (String) -> Unit,
 ) {
     val heatmapRange = filters.resolvedHeatmapRange(LocalDate.now(), dateRange)
@@ -791,17 +852,20 @@ private fun HeatmapCard(
     var selectedDay by remember { mutableStateOf<HeatmapCell?>(null) }
     Surface(
         Modifier.fillMaxWidth().testTag("statistics-heatmap"),
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 "每日热度 · ${heatmap.metric.label}${heatmap.currency?.let { " · $it" } ?: ""}",
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
             )
+            HeatmapControlsContent(snapshot = snapshot, filters = filters, dateRange = dateRange, onFilters = onFilters)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             // 审计 S-11：标题里直接给出「当前热力图时间」，不用只写「可不同」。
             Text(
-                "当前热力图时间：${heatmapRange?.label ?: "全部样本日期"}（上方总额统计时间可不同）",
+                if (heatmapRange == dateRange) "时间范围与上方统计一致" else "热力图范围 · ${heatmapRange?.label ?: "全部样本日期"}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.testTag("statistics-heatmap-range"),
@@ -819,7 +883,54 @@ private fun HeatmapCard(
             when {
                 loading -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 heatmap.isEmpty -> Text("暂无热力图数据", style = MaterialTheme.typography.bodySmall)
-                else -> HeatmapGrid(heatmap) { selectedDay = it }
+                else -> {
+                    val legend: @Composable () -> Unit = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DateField("按日期查明细", value = "", onPick = onOpenDate)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (heatmap.metric == StatisticsHeatmapMetric.COUNT) {
+                                    Text("少", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    HEATMAP_POSITIVE_COLORS.forEach { color ->
+                                        Box(Modifier.size(11.dp).background(color, RoundedCornerShape(2.dp)))
+                                    }
+                                    Text("多", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    Text("负", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    HEATMAP_NEGATIVE_COLORS.drop(1).reversed().forEach { color ->
+                                        Box(Modifier.size(11.dp).background(color, RoundedCornerShape(2.dp)))
+                                    }
+                                    Box(Modifier.size(11.dp).background(HEATMAP_NEUTRAL, RoundedCornerShape(2.dp)))
+                                    HEATMAP_POSITIVE_COLORS.drop(1).forEach { color ->
+                                        Box(Modifier.size(11.dp).background(color, RoundedCornerShape(2.dp)))
+                                    }
+                                    Text("正", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+                        val gridWidth = (heatmap.weeks.size * 15).dp
+                        val legendNeed = 190.dp * fontScale.coerceAtLeast(1f)
+                        if (gridWidth + legendNeed <= maxWidth) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                HeatmapGrid(heatmap) { selectedDay = it }
+                                androidx.compose.foundation.layout.Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                                    legend()
+                                }
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HeatmapGrid(heatmap) { selectedDay = it }
+                                legend()
+                            }
+                        }
+                    }
+                }
             }
             if (heatmap.truncated) {
                 Text(
@@ -827,25 +938,6 @@ private fun HeatmapCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (heatmap.metric == StatisticsHeatmapMetric.COUNT) {
-                    Text("少", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    HEATMAP_POSITIVE_COLORS.forEach { color ->
-                        Box(Modifier.size(11.dp).background(color, RoundedCornerShape(2.dp)))
-                    }
-                    Text("多", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    Text("负", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    HEATMAP_NEGATIVE_COLORS.drop(1).reversed().forEach { color ->
-                        Box(Modifier.size(11.dp).background(color, RoundedCornerShape(2.dp)))
-                    }
-                    Box(Modifier.size(11.dp).background(HEATMAP_NEUTRAL, RoundedCornerShape(2.dp)))
-                    HEATMAP_POSITIVE_COLORS.drop(1).forEach { color ->
-                        Box(Modifier.size(11.dp).background(color, RoundedCornerShape(2.dp)))
-                    }
-                    Text("正", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
             }
         }
     }
@@ -893,35 +985,45 @@ private fun HeatmapGrid(heatmap: StatisticsHeatmap, onDayClick: (HeatmapCell) ->
     val scroll = rememberScrollState()
     val cell = 12.dp
     val gap = 3.dp
+    val platformConfiguration = LocalViewConfiguration.current
+    // Expanding adjacent cells to the default minimum makes their touch bounds overlap.
+    // The date picker supplies a full-sized alternative for jumping to an exact day.
+    val gridConfiguration = remember(platformConfiguration) {
+        object : ViewConfiguration by platformConfiguration {
+            override val minimumTouchTargetSize = DpSize(cell, cell)
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.horizontalScroll(scroll)) {
             MonthLabels(heatmap, cell, gap)
         }
-        Row(Modifier.horizontalScroll(scroll)) {
-            heatmap.weeks.forEach { week ->
-                Column(
-                    Modifier.padding(end = gap).semantics {
-                        contentDescription = "第 ${week.index + 1} 周"
-                    },
-                    verticalArrangement = Arrangement.spacedBy(gap),
-                ) {
-                    week.cells.forEach { day ->
-                        Box(
-                            Modifier
-                                .size(cell)
-                                .clickable(enabled = day != null) { day?.let(onDayClick) }
-                                .background(
-                                    color = heatmapColor(day, heatmap.metric),
-                                    shape = RoundedCornerShape(2.dp),
-                                )
-                                .semantics {
-                                    contentDescription = when {
-                                        day == null -> "无数据"
-                                        day.count == 0 -> "${day.date} 没有计入记录"
-                                        else -> if (heatmap.metric == StatisticsHeatmapMetric.COUNT) "${day.date} ${day.count} 笔" else "${day.date} ${heatmap.metric.label} ${if (heatmap.metric == StatisticsHeatmapMetric.NET_INCOME) signedCurrencyAmount(day.valueDecimal, day.currency.orEmpty()) else day.valueDecimal} ${day.currency.orEmpty()}"
-                                    }
-                                },
-                        )
+        CompositionLocalProvider(LocalViewConfiguration provides gridConfiguration) {
+            Row(Modifier.horizontalScroll(scroll)) {
+                heatmap.weeks.forEach { week ->
+                    Column(
+                        Modifier.padding(end = gap).semantics {
+                            contentDescription = "第 ${week.index + 1} 周"
+                        },
+                        verticalArrangement = Arrangement.spacedBy(gap),
+                    ) {
+                        week.cells.forEach { day ->
+                            Box(
+                                Modifier
+                                    .size(cell)
+                                    .clickable(enabled = day != null) { day?.let(onDayClick) }
+                                    .background(
+                                        color = heatmapColor(day, heatmap.metric),
+                                        shape = RoundedCornerShape(2.dp),
+                                    )
+                                    .semantics {
+                                        contentDescription = when {
+                                            day == null -> "无数据"
+                                            day.count == 0 -> "${day.date} 没有计入记录"
+                                            else -> if (heatmap.metric == StatisticsHeatmapMetric.COUNT) "${day.date} ${day.count} 笔" else "${day.date} ${heatmap.metric.label} ${if (heatmap.metric == StatisticsHeatmapMetric.NET_INCOME) signedCurrencyAmount(day.valueDecimal, day.currency.orEmpty()) else day.valueDecimal} ${day.currency.orEmpty()}"
+                                        }
+                                    },
+                            )
+                        }
                     }
                 }
             }
@@ -975,31 +1077,24 @@ private fun GroupChartCard(
         }
     Surface(
         Modifier.fillMaxWidth().testTag("statistics-groups"),
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                if (currencyMode == SummaryMode.PERSONAL) "分类 / 商户汇总" else "分类 / 商户汇总（流水）",
-                style = MaterialTheme.typography.titleSmall,
-            )
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                // 审计 S-07：标题与维度两层分开，维度 chips 自带「维度」标签，不与指标/排序混排。
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("分类 / 商户汇总", style = MaterialTheme.typography.titleMedium)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("维度", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 StatisticsGroupMode.entries.forEach { item ->
                     ProtoChip(
                         selected = mode == item,
                         onClick = { onMode(item) },
                         label = { Text(item.label, style = MaterialTheme.typography.labelMedium) },
-                        modifier = Modifier.padding(start = 4.dp).testTag("statistics-group-${item.name}"),
+                        modifier = Modifier.testTag("statistics-group-${item.name}"),
                     )
                 }
             }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("指标", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 StatisticsChartMetric.entries.forEach { item ->
                     ProtoChip(
@@ -1010,7 +1105,7 @@ private fun GroupChartCard(
                     )
                 }
             }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("排序", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 StatisticsChartSortMode.entries.forEach { item ->
                     ProtoChip(
@@ -1020,11 +1115,14 @@ private fun GroupChartCard(
                         modifier = Modifier.testTag("statistics-chart-sort-mode-${item.name}"),
                     )
                 }
+            }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("顺序", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 StatisticsChartSortOrder.entries.forEach { item ->
                     ProtoChip(
                         selected = sortOrder == item,
                         onClick = { sortOrder = item },
-                        label = { Text(item.label, style = MaterialTheme.typography.labelMedium) },
+                        label = { Text(if (item == StatisticsChartSortOrder.ASCENDING) "升序 ↑" else "降序 ↓", style = MaterialTheme.typography.labelMedium) },
                         modifier = Modifier.testTag("statistics-chart-sort-order-${item.name}"),
                     )
                 }
@@ -1163,8 +1261,26 @@ private fun GroupBar(
     onClick: (() -> Unit)?,
     label: String = group.label,
 ) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        role = androidx.compose.ui.semantics.Role.Button,
+                        onClickLabel = "查看${label}明细",
+                        onClick = onClick,
+                    )
+                } else Modifier,
+            )
+            .padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(
                 label,
                 Modifier.weight(1f),
@@ -1173,11 +1289,11 @@ private fun GroupBar(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                "涉及 ${group.includedCount} 笔" + (fxAmount?.let { " · ${it.currency} ${metric.label} ${signedCurrencyAmount(chartMetricAmount(it, metric).toPlainString(), it.currency)}" } ?: ""),
+                "涉及 ${group.includedCount} 笔" + if (onClick != null) "  ›" else "",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (onClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
             )
         }
         if (fxAmount != null) {
@@ -1195,11 +1311,6 @@ private fun GroupBar(
         }
         if (fxAmount == null && group.amounts.isEmpty()) {
             Text("暂无金额", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (onClick != null) {
-            TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                Text("查看明细", style = MaterialTheme.typography.labelMedium)
-            }
         }
     }
 }

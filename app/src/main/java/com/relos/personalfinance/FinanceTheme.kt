@@ -11,29 +11,66 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+@OptIn(ExperimentalTextApi::class)
+private val LedgerSans = FontFamily(
+    listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map { weight ->
+        Font(R.font.noto_sans_sc, weight = weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
+    },
+)
+
+// Scheme A · Grey Moonlight Studio. These source tokens are intentionally exact.
+// Functional companions keep text and controls readable without mutating the
+// personal preference colors used for grouping and selection.
+private val MoonlightGrey01 = Color(0xFFE2E2E9)
+private val MoonlightBlue01 = Color(0xFFBAD3EF)
+private val MoonlightGrey02 = Color(0xFFC5C3CC)
+private val MoonlightLavender01 = Color(0xFFAEB1C9)
+private val MoonlightCanvas = Color(0xFFF4F5F8)
+private val MoonlightInk = Color(0xFF1B202C)
+private val MoonlightSecondaryInk = Color(0xFF434B5C)
+private val MoonlightMutedInk = Color(0xFF525B6E)
+private val MoonlightAction = Color(0xFF21436B)
+
 private val LightLedgerColors = lightColorScheme(
-    primary = Color(0xFF246B50), onPrimary = Color.White,
-    primaryContainer = Color(0xFFE2F2E8), onPrimaryContainer = Color(0xFF154A38),
-    secondary = Color(0xFF718176), secondaryContainer = Color(0xFFEEF2ED),
-    background = Color(0xFFF3F5F0), onBackground = Color(0xFF20352C),
-    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF20352C),
-    surfaceVariant = Color(0xFFEEF2ED), onSurfaceVariant = Color(0xFF718176),
-    outline = Color(0xFFDDE5DD), outlineVariant = Color(0xFFDDE5DD),
+    primary = MoonlightAction, onPrimary = Color.White,
+    primaryContainer = MoonlightBlue01, onPrimaryContainer = MoonlightInk,
+    secondary = MoonlightMutedInk, onSecondary = Color.White,
+    secondaryContainer = MoonlightGrey01, onSecondaryContainer = MoonlightInk,
+    tertiary = MoonlightLavender01, onTertiary = MoonlightInk,
+    tertiaryContainer = MoonlightGrey02, onTertiaryContainer = MoonlightInk,
+    error = Color(0xFF991B1B), onError = Color.White,
+    errorContainer = Color(0xFFFEE2E2), onErrorContainer = Color(0xFF791B1B),
+    background = MoonlightCanvas, onBackground = MoonlightInk,
+    surface = Color(0xFFFFFFFF), onSurface = MoonlightInk,
+    surfaceVariant = MoonlightGrey01, onSurfaceVariant = MoonlightSecondaryInk,
+    surfaceContainerLow = MoonlightCanvas, surfaceContainer = Color(0xFFECEEF4),
+    surfaceContainerHigh = MoonlightGrey01, surfaceContainerHighest = MoonlightGrey02,
+    outline = Color(0xFF7E8195), outlineVariant = MoonlightGrey02,
 )
 private val DarkLedgerColors = darkColorScheme(
-    primary = Color(0xFF83D4A8), onPrimary = Color(0xFF14241B),
-    primaryContainer = Color(0xFF254536), onPrimaryContainer = Color(0xFFD0F5DB),
-    secondary = Color(0xFFA9B9AC), secondaryContainer = Color(0xFF243329),
-    background = Color(0xFF111A15), onBackground = Color(0xFFEDF5ED),
-    surface = Color(0xFF19241E), onSurface = Color(0xFFEDF5ED),
-    surfaceVariant = Color(0xFF243329), onSurfaceVariant = Color(0xFFA9B9AC),
-    outline = Color(0xFF34473B), outlineVariant = Color(0xFF34473B),
+    primary = MoonlightBlue01, onPrimary = MoonlightInk,
+    primaryContainer = Color(0xFF434B5C), onPrimaryContainer = MoonlightCanvas,
+    secondary = MoonlightLavender01, onSecondary = MoonlightInk,
+    secondaryContainer = Color(0xFF2D3342), onSecondaryContainer = MoonlightCanvas,
+    tertiary = MoonlightGrey02, onTertiary = MoonlightInk,
+    tertiaryContainer = Color(0xFF3A3F4D), onTertiaryContainer = MoonlightCanvas,
+    error = Color(0xFFFFB4AB), onError = Color(0xFF601410),
+    errorContainer = Color(0xFF532927), onErrorContainer = Color(0xFFFFDAD4),
+    background = MoonlightInk, onBackground = MoonlightCanvas,
+    surface = Color(0xFF242A38), onSurface = MoonlightCanvas,
+    surfaceVariant = Color(0xFF2D3342), onSurfaceVariant = Color(0xFFD2D5DE),
+    surfaceContainerLow = Color(0xFF242A38), surfaceContainer = Color(0xFF2D3342),
+    surfaceContainerHigh = Color(0xFF353B4B), surfaceContainerHighest = Color(0xFF3A3F4D),
+    outline = Color(0xFF9199AF), outlineVariant = Color(0xFF525B6E),
 )
 
 /**
@@ -71,17 +108,19 @@ internal fun FinanceTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @
     MaterialTheme(
         colorScheme = if (darkTheme) DarkLedgerColors else LightLedgerColors,
         typography = Typography(
-            headlineSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 23.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp),
-            titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
-            titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
-            bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 15.sp, lineHeight = 23.sp),
-            bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, lineHeight = 21.sp),
-            bodySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 13.sp, lineHeight = 19.sp),
-            labelLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, fontWeight = FontWeight.Medium),
-            labelMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 13.sp, fontWeight = FontWeight.Medium),
-            labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+            displaySmall = TextStyle(fontFamily = LedgerSans, fontSize = 32.sp, lineHeight = 39.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+            headlineSmall = TextStyle(fontFamily = LedgerSans, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.45).sp),
+            titleLarge = TextStyle(fontFamily = LedgerSans, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+            titleMedium = TextStyle(fontFamily = LedgerSans, fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
+            titleSmall = TextStyle(fontFamily = LedgerSans, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold),
+            bodyLarge = TextStyle(fontFamily = LedgerSans, fontSize = 14.sp, lineHeight = 22.sp),
+            bodyMedium = TextStyle(fontFamily = LedgerSans, fontSize = 14.sp, lineHeight = 21.sp),
+            bodySmall = TextStyle(fontFamily = LedgerSans, fontSize = 12.sp, lineHeight = 18.sp),
+            labelLarge = TextStyle(fontFamily = LedgerSans, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+            labelMedium = TextStyle(fontFamily = LedgerSans, fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
+            labelSmall = TextStyle(fontFamily = LedgerSans, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
         ),
-        shapes = Shapes(small = RoundedCornerShape(11.dp), medium = RoundedCornerShape(17.dp), large = RoundedCornerShape(23.dp)),
+        shapes = Shapes(extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(8.dp), medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(16.dp)),
         content = {
             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground, content = content)
         },

@@ -1,10 +1,14 @@
 package com.relos.personalfinance
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -49,6 +53,7 @@ enum class ReconciliationCandidateSort(val label: String) {
     TIME_ASC("时间↑"),
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReconciliationSheet(
     state: ReconciliationUiState,
@@ -68,26 +73,43 @@ internal fun ReconciliationSheet(
         foot = {
             val candidate = selected
             if (candidate != null) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PButtonSecondary(
-                        onClick = { selected = null },
-                        enabled = !state.busy,
-                        modifier = Modifier.weight(1f),
-                    ) { Text("不是这笔") }
-                    PButtonPrimary(
-                        onClick = {
-                            if (candidate.groupParts.isEmpty()) onConfirm(candidate.event) else onConfirmGroup(candidate)
-                        },
-                        enabled = !state.busy && !state.loading,
-                        modifier = Modifier.weight(1f).testTag("reconciliation-confirm"),
-                    ) {
-                        Text(
-                            when {
-                                candidate.groupParts.isNotEmpty() -> "确认 ${candidate.partCount} 笔抵扣"
-                                state.kind == LinkKind.REFUND -> "确认退款抵扣"
-                                else -> "确认同一笔"
-                            },
-                        )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val stackFooter = maxWidth < 340.dp && LocalDensity.current.fontScale >= 1.25f
+                    val confirmLabel = when {
+                        candidate.groupParts.isNotEmpty() -> "确认 ${candidate.partCount} 笔抵扣"
+                        state.kind == LinkKind.REFUND -> "确认退款抵扣"
+                        else -> "确认同一笔"
+                    }
+                    if (stackFooter) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PButtonPrimary(
+                                onClick = {
+                                    if (candidate.groupParts.isEmpty()) onConfirm(candidate.event) else onConfirmGroup(candidate)
+                                },
+                                enabled = !state.busy && !state.loading,
+                                modifier = Modifier.fillMaxWidth().testTag("reconciliation-confirm"),
+                            ) { Text(confirmLabel) }
+                            PButtonSecondary(
+                                onClick = { selected = null },
+                                enabled = !state.busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("不是这笔") }
+                        }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PButtonSecondary(
+                                onClick = { selected = null },
+                                enabled = !state.busy,
+                                modifier = Modifier.weight(1f),
+                            ) { Text("不是这笔") }
+                            PButtonPrimary(
+                                onClick = {
+                                    if (candidate.groupParts.isEmpty()) onConfirm(candidate.event) else onConfirmGroup(candidate)
+                                },
+                                enabled = !state.busy && !state.loading,
+                                modifier = Modifier.weight(1.3f).testTag("reconciliation-confirm"),
+                            ) { Text(confirmLabel) }
+                        }
                     }
                 }
             } else {
@@ -138,7 +160,11 @@ internal fun ReconciliationSheet(
             )
             ProtoTextField(value = state.search, onValueChange = onSearch, enabled = !state.busy,
                 label = { Text("搜索候选商户或备注") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 ReconciliationCandidateSort.entries.forEach { option ->
                     ProtoChip(selected = state.sort == option, onClick = { if (!state.busy) onSort(option) }, label = { Text(option.label) }, enabled = !state.busy)
                 }

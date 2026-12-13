@@ -1,5 +1,8 @@
 package com.relos.personalfinance
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,12 +16,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,7 +38,6 @@ import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.ImportAttemptEntity
 import com.relos.personalfinance.data.ImportStatus
 import com.relos.personalfinance.data.ProviderKey
-import com.relos.personalfinance.importer.ImportRepository
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -67,13 +71,26 @@ internal fun HistoryTab(
     onToggleSelection: (String) -> Unit = {},
     onSelectAll: (List<String>, Boolean) -> Unit = { _, _ -> },
     onBatchDelete: () -> Unit = {},
+    onImport: (() -> Unit)? = null,
 ) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val attentionAttempts = attempts.filter { it.status == ImportStatus.FAILED.name || it.status == ImportStatus.PREPARED.name }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        state = rememberLazyListState(),
+        contentPadding = LedgerPagePadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item {
-            Text("导入历史", style = MaterialTheme.typography.headlineSmall)
+            LedgerHeader("导入历史") {
+                if (!selectionMode && attempts.isNotEmpty()) {
+                    TextButton(onClick = onStartSelection, modifier = Modifier.testTag("history-selection-start")) {
+                        Text("多选删除")
+                    }
+                }
+            }
             Text(
-                "共 ${counts.attempts} 个导入任务 · 每份账单一条记录",
-                Modifier.padding(top = 5.dp, bottom = 8.dp),
+                "共 ${counts.attempts} 个导入任务",
+                Modifier.padding(top = 4.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -92,42 +109,79 @@ internal fun HistoryTab(
                     enabled = selection.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth().testTag("history-batch-delete"),
                 ) { Text(if (selection.isEmpty()) "删除选中的导入任务…" else "删除选中的 ${selection.size} 个导入任务…") }
-            } else {
-                TextButton(
-                    onClick = onStartSelection,
-                    enabled = attempts.isNotEmpty(),
-                    modifier = Modifier.testTag("history-selection-start"),
-                ) { Text("多选删除") }
+            }
+        }
+        if (attentionAttempts.isNotEmpty() && !selectionMode) item {
+            Surface(
+                Modifier.fillMaxWidth().testTag("history-attention-summary"),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.42f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.38f)),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("待处理导入任务 ${attentionAttempts.size} 个", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
+                    attentionAttempts.take(3).forEach { attempt ->
+                        val shortName = if (attempt.fileName.length <= 22) attempt.fileName
+                        else attempt.fileName.take(8) + "…" + attempt.fileName.takeLast(12)
+                        Text(
+                            "· ${providerText(attempt.providerId)} · $shortName · ${attemptStatusText(attempt.status)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (attentionAttempts.size > 3) {
+                        Text("其余任务见下方列表。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
         if (attempts.isEmpty()) item {
-            Text("还没有导入任务。选择一份账单后，结果会保存在这里。", Modifier.padding(vertical = 24.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LedgerCard(Modifier.fillMaxWidth(), containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+                Text("还没有导入任务", style = MaterialTheme.typography.titleMedium)
+                Text("导入成功、待确认和失败的结果都会显示在这里。", style = MaterialTheme.typography.bodyMedium)
+                if (onImport != null) PButtonSecondary(onClick = onImport) { Text("去导入账单") }
+            }
         }
         items(attempts, key = { it.attemptId }) { attempt ->
             var expanded by rememberSaveable(attempt.attemptId) { mutableStateOf(false) }
             val checked = attempt.attemptId in selection
             Card(
-                Modifier.fillMaxWidth().clickable {
+                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable {
                     if (selectionMode) onToggleSelection(attempt.attemptId) else expanded = !expanded
                 },
-                shape = RoundedCornerShape(17.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(
+                    containerColor = if (selectionMode && checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                ),
                 border = BorderStroke(
                     1.dp,
                     if (selectionMode && checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                 ),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             ) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         if (selectionMode) {
                             Checkbox(
                                 checked = checked,
                                 onCheckedChange = { onToggleSelection(attempt.attemptId) },
                                 modifier = Modifier.testTag("history-select-${attempt.attemptId}"),
                             )
+                        } else {
+                            LedgerIcon(LedgerGlyph.File, MaterialTheme.colorScheme.primary, Modifier.size(20.dp))
                         }
-                        Text(providerText(attempt.providerId), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${providerText(attempt.providerId)} · ${formatTime(attempt.createdAtEpochMs)}",
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
                         Text(
                             attemptStatusText(attempt.status),
                             style = MaterialTheme.typography.bodySmall,
@@ -138,66 +192,58 @@ internal fun HistoryTab(
                             },
                         )
                     }
+                    val fullName = attempt.fileName
                     Text(
-                        attempt.fileName,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        if (expanded || fullName.length <= 22) fullName
+                        else fullName.take(9) + "…" + fullName.takeLast(12),
+                        style = MaterialTheme.typography.titleMedium,
                     )
                     val resultText = if (attempt.status == ImportStatus.COMPLETED.name &&
                         attempt.committedEventCount == 0 && attempt.duplicateExistingCount > 0
                     ) {
                         "已处理 · 无新增 · 跳过已有 ${attempt.duplicateExistingCount} 笔"
                     } else {
-                        "新增 ${attempt.committedEventCount} 笔 · 跳过已有 ${attempt.duplicateExistingCount} 笔"
+                        "新增 ${attempt.committedEventCount} 笔 · 跳过 ${attempt.duplicateExistingCount} 笔"
                     }
-                    Text(resultText, style = MaterialTheme.typography.bodyMedium)
-                    Text(formatTime(attempt.createdAtEpochMs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(resultText, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        if (!selectionMode) {
+                            TextButton(
+                                onClick = { expanded = !expanded },
+                                contentPadding = PaddingValues(horizontal = 4.dp),
+                                modifier = Modifier.testTag("history-expand-${attempt.attemptId}"),
+                            ) {
+                                Text(if (expanded) "收起详情" else "展开详情", style = MaterialTheme.typography.labelMedium)
+                                LedgerChevron(expanded)
+                            }
+                        } else if (fullName.length > 22) {
+                            TextButton(
+                                onClick = { expanded = !expanded },
+                                contentPadding = PaddingValues(horizontal = 4.dp),
+                            ) {
+                                Text(if (expanded) "收起全名" else "查看全名", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                     attempt.errorMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    // 审计 U-13：整卡可点 + 明确的展开按钮，避免只有小箭头可点。
-                    // v0.13.29：多选态下不展开详情，避免「点一下选中、又一下展开」的手势冲突。
-                    if (!selectionMode) {
-                    TextButton(
-                        onClick = { expanded = !expanded },
-                        modifier = Modifier.testTag("history-expand-${attempt.attemptId}"),
-                    ) { Text(if (expanded) "收起详情" else "展开详情") }
-                    if (expanded) {
+                    if (expanded && !selectionMode) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Text("识别 ${attempt.parsedCount} 笔 · 待复核 ${attempt.crossFileCandidateCount} 笔", style = MaterialTheme.typography.bodySmall)
                         Text("未识别 ${attempt.invalidCount} 条 · 文件内重复 ${attempt.duplicateInFileCount} 条", style = MaterialTheme.typography.bodySmall)
                         attempt.warningsText?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Text("删除范围", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "· 仅删除导入记录：交易、原始文件都保留，可以继续查看。\n" +
-                                "· 删除账单及交易：交易与关联（退款/同账）一起解除，不能撤销。\n" +
-                                "· 与其他导入任务共享的原始文件不会被删除。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            // 审计 I-04：删除前必须说明可逆性与备份方式。
-                            "本应用不保留第二份副本；如需日后恢复，请先用系统文件管理器备份 source_documents 目录，再执行删除。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        LedgerSectionTitle("删除范围")
+                        Text("仅删除记录会保留交易和文件。删除账单会一并移除关联交易，解除退款和同账关系，无法撤销。",
+                            style = MaterialTheme.typography.bodySmall)
+                        Text("共享文件会保留。需要恢复时，请在删除前备份 source_documents 目录。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         PButtonDanger(
                             onClick = { onDeleteAttempt(attempt.attemptId) },
                             enabled = attempt.status != ImportStatus.PREPARED.name || attempt.documentId == null,
                             modifier = Modifier.fillMaxWidth().testTag("history-delete-${attempt.attemptId}"),
                         ) { Text("删除这个导入任务…") }
                     }
-                    }
                 }
             }
-        }
-        if (counts.attempts > attempts.size) item {
-            Text(
-                "这里展示最近 ${ImportRepository.HISTORY_LIMIT} 个导入任务。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
         item { Spacer(Modifier.height(8.dp)) }
     }

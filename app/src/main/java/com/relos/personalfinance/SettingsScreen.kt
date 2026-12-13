@@ -28,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.DefaultLedgerRules
 import com.relos.personalfinance.data.EmailAccountEntity
@@ -51,34 +50,16 @@ import com.relos.personalfinance.data.ledger.LedgerDiagnosticsSnapshot
  */
 @Composable
 internal fun SettingsScreen(
+    onInstallUpdate: () -> Unit,
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     onThemeMode: (ThemeMode) -> Unit = {},
     onOpenMaintenance: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
     invalidCount: Int = 0,
     onOpenInvalidTransactions: () -> Unit = {},
-    overview: LedgerOverview? = null,
-    onLoadOverview: () -> Unit = {},
-    audit: RefundDataAudit? = null,
-    auditing: Boolean = false,
-    auditError: String? = null,
-    onAudit: () -> Unit = {},
-    diagnosis: List<RefundRowDiagnosis> = emptyList(),
-    onDiagnose: (String) -> Unit = {},
     merchantCategoryLearning: Boolean = true,
     merchantCategoryRuleCount: Int = 0,
     onMerchantCategoryLearning: (Boolean) -> Unit = {},
-    ledgerDiagnostics: LedgerDiagnosticsSnapshot? = null,
-    onLoadLedgerDiagnostics: () -> Unit = {},
-    onOpenLedgerWorkbench: () -> Unit = {},
-    /**
-     * 规格 §4.2「只读诊断导出 JSON」。
-     *
-     * 刻意**没有**默认值：业务回调给 `{}` 会让按钮点了没反应却看不出来，
-     * 调用方必须显式接上（`MainActivity` → `MainViewModel.exportSourceProvenanceDiagnostics`）。
-     */
-    onExportSourceProvenance: () -> Unit,
-    /** 规格 §4.2：最近一次只读诊断导出的可查看结果（null = 本次还没导出）。 */
-    provenanceExport: ProvenanceExport? = null,
     emailAccounts: List<EmailAccountEntity> = emptyList(),
     emailBusy: Boolean = false,
     emailNotice: String? = null,
@@ -91,38 +72,28 @@ internal fun SettingsScreen(
     onEditEmail: (String) -> Unit = {},
     onDeleteEmailAccount: (String) -> Unit = {},
 ) {
-    var diagnosisQuery by rememberSaveable { mutableStateOf("") }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(LedgerPagePadding),
+        verticalArrangement = Arrangement.spacedBy(LedgerSectionGap),
     ) {
-        Spacer(Modifier.height(6.dp))
-        Text("设置", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            "外观、数据诊断与说明。这里的操作都不会删除交易，也不会改动原始账单字段。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        LedgerHeader("设置")
 
         SettingsCard {
             Text("外观", style = MaterialTheme.typography.titleMedium)
             // 审计 U-03：主题可在 App 内选择，不再只能跟随系统。
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LedgerSegments {
                 ThemeMode.entries.forEach { mode ->
-                    ProtoChip(
+                    LedgerSegment(
+                        label = mode.label,
                         selected = themeMode == mode,
                         onClick = { onThemeMode(mode) },
-                        label = { Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.weight(1f).testTag("theme-mode-${mode.name}"),
+                        modifier = Modifier.testTag("theme-mode-${mode.name}"),
                     )
                 }
             }
-            Text(
-                "只影响界面配色，不改动任何账本数据。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
+
+        AppUpdateCard(onInstallUpdate)
 
         EmailAccountsCard(
             accounts = emailAccounts,
@@ -140,21 +111,26 @@ internal fun SettingsScreen(
 
         SettingsCard {
             Text("账本口径", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "外部系统的消费都算支出；花呗这类额度消费在支付宝里已经记过一次支出，" +
-                    "之后的还款不再算支出。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            DefaultLedgerRules.summaryLines.forEach { line ->
-                Text(
-                    line,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.testTag("settings-rule-line"),
-                )
+            DefaultLedgerRules.summaryLines.forEachIndexed { index, line ->
+                val heading = when (index) {
+                    0 -> "日常消费与还款"
+                    3 -> "账户转账与收益"
+                    5 -> "交易关闭与退款"
+                    else -> null
+                }
+                if (heading != null) {
+                    Text(
+                        heading,
+                        Modifier.padding(top = if (index == 0) 0.dp else 6.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Text(line.substringAfter(". "), style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("settings-rule-line"))
             }
             Text(
-                "这些是默认值，不是硬编码 —— 在「自动分类规则」里可以逐条改、关、加，或一键恢复默认。",
+                "默认值可在「自动分类规则」中修改、停用或恢复。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -165,8 +141,7 @@ internal fun SettingsScreen(
                 Column(Modifier.weight(1f)) {
                     Text("按商户记住分类", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "在改分类时把「应用范围」选成「同商户全部交易」，这个商户才会被记住，" +
-                            "以后导入的新交易自动用这个分类；只改一笔不会记住。",
+                        "只有选择「同商户全部交易」才会记住；只改一笔不会。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -192,8 +167,7 @@ internal fun SettingsScreen(
         SettingsCard {
             Text("无效交易", style = MaterialTheme.typography.titleMedium)
             Text(
-                "状态是「交易关闭 / 取消 / 失败」且没有匹配到退款的记录，会被标为无效交易、不计入收支。" +
-                    "判断错了可以进清单逐笔恢复。",
+                "关闭、取消或失败且未匹配退款的记录不计入收支；可在清单逐笔恢复。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -212,10 +186,9 @@ internal fun SettingsScreen(
 
         SettingsCard {
             Text("数据维护与诊断", style = MaterialTheme.typography.titleMedium)
-            // 审计 U-16 / L-04：年份修复、交易说明补全这类技术动作归到次级入口，
-            // 结果在面板里保留记录，账单页不再常驻长段横幅。
+            // 二期 L8：设置主页只留清晰的两项入口，把 5 项只读诊断工具整体收拢至二级页。
             Text(
-                "补全交易说明、复查招行信用卡年份、修复收支方向；只补全和修复，不删除交易。",
+                "补全说明、修复招行信用卡年份与历史重算，或进入只读诊断查看按月概况、退款自检和原始溯源。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -223,13 +196,82 @@ internal fun SettingsScreen(
                 onClick = onOpenMaintenance,
                 modifier = Modifier.fillMaxWidth().testTag("open-maintenance"),
             ) {
-                Text("打开数据维护与诊断")
+                Text("数据修复与历史重算")
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("账本概况", style = MaterialTheme.typography.titleSmall)
+            PButtonSecondary(
+                onClick = onOpenDiagnostics,
+                modifier = Modifier.fillMaxWidth().testTag("open-ledger-diagnostics"),
+            ) {
+                Text("账本诊断与自检")
+            }
+        }
+
+        SettingsCard {
+            Text("支持与说明", style = MaterialTheme.typography.titleMedium)
             Text(
-                "先确认这笔交易到底有没有导进来：按月列出库里实际有多少笔，" +
-                    "某个月显示「没有记录」就说明那份账单没导入成功。只读。",
+                "支持 CSV / TSV / XLSX 和招行六列文字流水 PDF；不支持扫描图片、其他 PDF 版式、旧版 XLS 或加密 ZIP。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "目前通过文件导入，账户 API 尚未接入；不同平台和版本的账单格式需要分别核对。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            // 审计 §10「构建版本可查」：versionCode + versionName + commit SHA 三者都在，
+            // 用户报问题时可以直接照抄这一行，与 APK 产物对得上。
+            Text(
+                "版本 v${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}） · 构建 ${BuildConfig.GIT_SHA}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("settings-build-version"),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+/**
+ * 二期 L8 + S1：集中承载 5 项只读账本诊断工具（按月概况、账务 v2 模型状态、退款自检、
+ * 查单笔记录、只读源记录溯源导出），避免把 300 行技术工具平铺在设置主页，
+ * 同时移除与此处完全重复的独立只读「账务工作台」页。
+ */
+@Composable
+internal fun LedgerDiagnosticsScreen(
+    overview: LedgerOverview? = null,
+    onLoadOverview: () -> Unit = {},
+    audit: RefundDataAudit? = null,
+    auditing: Boolean = false,
+    auditError: String? = null,
+    onAudit: () -> Unit = {},
+    diagnosis: List<RefundRowDiagnosis> = emptyList(),
+    onDiagnose: (String) -> Unit = {},
+    ledgerDiagnostics: LedgerDiagnosticsSnapshot? = null,
+    onLoadLedgerDiagnostics: () -> Unit = {},
+    onExportSourceProvenance: () -> Unit,
+    provenanceExport: ProvenanceExport? = null,
+    onClose: () -> Unit,
+) {
+    var diagnosisQuery by rememberSaveable { mutableStateOf("") }
+    var modelNotesOpen by rememberSaveable { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(LedgerPagePadding),
+        verticalArrangement = Arrangement.spacedBy(LedgerSectionGap),
+    ) {
+        LedgerHeader("账本诊断与自检") {
+            TextButton(onClick = onClose) { Text("返回设置") }
+        }
+        Text(
+            "以下均为只读检查与排查工具，不会修改、删除或自动覆盖任何账单数据。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        SettingsCard {
+            Text("账本概况", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "按月查看实际入库笔数；显示「没有记录」表示该月没有导入成功。只读。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -259,11 +301,18 @@ internal fun SettingsScreen(
                     )
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("账务 v2 / 证据分配", style = MaterialTheme.typography.titleSmall)
+            PButtonSecondary(
+                onClick = onLoadOverview,
+                modifier = Modifier.fillMaxWidth().testTag("refund-overview-run"),
+            ) {
+                Text(if (overview == null) "统计账本概况" else "重新统计账本概况")
+            }
+        }
+
+        SettingsCard {
+            Text("账务 v2 / 证据分配", style = MaterialTheme.typography.titleMedium)
             Text(
-                "账户、覆盖区间、经济事件和 N:M 分配使用独立的可审计表。下面的统计是只读诊断，" +
-                    "不会自动回填、删除或改写旧账；确认分配仍需在事务校验通过后提交。",
+                "只读诊断，不会自动回填、删除或改写旧账。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -286,23 +335,22 @@ internal fun SettingsScreen(
             ) {
                 Text(if (ledgerDiagnostics == null) "读取账务模型状态" else "重新读取账务模型状态")
             }
-            PButtonSecondary(
-                onClick = onOpenLedgerWorkbench,
-                modifier = Modifier.fillMaxWidth().testTag("open-ledger-workbench"),
-            ) {
-                Text("打开账务工作台")
+            TextButton(onClick = { modelNotesOpen = !modelNotesOpen }) {
+                Text(if (modelNotesOpen) "收起模型与操作说明" else "查看模型与操作说明")
             }
-            PButtonSecondary(
-                onClick = onLoadOverview,
-                modifier = Modifier.fillMaxWidth().testTag("refund-overview-run"),
-            ) {
-                Text(if (overview == null) "统计账本概况" else "重新统计账本概况")
+            if (modelNotesOpen) {
+                Text(
+                    "来源记录始终保留；跨来源匹配、退款分配和内部还款均经过守恒校验与单事务提交。具体交易可从账单详情进入同笔关联、退款关联与金额拆分，整理页保留自动候选与人工确认。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("退款数据自检", style = MaterialTheme.typography.titleSmall)
+        }
+
+        SettingsCard {
+            Text("退款数据自检", style = MaterialTheme.typography.titleMedium)
             Text(
-                "重新导入不会修正已有记录的字段（同一订单号的行会被直接跳过），" +
-                    "所以刷不出来时要先分清是数据问题还是只是没跑匹配。自检只读，不改任何数据。",
+                "同一订单号会跳过，不会修正已有字段；自检只读，不改数据。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -375,8 +423,10 @@ internal fun SettingsScreen(
                     },
                 )
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("查单笔记录", style = MaterialTheme.typography.titleSmall)
+        }
+
+        SettingsCard {
+            Text("查单笔记录", style = MaterialTheme.typography.titleMedium)
             Text(
                 "输入金额（如 996）、商户名或订单号片段，看它在库里到底被写成了什么。",
                 style = MaterialTheme.typography.bodySmall,
@@ -452,28 +502,26 @@ internal fun SettingsScreen(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("只读源记录溯源", style = MaterialTheme.typography.titleSmall)
+        }
+
+        SettingsCard {
+            Text("只读源记录溯源", style = MaterialTheme.typography.titleMedium)
             Text(
-                "导出当前月（没有筛选时取最近 200 条）每条记录的原始证据：源文件、文件哈希、原始行号、" +
-                    "解析器版本、指纹、双向关联、被拒原因和实际计入的金额。",
+                "导出当前月（无筛选时取最近 200 条）的源文件、哈希、原始行、解析器、指纹、关联和计入金额。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                "卡号和订单号默认只留后四位，文件哈希只留前 12 位；文件只写到本机缓存目录，不上传任何服务器。",
+                "卡号和订单号只保留后四位，哈希只保留前 12 位；文件只保存到本机。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // 规格 §4.2：只读导出。没有这一步，就无法证明「两条记录是不是同一张 PDF 的同一物理行」。
             PButtonSecondary(
                 onClick = onExportSourceProvenance,
                 modifier = Modifier.fillMaxWidth().testTag("diagnostics-export-provenance"),
             ) {
                 Text("导出只读诊断 JSON")
             }
-            // 规格 §4.2：导出结果必须用户能拿到 —— 应用没有 FileProvider，
-            // 因此这里直接把路径与内容摊开，并提供「复制内容 / 复制路径」。
             provenanceExport?.let { export ->
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text(
@@ -509,35 +557,10 @@ internal fun SettingsScreen(
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 240.dp)
-                            .verticalScroll(rememberScrollState())
                             .testTag("diagnostics-provenance-content"),
                     )
                 }
             }
-        }
-
-        SettingsCard {
-            Text("支持与说明", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "支持 CSV / TSV / XLSX，以及招行六列文字流水 PDF。扫描图片、其他 PDF 版式和旧版 XLS 暂不支持；加密 ZIP 请先在手机上解压。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                "当前通过文件导入，账户 API 尚未接入。微信 XLSX 已有用户导入反馈；不同平台和版本的实际格式仍需逐项核对。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            // 审计 §10「构建版本可查」：versionCode + versionName + commit SHA 三者都在，
-            // 用户报问题时可以直接照抄这一行，与 APK 产物对得上。
-            Text(
-                "版本 v${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}） · 构建 ${BuildConfig.GIT_SHA}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.testTag("settings-build-version"),
-            )
         }
         Spacer(Modifier.height(12.dp))
     }

@@ -63,6 +63,8 @@ data class FxConversionResult(
     val convertedCategoryAmounts: Map<String, FxGroupAmount> = emptyMap(),
     val convertedMerchantAmounts: Map<String, FxGroupAmount> = emptyMap(),
     val convertedChannelAmounts: Map<String, FxGroupAmount> = emptyMap(),
+    // Excluded and zero-value rows can also have no equivalent. Only flag genuine failures.
+    val missingEventIds: Set<String> = emptySet(),
 )
 
 fun interface FxTransport {
@@ -342,6 +344,7 @@ class HistoricalFxRepository(
         var expenseTotal = BigDecimal.ZERO
         var convertedCount = 0
         var missingCount = 0
+        val missingIds = mutableSetOf<String>()
         val rateUses = LinkedHashMap<RateKey, FxRateUse>()
         val missing = LinkedHashMap<MissingKey, Int>()
         val convertedByEvent = LinkedHashMap<String, String>()
@@ -352,6 +355,7 @@ class HistoricalFxRepository(
             val problem = item.problem
             if (problem != null) {
                 missingCount++
+                missingIds.add(item.eventId)
                 missing.merge(MissingKey(item.rawCurrency, item.rawDate, problem), 1, Int::plus)
                 continue
             }
@@ -373,6 +377,7 @@ class HistoricalFxRepository(
             if (outcome == null || outcome is SeriesOutcome.Fail) {
                 val reason = (outcome as? SeriesOutcome.Fail)?.reason ?: "无该币种汇率数据"
                 missingCount++
+                missingIds.add(item.eventId)
                 missing.merge(MissingKey(item.currency, item.date.toString(), reason), 1, Int::plus)
                 continue
             }
@@ -380,6 +385,7 @@ class HistoricalFxRepository(
             val row = series.pick(item.date)
             if (row == null) {
                 missingCount++
+                missingIds.add(item.eventId)
                 val where = if (series.fromCache) "本地缓存" else series.source
                 missing.merge(
                     MissingKey(item.currency, item.date.toString(), "$where 无该日期 ${FX_MAX_GAP_DAYS} 天内参考价"),
@@ -426,6 +432,7 @@ class HistoricalFxRepository(
             expenseDecimal = money(expenseTotal),
             convertedCount = convertedCount,
             missingCount = missingCount,
+            missingEventIds = missingIds,
             rates = rates,
             missing = missingList,
             warnings = resultWarnings.toList(),
@@ -451,6 +458,7 @@ class HistoricalFxRepository(
             expenseDecimal = money(BigDecimal.ZERO),
             convertedCount = 0,
             missingCount = items.size,
+            missingEventIds = items.mapTo(mutableSetOf()) { it.eventId },
             rates = emptyList(),
             missing = missing.entries
                 .sortedWith(compareBy({ it.key.currency }, { it.key.date }, { it.key.reason }))

@@ -1,9 +1,11 @@
 package com.relos.personalfinance
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,18 +16,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,11 +39,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,8 +62,7 @@ import com.relos.personalfinance.data.SummaryMode
  * 设计约束：
  * - 卡片**只展示**口径，不再放「排除本人互转 / 按净额折叠退款」勾选 —— 这两个开关是列表级的
  *   显示规则，统一在账单页那一行（[TransactionsScreen] 的「交易显示规则」）里三选一（P0-01 / P0-02）。
- * - 首屏只保留「收入 / 净支出」两个大数字 + 参与笔数；币种、本金、待匹配退款、归并来源等技术性
- *   小字全部收进「统计口径」说明（L-10），不再和大数字抢空间（§1 第 11 行）。
+ * - 同币种的收支可显示净额，多币种原币金额分别展示。
  * - 收起/展开由卡片下方那条分界线主导；卡片上只保留一个可点击的「收起/展开」按钮（P1：不并列多套手势）。
  * - 显示金额严格等于计算器的 `incomeDecimal / expenseDecimal`，UI 永不加回本金（P0-04）。
  */
@@ -79,15 +79,28 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean,
     val converted = fxPanel?.result?.takeIf { !fxPanel.loading }
     val noFxCoverage = converted != null && converted.convertedCount == 0 && converted.missingCount > 0
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = LedgerGutter)
             .testTag(if (compact) "summary-card-compact" else "summary-card-expanded"),
-        shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.background,
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box {
-                    TextButton(onClick = { modeMenu = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Text(if (mode == SummaryMode.PERSONAL) "消费收支 ⌄" else "资金流水 ⌄", fontWeight = FontWeight.Medium)
+                    Row(
+                        Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable(role = Role.Button, onClickLabel = "切换统计口径") { modeMenu = true }
+                            .padding(vertical = 4.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            if (mode == SummaryMode.PERSONAL) "消费收支" else "资金流水",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        LedgerIcon(LedgerGlyph.Down, MaterialTheme.colorScheme.primary, Modifier.size(16.dp))
                     }
                     DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
                         DropdownMenuItem(text = { Text("消费收支：剔除本金划转") }, onClick = { onModeChange(SummaryMode.PERSONAL); modeMenu = false })
@@ -95,24 +108,26 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean,
                     }
                 }
                 if (!compact && summary != null && summary.currencies.size > 1 && converted == null) {
-                    Text("${summary.currencies.size} 种币种", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "${summary.currencies.size} 种币种",
+                        Modifier.padding(start = 6.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(
-                    onClick = { onCompactChange(!compact) },
-                    contentPadding = PaddingValues(horizontal = 6.dp),
-                    modifier = Modifier
-                        .testTag("summary-collapse-toggle")
-                        .semantics { contentDescription = if (compact) "展开统计与筛选" else "收起统计与筛选" },
-                ) { Text(if (compact) "展开" else "收起", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-            if (!compact) {
-                // 当前显示规则只用一行文字说明，切换入口在账单页的「交易显示规则」里（避免两处口径打架）。
                 Text(
-                    "${viewOptions.selfTransfer.label} · ${viewOptions.refund.label}",
+                    if (compact) "展开" else "收起",
+                    Modifier
+                        .clip(MaterialTheme.shapes.small)
+                        .testTag("summary-collapse-toggle")
+                        .semantics { contentDescription = if (compact) "展开统计与筛选" else "收起统计与筛选" }
+                        .clickable(role = Role.Button, onClickLabel = if (compact) "展开统计与筛选" else "收起统计与筛选") {
+                            onCompactChange(!compact)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("summary-visibility-rule"),
                 )
             }
             if (loading || summary == null) {
@@ -121,89 +136,232 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean,
                 if (currency == null) {
                     Text("当前范围暂无可统计收支", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    if (converted == null && summary.currencies.size > 1) {
+                    if ((converted == null || noFxCoverage) && summary.currencies.size > 1) {
                         MultiCurrencySummaryRows(summary.currencies, mode)
                     } else {
                         // 本金划转始终是独立桶；消费收支卡只显示计算器的 income/expense，
                         // 不能因为取消“排除本人互转”而由 UI 擅自把 capital 加回消费金额。
-                        val displayIncome = currency.incomeDecimal
-                        val displayExpense = currency.expenseDecimal
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Column(Modifier.weight(1f)) {
-                                Text((if (mode == SummaryMode.PERSONAL) "收入" else "流入") + if (compact && converted?.missingCount?.let { it > 0 } == true) "（部分）" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(if (noFxCoverage) "—" else TransactionPresentation.currencyAmount(converted?.incomeDecimal ?: displayIncome, converted?.targetCurrency ?: currency.currency), color = MaterialTheme.colorScheme.primary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                        val effectiveConverted = converted?.takeUnless { noFxCoverage }
+                        val income = effectiveConverted?.incomeDecimal ?: currency.incomeDecimal
+                        val expense = effectiveConverted?.expenseDecimal ?: currency.expenseDecimal
+                        val currencyCode = effectiveConverted?.targetCurrency ?: currency.currency
+                        val partial = effectiveConverted?.missingCount?.let { it > 0 } == true
+                        val net = if (!compact && !partial) {
+                            income.toBigDecimalOrNull()?.let { totalIncome ->
+                                expense.toBigDecimalOrNull()?.let { totalExpense -> totalIncome - totalExpense }
                             }
-                            Column(Modifier.weight(1f)) {
-                                Text((if (mode == SummaryMode.PERSONAL) "净支出" else "流出") + if (compact && converted?.missingCount?.let { it > 0 } == true) "（部分）" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(if (noFxCoverage) "—" else TransactionPresentation.currencyAmount(converted?.expenseDecimal ?: displayExpense, converted?.targetCurrency ?: currency.currency), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                        } else null
+                        val netLabel = net?.let { value ->
+                            val sign = when (value.signum()) {
+                                1 -> "+"
+                                -1 -> "−"
+                                else -> ""
                             }
+                            sign + TransactionPresentation.currencyAmount(value.toPlainString(), currencyCode)
                         }
-                    }
-                    // 参与笔数是「金额与列表条数是否一致」的锚点（P0-10 / L-06）。
-                    // 收起态只保留收入/支出两个数字（审计 §1：首屏不被说明文字挤占），
-                    // 展开后在卡片内给出口径锚点与排除明细。
-                    if (!compact) {
-                        Text(
-                            "参与 ${summary.includedCount} 笔 · 排除本人互转 ${summary.excludedSelfTransferCount} 笔",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        FlowSummaryValues(
+                            netLabel = netLabel,
+                            incomeLabel = (if (mode == SummaryMode.PERSONAL) "收入" else "流入") +
+                                if (compact && partial) "（部分）" else "",
+                            expenseLabel = (if (mode == SummaryMode.PERSONAL) "净支出" else "流出") +
+                                if (compact && partial) "（部分）" else "",
+                            income = TransactionPresentation.currencyAmount(income, currencyCode),
+                            expense = TransactionPresentation.currencyAmount(expense, currencyCode),
                         )
                     }
-                    if (mode == SummaryMode.PERSONAL && summary.excludedCapitalTransferCount > 0) {
-                        // 本金只给一行提示，具体金额放到说明里（P0-04：不加回消费金额，但要说清去哪了）。
+                    if (compact && converted != null && converted.missingCount > 0) {
                         Text(
-                            "单列资金划转 ${summary.excludedCapitalTransferCount} 笔 · 待匹配退款 ${summary.pendingRefundCount} 笔",
+                            if (noFxCoverage) {
+                                "折算未完成（${converted.missingCount} 笔未折算），仍按原币显示"
+                            } else {
+                                "折算为 ${converted.targetCurrency} · 已折算 ${converted.convertedCount} 笔 · ${converted.missingCount} 笔未折算"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else if (compact && fxPanel?.error != null) {
+                        Text("折算未完成，仍按原币显示", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        if (!compact && summary != null) {
+            fxPanel?.error?.let { Text("折算未完成，仍按原币显示", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
+            if (fxPanel != null) {
+                LedgerPair(minimumStart = 136.dp, centered = true, start = {
+                    if (converted != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                if (noFxCoverage) "折算为 ${converted.targetCurrency} 未完成 · 仍按原币显示"
+                                else "折算为 ${converted.targetCurrency} · 交易日参考价",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (noFxCoverage) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (converted.missingCount > 0) Text(
+                                "已折算 ${converted.convertedCount} 笔 · ${converted.missingCount} 笔未折算",
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    } else Text("币种折算", style = MaterialTheme.typography.labelSmall)
+                }, end = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            if (fxPanel.loading) "获取汇率…" else if (converted != null) "查看折算" else "统一币种",
+                            Modifier
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(role = Role.Button, onClick = onFxOpen)
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            "取消折算",
+                            Modifier
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(role = Role.Button, onClick = onFxClear)
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
-                    if (!compact) {
-                        if (converted == null && summary.currencies.size > 1) Text("共 ${summary.currencies.size} 种币种，分别展示；统一折算后可查看人民币合计。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (converted != null) Text(if (converted.missingCount == 0) "已折算为${if (converted.targetCurrency == "CNY") "人民币 CNY" else converted.targetCurrency} · 按交易日参考价" else "仅已折算 ${converted.convertedCount} 笔 · ${converted.missingCount} 笔未折算", style = MaterialTheme.typography.labelSmall, color = if (converted.missingCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                })
+            }
+            LedgerPair(minimumStart = 92.dp, centered = true, start = {
+                Text("参与 ${TransactionPresentation.formatCount(summary.includedCount)} 笔", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }, end = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (fxPanel == null && summary.currencies.isNotEmpty()) {
+                        Text(
+                            "统一币种",
+                            Modifier
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(role = Role.Button, onClick = onFxOpen)
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
+                    Text(
+                        "统计口径",
+                        Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .testTag("summary-scope-link")
+                            .clickable(role = Role.Button, onClick = { showScope = true })
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
-            }
-            if (!compact) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onFxOpen, modifier = Modifier.weight(1f)) { Text(if (fxPanel?.loading == true) "正在获取历史汇率…" else if (converted != null) "查看 / 设置折算" else "统一币种（历史汇率）", style = MaterialTheme.typography.bodySmall) }
-                    if (fxPanel != null) TextButton(onClick = onFxClear) { Text("取消折算，恢复原币金额", style = MaterialTheme.typography.bodySmall) }
-                }
-                fxPanel?.error?.let { Text("折算未完成，仍按原币显示", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
-                Text(
-                    "上滑交易列表收起为仅收入/支出 · 回到列表顶部恢复完整标题与筛选",
-                    Modifier.testTag("summary-scroll-hint").padding(vertical = 2.dp),
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                // 技术术语与明细（币种/本金/未匹配退款/归并来源/口径）统一收进这一个入口（L-10）。
-                Text(
-                    "统计口径与排除明细…",
-                    Modifier.clickable { showScope = true }.padding(vertical = 2.dp).testTag("summary-scope-link"),
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            })
+        }
         }
     }
     if (showScope) AlertDialog(
         onDismissRequest = { showScope = false }, title = { Text("统计口径") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("$scopeLabel。汇总筛选范围全部匹配记录，每种币种单算；全部月份可能覆盖数个月。")
-                Text("当前显示规则：${viewOptions.selfTransfer.label} · ${viewOptions.refund.label}。列表条数与这里的金额使用同一套规则，所以「参与笔数」始终能和列表对上。")
-                Text("消费收支：朝朝宝等明确申赎、充值提现和信用卡还款单列，不把本金反复转入转出当收入和消费。普通转账不会凭金额或店名自动认定本人互转。")
-                Text("退款：按净额折叠时，部分退款的退款行折叠进原消费、原消费显示净支出；累计退款盖满原付款的整组才隐藏。显示原始退款行时，退款行与原消费各自出现。")
+                Text("$scopeLabel。各币种分别统计，列表金额和参与笔数使用同一显示规则。")
+                Text("互转：${viewOptions.selfTransfer.label} · 退款：${viewOptions.refund.label}", modifier = Modifier.testTag("summary-visibility-rule"))
+                Text("消费收支会单列本金划转；切换到“资金流水”可查看原始进出。")
+                Text("退款按净额折叠时并入原消费；切换为原始退款行后，退款和原消费分别显示。")
                 if (mode == SummaryMode.PERSONAL) currency?.let { c ->
                     Text("${c.currency} 本金/资金划转流入：${TransactionPresentation.currencyAmount(c.capitalInDecimal, c.currency)}\n本金/资金划转流出：${TransactionPresentation.currencyAmount(c.capitalOutDecimal, c.currency)}\n方向未注明的资金划转：${TransactionPresentation.currencyAmount(c.capitalUnknownDecimal, c.currency)}\n未匹配退款：${TransactionPresentation.currencyAmount(c.pendingRefundDecimal, c.currency)}", color = MaterialTheme.colorScheme.primary)
                 }
-                Text("资金流水：按各条记录的原始日期、方向和原额展示进出，包含本金和退款，不把退款净抵到过去月份；已确认的跨来源同笔仍只计一次。")
                 if (summary != null) {
-                    Text("未计入：已抵扣退款 ${summary.excludedReconciledCount} 笔 · 已归并来源 ${summary.deduplicatedSourceCount} 笔 · 待核对或未完成 ${summary.excludedUncertainCount} 笔 · 单列资金划转 ${summary.excludedCapitalTransferCount} 笔 · 待匹配退款 ${summary.pendingRefundCount} 笔。")
+                    Text("未计入：本人互转 ${summary.excludedSelfTransferCount} 笔 · 已抵扣退款 ${summary.excludedReconciledCount} 笔 · 已归并来源 ${summary.deduplicatedSourceCount} 笔 · 待核对或未完成 ${summary.excludedUncertainCount} 笔 · 单列资金划转 ${summary.excludedCapitalTransferCount} 笔 · 待匹配退款 ${summary.pendingRefundCount} 笔。")
                 }
-                Text("未自动匹配的跨来源记录仍可能重复，可在交易整理里自动匹配或手动确认。默认各币种分别统计；开启统一折算后按交易日参考汇率合计，不代表完整余额或投资收益。")
-                Text("已识别的本金划转在消费口径中始终单列，不受互转规则影响；需要查看这些资金移动时切换“资金流水”。统一折算只改变当前汇总显示，不改原币账单。")
+                Text("统一折算只改变当前显示，不改原币账单；未确认的跨来源记录可能重复，可到交易整理确认。")
             }
         },
         confirmButton = { TextButton(onClick = { showScope = false }) { Text("知道了") } },
     )
+}
+
+@Composable
+internal fun FlowSummaryValues(
+    netLabel: String?,
+    incomeLabel: String,
+    expenseLabel: String,
+    income: String,
+    expense: String,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val netStyle = MaterialTheme.typography.displaySmall
+    val labelStyle = MaterialTheme.typography.labelMedium
+    val valueStyle = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val netWidth = netLabel?.let { measurer.measure(AnnotatedString(it), style = netStyle, softWrap = false).size.width }
+        val incomeWidth = maxOf(
+            measurer.measure(AnnotatedString(incomeLabel), style = labelStyle, softWrap = false).size.width,
+            measurer.measure(AnnotatedString(income), style = valueStyle, softWrap = false).size.width,
+        )
+        val expenseWidth = maxOf(
+            measurer.measure(AnnotatedString(expenseLabel), style = labelStyle, softWrap = false).size.width,
+            measurer.measure(AnnotatedString(expense), style = valueStyle, softWrap = false).size.width,
+        )
+        val detailWidth = maxOf(incomeWidth, expenseWidth)
+        val fitsPair = with(density) { incomeWidth.toDp() + expenseWidth.toDp() + 14.dp <= maxWidth }
+        val fitsSideBySide = netWidth != null && with(density) {
+            netWidth.toDp() + detailWidth.toDp() + 24.dp <= maxWidth
+        }
+        val netValue: @Composable (Modifier) -> Unit = { modifier ->
+            if (netLabel != null) {
+                Column(modifier) {
+                    Text("净额", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                    Text(netLabel, style = netStyle, modifier = Modifier.testTag("summary-net-amount"))
+                }
+            }
+        }
+        if (fitsSideBySide) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                netValue(Modifier.weight(1f))
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FlowSummaryMetric(incomeLabel, income, emphasize = true, alignEnd = true)
+                    FlowSummaryMetric(expenseLabel, expense, alignEnd = true)
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                netValue(Modifier.fillMaxWidth())
+                if (fitsPair) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        FlowSummaryMetric(incomeLabel, income, Modifier.weight(1f), emphasize = true)
+                        FlowSummaryMetric(expenseLabel, expense, Modifier.weight(1f), alignEnd = true)
+                    }
+                } else {
+                    // Keep the cents on the same line, even at large system font sizes.
+                    FlowAmountLine(incomeLabel, income, scheme.primary)
+                    FlowAmountLine(expenseLabel, expense, scheme.onSurface)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FlowAmountLine(label: String, amount: String, color: androidx.compose.ui.graphics.Color) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(amount, style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"), color = color)
+    }
+}
+
+@Composable
+private fun FlowSummaryMetric(label: String, amount: String, modifier: Modifier = Modifier, emphasize: Boolean = false, alignEnd: Boolean = false) {
+    Column(modifier, horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            amount,
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+            color = if (emphasize) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        )
+    }
 }
 
 @Composable
@@ -222,13 +380,14 @@ private fun MultiCurrencySummaryRows(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(item.currency, Modifier.width(48.dp), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
-                Column(Modifier.weight(1f)) {
-                    Text(if (mode == SummaryMode.PERSONAL) "收入" else "流入", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(TransactionPresentation.currencyAmount(displayIncome, item.currency), color = MaterialTheme.colorScheme.primary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(if (mode == SummaryMode.PERSONAL) "净支出" else "流出", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(TransactionPresentation.currencyAmount(displayExpense, item.currency), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Box(Modifier.weight(1f)) {
+                    FlowSummaryValues(
+                        netLabel = null,
+                        incomeLabel = if (mode == SummaryMode.PERSONAL) "收入" else "流入",
+                        expenseLabel = if (mode == SummaryMode.PERSONAL) "净支出" else "流出",
+                        income = TransactionPresentation.currencyAmount(displayIncome, item.currency),
+                        expense = TransactionPresentation.currencyAmount(displayExpense, item.currency),
+                    )
                 }
             }
         }

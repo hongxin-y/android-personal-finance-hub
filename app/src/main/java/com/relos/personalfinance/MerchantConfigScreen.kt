@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,36 +58,35 @@ internal fun MerchantConfigScreen(
     var namesExpanded by remember { mutableStateOf(false) }
     var selectedExpanded by remember { mutableStateOf(false) }
     var pendingSuggestion by remember { mutableStateOf<MerchantAliasSuggestions.Suggestion?>(null) }
-    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().imePadding()) {
         LazyColumn(
-            Modifier.fillMaxSize().imePadding().testTag("merchant-config-screen"),
-            // 底部固定状态栏会遮住最后几行，预留空间。
-            contentPadding = PaddingValues(start = 20.dp, top = 20.dp, end = 20.dp, bottom = if (selected.isEmpty()) 20.dp else 132.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            Modifier.weight(1f).fillMaxWidth().testTag("merchant-config-screen"),
+            contentPadding = LedgerPagePadding,
+            verticalArrangement = Arrangement.spacedBy(LedgerSectionGap),
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("商户配置", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LedgerHeader("商户配置") {
                         TextButton(onClick = onClose) { Text("返回统计") }
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("管理统计商户别名", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LedgerPair(minimumStart = 120.dp, centered = true, start = {
+                        Text("本次运行可撤销最近 10 步，重启后失效", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }, end = {
                         TextButton(onClick = onUndo, enabled = undoAvailable) { Text("撤销上一次合并") }
-                    }
+                    })
+                    Text(
+                        "合并仅改变统计分组，保留原始账单名称。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Text(
-                    "把同一商户的不同账单名称合并到一个统计名称。原始账单字段不改写，只影响统计分组。合并可以先撤销：撤销最多回退最近 10 步，且只在本次运行内有效，重启后不可回退。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
             item {
-                Surface(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("方式一 · 手工选择名称合并", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "先填合并后的名称，再在下方「账单商户名称」里勾选要并入的名称，最后用底部的「合并选中商户」执行。",
+                            "填写统计名称，再从下方账单商户中选择至少两个名称。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -112,29 +110,28 @@ internal fun MerchantConfigScreen(
                                 }
                             }
                         }
-                    }
-                }
-            }
-            if (suggestions.isNotEmpty()) {
-                item {
-                    Text("方式二 · 确认系统建议", style = MaterialTheme.typography.titleMedium)
-                    Text("系统只按名称相似度提出建议，不会自动合并。点「查看并确认」会先展示合并后的名称关系，确认后才生效。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                items(suggestions, key = { "${it.left}|${it.right}" }) { suggestion ->
-                    Surface(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("${suggestion.left}  ↔  ${suggestion.right}", style = MaterialTheme.typography.bodyMedium)
-                            Text(suggestion.reason, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            val suggestionKey = "${suggestion.left}|${suggestion.right}"
-                            if (suggestionKey !in ignoredSuggestions) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    PButtonSecondary(
-                                        onClick = { pendingSuggestion = suggestion },
-                                        modifier = Modifier.testTag("merchant-merge-suggestion"),
-                                    ) { Text("查看并确认") }
-                                    TextButton(onClick = { ignoredSuggestions = ignoredSuggestions + suggestionKey }) { Text("不合并") }
-                                }
-                            }
+                        val mergeReady = selected.size >= 2 && canonical.isNotBlank()
+                        PButtonPrimary(
+                            onClick = {
+                                onMerge(canonical.ifBlank { selected.firstOrNull().orEmpty() }, selected.toList())
+                                selected = emptySet()
+                                canonical = ""
+                            },
+                            enabled = mergeReady,
+                            modifier = Modifier.fillMaxWidth().testTag("merchant-merge-selected"),
+                        ) {
+                            Text(if (selected.isEmpty()) "合并选中商户" else "合并选中的 ${selected.size} 个商户")
+                        }
+                        if (!mergeReady) {
+                            Text(
+                                when {
+                                    canonical.isBlank() && selected.size < 2 -> "请填写合并名称并至少选择 2 个商户"
+                                    canonical.isBlank() -> "请先填写合并后的商户名称"
+                                    else -> "请再选择至少 ${2 - selected.size} 个商户名称"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -172,8 +169,39 @@ internal fun MerchantConfigScreen(
                     }
                 }
             }
+            if (suggestions.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LedgerSectionTitle("方式二 · 确认系统建议")
+                        Text("名称相近的商户需要你确认后才会合并。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                items(suggestions, key = { "${it.left}|${it.right}" }) { suggestion ->
+                    Surface(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("${suggestion.left}  ↔  ${suggestion.right}", style = MaterialTheme.typography.bodyMedium)
+                            Text(suggestion.reason, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val suggestionKey = "${suggestion.left}|${suggestion.right}"
+                            if (suggestionKey !in ignoredSuggestions) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    PButtonSecondary(
+                                        onClick = { pendingSuggestion = suggestion },
+                                        modifier = Modifier.testTag("merchant-merge-suggestion"),
+                                    ) { Text("查看并确认") }
+                                    TextButton(onClick = { ignoredSuggestions = ignoredSuggestions + suggestionKey }) { Text("不合并") }
+                                }
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("已选择不合并", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { ignoredSuggestions = ignoredSuggestions - suggestionKey }) { Text("恢复建议") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (groups.isNotEmpty()) {
-                item { HorizontalDivider(); Text("已保存合并", style = MaterialTheme.typography.titleMedium) }
+                item { LedgerSectionTitle("已保存合并") }
                 items(groups, key = { "merchant-group-${it.canonical}" }) { group ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -185,28 +213,34 @@ internal fun MerchantConfigScreen(
                 }
             }
         }
-        if (selected.isNotEmpty()) {
-            // 审计 I-05：已选名称与合并动作固定在底部，滚动时始终可见。
+        if (namesExpanded && selected.isNotEmpty()) {
+            // 仅在展开多选长列表时提供底部便捷栏，避免与方式一卡片内确认按钮重复堆叠。
             Surface(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 8.dp,
+                shadowElevation = 6.dp,
             ) {
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
-                        "已选 ${selected.size} 个名称 · 合并后名称：${canonical.trim().ifBlank { "（需先填写）" }}",
+                        "已选 ${selected.size} 个 · ${canonical.trim().ifBlank { "待填合并名称" }}",
+                        Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
-                    PButtonPrimary(
+                    PButtonSmall(
                         onClick = {
                             onMerge(canonical.ifBlank { selected.firstOrNull().orEmpty() }, selected.toList())
                             selected = emptySet()
                             canonical = ""
                         },
                         enabled = selected.size >= 2 && canonical.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth().testTag("merchant-merge-selected"),
-                    ) { Text("合并选中商户") }
+                    ) { Text("合并") }
                 }
             }
         }

@@ -2,13 +2,11 @@ package com.relos.personalfinance
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -41,12 +39,11 @@ internal fun ReconciliationRuleConfigScreen(
     var resetConfirm by remember { mutableStateOf(false) }
     LazyColumn(
         Modifier.fillMaxSize().testTag("reconciliation-rule-config"),
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = LedgerPagePadding,
+        verticalArrangement = Arrangement.spacedBy(LedgerSectionGap),
     ) {
         item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("对账规则", style = MaterialTheme.typography.headlineSmall)
+            LedgerHeader("对账规则") {
                 TextButton(onClick = onClose) { Text("完成") }
             }
             Text(
@@ -76,10 +73,12 @@ internal fun ReconciliationRuleConfigScreen(
             }
         }
         item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TextButton(onClick = onUndo, enabled = undoAvailable) { Text("撤销上一次规则修改") }
-                TextButton(onClick = { resetConfirm = true }) { Text("恢复默认规则") }
-            }
+            RuleRecoveryActions(
+                undoAvailable = undoAvailable,
+                onUndo = onUndo,
+                onReset = { resetConfirm = true },
+                resetLabel = "恢复默认规则",
+            )
             Text("撤销最多回退最近 10 步，且只在本次运行内有效，重启后不可回退。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -96,7 +95,7 @@ internal fun ReconciliationRuleConfigScreen(
 
 @Composable
 private fun RuleSection(title: String, description: String, content: @Composable () -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -110,5 +109,29 @@ private fun RuleOption(label: String, description: String, selected: Boolean, on
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ProtoChip(selected = selected, onClick = onClick, label = { Text(if (selected) "✓ $label" else label) })
         Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun RuleRecoveryActions(
+    undoAvailable: Boolean,
+    onUndo: () -> Unit,
+    onReset: () -> Unit,
+    resetLabel: String,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PButtonSecondary(
+                onClick = onUndo,
+                enabled = undoAvailable,
+                modifier = Modifier.weight(1f),
+            ) { Text("撤销上一次规则修改") }
+        }
+        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onReset) { Text(resetLabel, color = MaterialTheme.colorScheme.error) }
+        }
     }
 }

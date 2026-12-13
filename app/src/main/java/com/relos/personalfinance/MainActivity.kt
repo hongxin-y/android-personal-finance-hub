@@ -1,5 +1,8 @@
 package com.relos.personalfinance
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.clip
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
@@ -12,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,31 +26,31 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,9 +62,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relos.personalfinance.data.EditResult
@@ -90,7 +98,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             // 审计 U-03：外观可选 跟随系统 / 浅色 / 深色，选择持久化在本地偏好里。
             var themeMode by rememberSaveable { mutableStateOf(ThemeModeStore.load(this)) }
-            FinanceTheme(darkTheme = ThemeModeStore.isDark(themeMode, isSystemInDarkTheme())) {
+            val dark = ThemeModeStore.isDark(themeMode, isSystemInDarkTheme())
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            FinanceTheme(darkTheme = dark) {
                 FinanceHubApp(
                     themeMode = themeMode,
                     onThemeMode = { mode -> themeMode = mode; ThemeModeStore.save(this, mode) },
@@ -135,6 +150,7 @@ private fun FinanceHubApp(
     vm: MainViewModel = viewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val installUpdate = rememberUpdateInstaller { vm.selectTab(FinanceTab.SETTINGS) }
     val emailAccounts by vm.emailAccounts.collectAsStateWithLifecycle()
     val emailBusy by vm.emailBusy.collectAsStateWithLifecycle()
     val emailNotice by vm.emailNotice.collectAsStateWithLifecycle()
@@ -185,6 +201,7 @@ private fun FinanceHubApp(
     val refundBreakdown by vm.refundBreakdown.collectAsStateWithLifecycle()
     val transactionEdit by vm.transactionEdit.collectAsStateWithLifecycle()
     val returnTab by vm.returnTab.collectAsStateWithLifecycle()
+    val transactionBackFilters by vm.transactionBackFilters.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
     val feed = if (rawFeed.demoMode == state.demoMode && rawFeed.filters == filters) rawFeed
         else TransactionFeed(demoMode = state.demoMode, filters = filters)
@@ -217,7 +234,7 @@ private fun FinanceHubApp(
     var emailEditorAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var emailSetupPromptOpen by rememberSaveable { mutableStateOf(false) }
     var emailSetupPromptDismissed by rememberSaveable { mutableStateOf(false) }
-    var ledgerWorkbenchOpen by remember(state.demoMode) { mutableStateOf(false) }
+    var diagnosticsOpen by remember(state.demoMode) { mutableStateOf(false) }
     val maintenanceLog by vm.maintenanceLog.collectAsStateWithLifecycle()
     val fxPanel = rawFxPanel?.takeIf { it.demoMode == state.demoMode }
     val statisticsFx = rawStatisticsFx?.takeIf { it.demoMode == state.demoMode }
@@ -311,32 +328,37 @@ private fun FinanceHubApp(
     BackHandler(enabled = returnTab != null && state.tab == FinanceTab.TRANSACTIONS) {
         vm.navigateBackFromTransactions()
     }
+    // 从账单行进入商户筛选时，系统返回先撤销这次上下文筛选，符合用户对
+    // 「点进一个商户再返回」的直觉；只有第二次返回才离开账单页。
+    BackHandler(enabled = returnTab == null && state.tab == FinanceTab.TRANSACTIONS && transactionBackFilters != null) {
+        vm.navigateBackFromTransactions()
+    }
+    val organizeAttention = (sameTransactions.pending.size + sameTransactions.ambiguous.size + refundReview.suggestions.size)
+        .takeIf { it > 0 }
+    val sameOrganizeAttention = sameTransactions.pending.size + sameTransactions.ambiguous.size
+    val refundOrganizeAttention = refundReview.suggestions.size
+    val organizeInitialMode = when {
+        sameOrganizeAttention > 0 -> OrganizeMode.SAME_TRANSACTION
+        refundOrganizeAttention > 0 -> OrganizeMode.REFUND
+        else -> OrganizeMode.SAME_TRANSACTION
+    }
+    val historyAttention = visibleSnapshot.attempts.count { it.status == "FAILED" || it.status == "PREPARED" }.takeIf { it > 0 }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
-                FinanceTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = state.tab == tab,
-                        onClick = { vm.selectTab(tab) },
-                        icon = { LedgerIcon(when (tab) {
-                            FinanceTab.IMPORT -> "import"
-                            FinanceTab.HISTORY -> "history"
-                            FinanceTab.ORGANIZE -> "organize"
-                            FinanceTab.STATISTICS -> "stats"
-                            else -> "transactions"
-                        }, if (state.tab == tab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
-                        label = { Text(tab.label) },
-                        colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer),
-                    )
-                }
-            }
+            FinanceNavigation(
+                selectedTab = state.tab,
+                onSelect = vm::selectTab,
+                organizeAttention = organizeAttention,
+                historyAttention = historyAttention,
+                importAttention = state.preview != null || bulkImport?.hasAttention == true,
+            )
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(padding)) {
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             // 审计 S-05：底部 Tab 只负责主导航，各页的二级页、滚动位置与搜索关键词按 Tab 独立保存，
             // 避免切走再回来时丢掉页面内状态（此前只有两个 LazyListState 被提升）。
@@ -477,6 +499,7 @@ private fun FinanceHubApp(
                         // 整理页只保留「实际操作」（自动匹配、重建关联、识别无效）。
                         onRebuildRefundLinks = { vm.rebuildRefundLinks() },
                         onRebuildSameLinks = { vm.rebuildSameTransactionLinks() },
+                        initialMode = organizeInitialMode,
                     )
                     }
                     FinanceTab.IMPORT -> ImportTab(
@@ -526,18 +549,32 @@ private fun FinanceHubApp(
                         onToggleSelection = vm::toggleHistorySelection,
                         onSelectAll = vm::selectAllHistory,
                         onBatchDelete = vm::requestBatchImportDelete,
+                        onImport = { vm.selectTab(FinanceTab.IMPORT) },
                     )
-                    // v0.13.18：外观 / 维护 / 自检 / 账本概况 / 查单笔 / 无效交易清单统一收进设置。
-                    FinanceTab.SETTINGS -> if (ledgerWorkbenchOpen) {
-                        LedgerWorkbenchScreen(
-                            snapshot = ledgerDiagnostics,
-                            onRefresh = vm::refreshLedgerDiagnostics,
-                            onClose = { ledgerWorkbenchOpen = false },
+                    // v0.13.18 / 二期 L8+S1：设置主页保持轻量，只读诊断工具统一收拢到 LedgerDiagnosticsScreen。
+                    FinanceTab.SETTINGS -> if (diagnosticsOpen) {
+                        BackHandler { diagnosticsOpen = false }
+                        LedgerDiagnosticsScreen(
+                            overview = ledgerOverview,
+                            onLoadOverview = vm::refreshLedgerOverview,
+                            audit = refundReview.audit,
+                            auditing = refundReview.auditing,
+                            auditError = refundReview.auditError,
+                            onAudit = vm::auditRefundData,
+                            diagnosis = refundDiagnosis,
+                            onDiagnose = vm::diagnoseRefundRows,
+                            ledgerDiagnostics = ledgerDiagnostics,
+                            onLoadLedgerDiagnostics = vm::refreshLedgerDiagnostics,
+                            onExportSourceProvenance = vm::exportSourceProvenanceDiagnostics,
+                            provenanceExport = provenanceExport,
+                            onClose = { diagnosticsOpen = false },
                         )
                     } else SettingsScreen(
+                        onInstallUpdate = installUpdate,
                         themeMode = themeMode,
                         onThemeMode = onThemeMode,
                         onOpenMaintenance = { maintenanceOpen = true },
+                        onOpenDiagnostics = { diagnosticsOpen = true },
                         invalidCount = refundReview.invalidCount,
                         onOpenInvalidTransactions = {
                             vm.setViewOptions(
@@ -545,43 +582,26 @@ private fun FinanceHubApp(
                             )
                             vm.selectTab(FinanceTab.TRANSACTIONS)
                         },
-                        overview = ledgerOverview,
-                        onLoadOverview = vm::refreshLedgerOverview,
-                        audit = refundReview.audit,
-                        auditing = refundReview.auditing,
-                        auditError = refundReview.auditError,
-                        onAudit = vm::auditRefundData,
-                        diagnosis = refundDiagnosis,
-                        onDiagnose = vm::diagnoseRefundRows,
                         merchantCategoryLearning = merchantCategoryLearning,
                         merchantCategoryRuleCount = merchantCategoryRuleCount,
                         onMerchantCategoryLearning = vm::setMerchantCategoryLearning,
-                        ledgerDiagnostics = ledgerDiagnostics,
-                        onLoadLedgerDiagnostics = vm::refreshLedgerDiagnostics,
-                        onOpenLedgerWorkbench = {
-                            ledgerWorkbenchOpen = true
-                            if (ledgerDiagnostics == null) vm.refreshLedgerDiagnostics()
+                        emailAccounts = emailAccounts,
+                        emailBusy = emailBusy,
+                        emailNotice = emailNotice,
+                        onOpenEmailEditor = {
+                            emailEditorAccountId = null
+                            emailEditorOpen = true
                         },
-                        onExportSourceProvenance = vm::exportSourceProvenanceDiagnostics,
-                    // 规格 §4.2：导出结果在设置页直接可看/可复制，用户不必去找文件。
-                    provenanceExport = provenanceExport,
-                         emailAccounts = emailAccounts,
-                         emailBusy = emailBusy,
-                         emailNotice = emailNotice,
-                         onOpenEmailEditor = {
-                             emailEditorAccountId = null
-                             emailEditorOpen = true
-                         },
-                         onResendEmailVerification = vm::resendEmailVerification,
-                         onCheckEmailVerification = vm::checkEmailVerification,
-                         onVerifyEmailCode = vm::verifyEmailCode,
-                         onSyncEmailNow = vm::syncEmailNow,
-                         onSetEmailEnabled = vm::setEmailEnabled,
-                         onEditEmail = { accountId ->
-                             emailEditorAccountId = accountId
-                             emailEditorOpen = true
-                         },
-                         onDeleteEmailAccount = vm::deleteEmailAccount,
+                        onResendEmailVerification = vm::resendEmailVerification,
+                        onCheckEmailVerification = vm::checkEmailVerification,
+                        onVerifyEmailCode = vm::verifyEmailCode,
+                        onSyncEmailNow = vm::syncEmailNow,
+                        onSetEmailEnabled = vm::setEmailEnabled,
+                        onEditEmail = { accountId ->
+                            emailEditorAccountId = accountId
+                            emailEditorOpen = true
+                        },
+                        onDeleteEmailAccount = vm::deleteEmailAccount,
                     )
                     }
                 }
@@ -905,46 +925,75 @@ internal fun ImportDeleteDialog(
 ) {
     // 审计 I-04：删除账单及交易不可撤销，必须显式确认后果后才能点「确认删除」。
     var acknowledged by rememberSaveable(preview.attemptId, mode) { mutableStateOf(false) }
-    val needsAck = mode == ImportDeleteMode.BILL_AND_TRANSACTIONS
+    val hasDeletableBill = preview.documentId != null
+    val effectiveMode = if (hasDeletableBill) mode else ImportDeleteMode.RECORD_ONLY
+    val needsAck = effectiveMode == ImportDeleteMode.BILL_AND_TRANSACTIONS
+    val disabledReason = when {
+        deleting -> null
+        needsAck && !acknowledged -> "请先勾选上方「我已了解」确认项后再删除"
+        else -> null
+    }
     AlertDialog(
         onDismissRequest = { if (!deleting) onDismiss() },
         title = { Text("确认删除导入任务") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${providerText(preview.providerId)} · ${preview.fileName}", style = MaterialTheme.typography.titleSmall)
-                Text("原始文件：${preview.localPath.ifBlank { "未保存" }}", style = MaterialTheme.typography.bodySmall)
-                preview.documentId?.let { Text("源文档：$it", style = MaterialTheme.typography.bodySmall) }
-                preview.originalRange?.takeIf { it.isNotBlank() }?.let { Text("账单覆盖：$it", style = MaterialTheme.typography.bodySmall) }
-                Text("将影响 ${preview.transactionCount} 笔交易、${preview.rawRecordCount} 条原始行、${preview.linkedCount} 条关联、${preview.splitCount} 个拆分项。", style = MaterialTheme.typography.bodySmall)
-                if (preview.sharedDocument) {
-                    Text("此 documentId 被 ${preview.referencingAttemptCount} 个导入任务共享。删除账单时只会移除当前导入任务，交易和原始文件会保留。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-                Text("请选择删除范围。取消不做任何改动；删除账单及交易不可恢复，关联的退款/同账关系会解除。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                ImportDeleteMode.entries.forEach { item ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable(enabled = !deleting) { onMode(item); acknowledged = false }
-                            .testTag("import-delete-mode-${item.name}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = mode == item, onClick = { onMode(item); acknowledged = false }, enabled = !deleting)
+                Column(
+                    Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("${providerText(preview.providerId)} · ${preview.fileName}", style = MaterialTheme.typography.titleSmall)
+                    preview.originalRange?.takeIf { it.isNotBlank() }?.let { Text("账单覆盖：$it", style = MaterialTheme.typography.bodySmall) }
+                    if (preview.sharedDocument) {
                         Text(
-                            when (item) {
-                                ImportDeleteMode.RECORD_ONLY -> "仅删除导入任务（保留交易和原始文件）"
-                                ImportDeleteMode.BILL_AND_TRANSACTIONS -> "删除账单及其关联交易（不可恢复）"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
+                            "该原始文件被 ${preview.referencingAttemptCount} 个导入任务共享。本次仅移除当前导入任务，关联的 ${preview.transactionCount} 笔交易和原始文件仍会保留。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
                         )
+                    } else {
+                        Text("将影响 ${preview.transactionCount} 笔交易、${preview.rawRecordCount} 条原始行、${preview.linkedCount} 条关联、${preview.splitCount} 个拆分项。", style = MaterialTheme.typography.bodySmall)
                     }
+                    Text("请选择删除范围。删除账单及交易不可恢复，关联的退款和同账关系会解除。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    ImportDeleteMode.entries.forEach { item ->
+                        val optionEnabled = !deleting && when (item) {
+                            ImportDeleteMode.RECORD_ONLY -> true
+                            ImportDeleteMode.BILL_AND_TRANSACTIONS -> hasDeletableBill
+                        }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable(enabled = optionEnabled) { onMode(item); acknowledged = false }
+                                .testTag("import-delete-mode-${item.name}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = effectiveMode == item, onClick = { onMode(item); acknowledged = false }, enabled = optionEnabled)
+                            Text(
+                                when (item) {
+                                    ImportDeleteMode.RECORD_ONLY -> "仅删除导入任务（保留交易和原始文件）"
+                                    ImportDeleteMode.BILL_AND_TRANSACTIONS -> "删除账单及其关联交易（不可恢复）"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (optionEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (!hasDeletableBill) {
+                        Text("本次导入未生成关联账单，仅可删除导入任务。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (needsAck) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = !deleting) { acknowledged = !acknowledged }.testTag("import-delete-ack"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it }, enabled = !deleting)
+                            Text("我已了解：这笔删除不可撤销，退款/同账关联会解除。", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    LedgerSectionTitle("文件来源")
+                    Text("原始文件：${preview.localPath.ifBlank { "未保存" }}", style = MaterialTheme.typography.bodySmall)
+                    preview.documentId?.let { Text("源文档：$it", style = MaterialTheme.typography.bodySmall) }
                 }
-                if (needsAck) {
-                    Row(
-                        Modifier.fillMaxWidth().clickable(enabled = !deleting) { acknowledged = !acknowledged }.testTag("import-delete-ack"),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it }, enabled = !deleting)
-                        Text("我已了解：这笔删除不可撤销，退款/同账关联会解除。", style = MaterialTheme.typography.bodySmall)
-                    }
+                disabledReason?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 }
             }
         },
@@ -973,63 +1022,88 @@ internal fun BatchImportDeleteDialog(
 ) {
     var acknowledged by rememberSaveable(state.attemptIds.size, state.mode) { mutableStateOf(false) }
     val needsAck = state.mode == ImportDeleteMode.BILL_AND_TRANSACTIONS
+    val disabledReason = when {
+        state.running || state.loading -> null
+        state.previews.isEmpty() -> "未找到可删除的导入任务，请取消后刷新列表"
+        needsAck && !acknowledged -> "请先勾选上方「我已了解」确认项后再删除"
+        else -> null
+    }
     AlertDialog(
         onDismissRequest = { if (!state.running) onDismiss() },
         title = { Text("删除 ${state.attemptIds.size} 个导入任务") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state.loading) {
-                    Text("正在统计影响面…", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    Text(
-                        "合计影响 ${state.transactionCount} 笔交易、${state.rawRecordCount} 条原始行、" +
-                            "${state.linkedCount} 条关联、${state.splitCount} 个拆分项。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (state.sharedCount > 0) {
+                Column(
+                    Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (state.loading) {
+                        Text("正在统计影响面…", style = MaterialTheme.typography.bodySmall)
+                    } else {
                         Text(
-                            "其中 ${state.sharedCount} 个任务的原始文件被其它导入记录共享，删除账单时不会删掉共享文件。",
+                            "合计涉及 ${state.transactionCount} 笔交易、${state.rawRecordCount} 条原始行、" +
+                                "${state.linkedCount} 条关联、${state.splitCount} 个拆分项。",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
                         )
+                        if (state.sharedCount > 0) {
+                            Text(
+                                "其中 ${state.sharedCount} 个任务的原始文件仍被其他导入记录共享；若仍有未选中的任务引用同一文件，对应共享文件及交易会保留。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    Text(
+                        "请选择删除范围。取消不做任何改动；删除账单及交易不可恢复，关联的退款/同账关系会解除。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    ImportDeleteMode.entries.forEach { item ->
+                        val enabled = !state.running && when (item) {
+                            ImportDeleteMode.RECORD_ONLY -> true
+                            ImportDeleteMode.BILL_AND_TRANSACTIONS -> state.hasDeletableBill
+                        }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable(enabled = enabled) { onMode(item); acknowledged = false }
+                                .testTag("batch-import-delete-mode-${item.name}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = state.mode == item, onClick = { onMode(item); acknowledged = false }, enabled = enabled)
+                            Text(
+                                when (item) {
+                                    ImportDeleteMode.RECORD_ONLY -> "仅删除导入任务（保留交易和原始文件）"
+                                    ImportDeleteMode.BILL_AND_TRANSACTIONS -> "删除账单及其关联交易（不可恢复）"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (!state.loading && !state.hasDeletableBill) {
+                        Text("所选任务没有可删除的账单，仅可删除导入任务。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (needsAck) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable(enabled = !state.running) { acknowledged = !acknowledged }
+                                .testTag("batch-import-delete-ack"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it }, enabled = !state.running)
+                            Text("我已了解：这些删除不可撤销，退款/同账关联会解除。", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (!state.loading && state.previews.isNotEmpty()) {
+                        LedgerSectionTitle("涉及的文件")
+                        state.previews.forEach { file ->
+                            val tag = if (file.sharedDocument) "（共享文件）" else ""
+                            Text("${providerText(file.providerId)} · ${file.fileName}$tag", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
-                Text(
-                    "请选择删除范围。取消不做任何改动；删除账单及交易不可恢复，关联的退款/同账关系会解除。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                ImportDeleteMode.entries.forEach { item ->
-                    val enabled = !state.running && when (item) {
-                        ImportDeleteMode.RECORD_ONLY -> true
-                        ImportDeleteMode.BILL_AND_TRANSACTIONS -> state.hasDeletableBill
-                    }
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable(enabled = enabled) { onMode(item); acknowledged = false }
-                            .testTag("batch-import-delete-mode-${item.name}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = state.mode == item, onClick = { onMode(item); acknowledged = false }, enabled = enabled)
-                        Text(
-                            when (item) {
-                                ImportDeleteMode.RECORD_ONLY -> "仅删除导入任务（保留交易和原始文件）"
-                                ImportDeleteMode.BILL_AND_TRANSACTIONS -> "删除账单及其关联交易（不可恢复）"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-                if (needsAck) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable(enabled = !state.running) { acknowledged = !acknowledged }
-                            .testTag("batch-import-delete-ack"),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it }, enabled = !state.running)
-                        Text("我已了解：这些删除不可撤销，退款/同账关联会解除。", style = MaterialTheme.typography.bodySmall)
-                    }
+                disabledReason?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 }
             }
         },
@@ -1045,7 +1119,86 @@ internal fun BatchImportDeleteDialog(
 }
 
 @Composable
-private fun ImportTab(    state: MainUiState,
+private fun FinanceNavigation(
+    selectedTab: FinanceTab,
+    onSelect: (FinanceTab) -> Unit,
+    organizeAttention: Int?,
+    historyAttention: Int?,
+    importAttention: Boolean,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().background(scheme.surface).navigationBarsPadding()) {
+        HorizontalDivider(color = scheme.outlineVariant)
+        Row(
+            Modifier.fillMaxWidth().selectableGroup().testTag("finance-bottom-navigation")
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FinanceTab.entries.forEach { tab ->
+                val selected = tab == selectedTab
+                val icon = when (tab) {
+                    FinanceTab.TRANSACTIONS -> LedgerGlyph.Book
+                    FinanceTab.STATISTICS -> LedgerGlyph.Stats
+                    FinanceTab.ORGANIZE -> LedgerGlyph.Layers
+                    FinanceTab.IMPORT -> LedgerGlyph.Import
+                    FinanceTab.HISTORY -> LedgerGlyph.History
+                    FinanceTab.SETTINGS -> LedgerGlyph.Settings
+                }
+                val attention = when (tab) {
+                    FinanceTab.ORGANIZE -> organizeAttention
+                    FinanceTab.HISTORY -> historyAttention
+                    FinanceTab.IMPORT -> if (importAttention) 1 else null
+                    else -> null
+                }
+                val ink = if (selected) scheme.primary else scheme.onSurfaceVariant
+                Column(
+                    Modifier.weight(1f).clip(MaterialTheme.shapes.medium)
+                        .selectable(selected, role = Role.Tab, onClick = { onSelect(tab) })
+                        .semantics {
+                            if (attention != null) stateDescription = "有 ${attention} 项待处理"
+                        }
+                        .testTag("bottom-nav-${tab.name.lowercase()}")
+                        .heightIn(min = 56.dp).padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.width(44.dp).height(30.dp)
+                                .background(
+                                    if (selected) scheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+                                    MaterialTheme.shapes.medium,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            LedgerIcon(icon, if (selected) scheme.onPrimaryContainer else ink, Modifier.size(22.dp))
+                        }
+                        if (attention != null) {
+                            Text(
+                                if (attention > 9) "9+" else attention.toString(),
+                                Modifier.align(Alignment.TopEnd).padding(end = 2.dp)
+                                    .background(scheme.error, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 3.dp),
+                                color = scheme.onError,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Text(
+                        tab.label, Modifier.padding(top = 2.dp), color = ink,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportTab(
+    state: MainUiState,
     counts: DatabaseCounts,
     vm: MainViewModel,
     bulk: BulkImportSession? = null,
@@ -1059,54 +1212,128 @@ private fun ImportTab(    state: MainUiState,
     onManageImports: () -> Unit = {},
 ) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(LedgerPagePadding),
+        verticalArrangement = Arrangement.spacedBy(LedgerSectionGap),
     ) {
-        Spacer(Modifier.height(6.dp))
-        Text("导入账单", style = MaterialTheme.typography.headlineSmall)
-        Text("把原账单保存在手机里，整理每一笔交易。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        LedgerHeader("导入账单")
+        if (state.preview != null || bulk?.hasAttention == true) {
+            Surface(
+                Modifier.fillMaxWidth().testTag("import-attention-summary"),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            ) {
+                Text(
+                    when {
+                        state.preview != null -> "有 1 份账单待确认导入"
+                        bulk?.parsing == true -> "正在解析 ${bulk.total} 份账单"
+                        bulk?.committing == true -> "正在写入批量账单"
+                        (bulk?.readyCount ?: 0) > 0 -> "有 ${bulk?.readyCount} 份账单待确认导入"
+                        else -> "有 ${bulk?.failedCount ?: 0} 份账单未导入"
+                    },
+                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        state.preview?.let { PreviewCard(it, state.busy, vm) }
+        folderPick?.let { FolderPickPanel(it, vm) }
         ContentCard {
-            Text("选择账单来源", style = MaterialTheme.typography.titleMedium)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("本地文件", style = MaterialTheme.typography.titleMedium)
+            LedgerSegments {
                 listOf(ProviderKey.WECHAT, ProviderKey.ALIPAY, ProviderKey.CMB).forEach { provider ->
-                    ProtoChip(selected = state.provider == provider, enabled = !state.busy && state.preview == null,
+                    LedgerSegment(
+                        label = provider.label,
+                        selected = state.provider == provider,
+                        enabled = !state.busy && state.preview == null,
                         onClick = { vm.selectProvider(provider) },
-                        label = { Text(provider.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.weight(1f).testTag("import-provider-${provider.name}"),
+                        modifier = Modifier.testTag("import-provider-${provider.name}"),
                     )
                 }
             }
+            Text(
+                if (state.provider == ProviderKey.CMB) "支持招商银行六列带文字层的交易流水 PDF" else "支持 CSV、TSV、XLSX 账单",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             PButtonPrimary(
+                onClick = { onPickFiles(state.provider) },
+                modifier = Modifier.fillMaxWidth().testTag("import-bulk-pick"),
+                enabled = !state.busy && state.preview == null,
+            ) {
+                LedgerActionLabel(
+                    LedgerGlyph.Files,
+                    if (bulk == null) "选择文件 · 可多选"
+                    else "继续添加账单文件（已选 ${bulk.total} 份）",
+                )
+            }
+            PButtonSecondary(
                 onClick = { onPickFile(state.provider) }, modifier = Modifier.fillMaxWidth(),
                 enabled = !state.busy && state.preview == null && !state.demoMode,
-            ) { Text(if (state.demoMode) "退出演示后可导入个人账单" else "选择 ${state.provider.label} 账单文件") }
-            if (state.provider == ProviderKey.ALIPAY) {
+            ) {
+                LedgerActionLabel(
+                    LedgerGlyph.File,
+                    if (state.demoMode) "退出演示后可导入个人账单" else "选择单个账单文件",
+                )
+            }
+            PButtonSecondary(
+                onClick = { onPickFolder(state.provider) },
+                modifier = Modifier.fillMaxWidth().testTag("import-folder-pick"),
+                enabled = !state.busy && state.preview == null,
+            ) { LedgerActionLabel(LedgerGlyph.Folder, "扫描文件夹") }
+            if (state.statusMessage.isNotBlank() && !state.statusMessage.startsWith("微信 / 支付宝支持")) {
+                Text(
+                    state.statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.statusMessage.contains("失败") || state.statusMessage.contains("无法") || state.statusMessage.contains("错误")) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+        bulk?.let { BulkImportPanel(it, vm) }
+        ContentCard {
+            var platformSource by rememberSaveable(state.provider) { mutableStateOf(state.provider) }
+            Text("从平台获取账单", style = MaterialTheme.typography.titleMedium)
+            LedgerSegments {
+                listOf(ProviderKey.WECHAT, ProviderKey.ALIPAY, ProviderKey.CMB).forEach { provider ->
+                    LedgerSegment(
+                        label = provider.label,
+                        selected = platformSource == provider,
+                        enabled = !state.busy && state.preview == null,
+                        onClick = { platformSource = provider },
+                    )
+                }
+            }
+            if (platformSource == ProviderKey.ALIPAY) {
                 PButtonSecondary(
                     onClick = onOpenAlipay,
                     enabled = !state.busy && state.preview == null && !state.demoMode,
                     modifier = Modifier.fillMaxWidth().testTag("import-alipay-open-bill"),
                 ) { Text("打开支付宝并开具账单") }
                 Text(
-                    "点击后先查看操作说明，再由说明弹窗中的按钮打开支付宝。时间范围、邮箱和支付验证需在支付宝内确认；可在设置页配置收件邮箱自动监控，或返回后在本页选择文件导入。",
+                    "导出格式：CSV / ZIP（含加密 CSV）。在支付宝内确认时间范围、邮箱和支付验证；邮件可由已验证邮箱自动导入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-alipay-export-help"),
                 )
             }
-            if (state.provider == ProviderKey.WECHAT) {
+            if (platformSource == ProviderKey.WECHAT) {
                 PButtonSecondary(
                     onClick = onOpenWechat,
                     enabled = !state.busy && state.preview == null && !state.demoMode,
                     modifier = Modifier.fillMaxWidth().testTag("import-wechat-open-bill"),
                 ) { Text("打开微信并申请账单") }
                 Text(
-                    "点击后先查看操作说明，再由说明弹窗中的按钮打开微信；时间范围、收件邮箱和身份验证需在微信内完成，邮件到达后由已验证邮箱自动导入。",
+                    "导出格式：CSV / XLSX / ZIP。在微信内完成时间范围、收件邮箱和身份验证；邮件到达后自动导入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-wechat-export-help"),
                 )
             }
-            if (state.provider == ProviderKey.CMB) {
+            if (platformSource == ProviderKey.CMB) {
                 PButtonSecondary(
                     onClick = { onOpenCmb(CmbExportKind.STATEMENT) },
                     enabled = !state.busy && state.preview == null && !state.demoMode,
@@ -1118,64 +1345,35 @@ private fun ImportTab(    state: MainUiState,
                     modifier = Modifier.fillMaxWidth().testTag("import-cmb-open-credit-card"),
                 ) { Text("打开掌上生活并申请信用卡账单") }
                 Text(
-                    "点击后先查看操作说明，再由说明弹窗中的按钮打开招商银行或掌上生活；普通流水进入账户总览查看交易明细。两种账单都会监听已验证邮箱，请在对应 App 内完成账期和收件邮箱设置。",
+                    "导出格式：带文字层的交易流水 PDF / 信用卡对账邮件。两者都可由已验证邮箱自动导入。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("import-cmb-export-help"),
                 )
             }
-            // v0.13.25：多选账单文件。
-            //
-            // 有些 ROM 的文件选择器根本不给多选（长按进了多选、点第二个第一个就跳掉），
-            // 所以这里同时提供两条路，并且「手动多选」支持**反复追加**：
-            // 选一个回来会加到队列末尾，再点一次入口又能加一个，凑齐为止。
-            PButtonPrimary(
-                onClick = { onPickFiles(state.provider) },
-                modifier = Modifier.fillMaxWidth().testTag("import-bulk-pick"),
-                enabled = !state.busy && state.preview == null,
-            ) {
-                Text(
-                    if (bulk == null) "选择账单文件（可多选）"
-                    else "继续添加账单文件（已选 ${bulk.total} 份）",
-                )
-            }
-            PButtonSecondary(
-                onClick = { onPickFolder(state.provider) },
-                modifier = Modifier.fillMaxWidth().testTag("import-folder-pick"),
-                enabled = !state.busy && state.preview == null,
-            ) { Text("选择一个文件夹批量导入") }
-            Text(
-                if (bulk == null) {
-                    "多选后每份都会先解析成预览，确认后才写入。若系统选择器只能点一个，就每次选一份、再点这个按钮继续添加。"
-                } else {
-                    "还可以继续点上面的按钮添加更多文件；每份都会先解析成预览，确认后才写入。"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(state.statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        folderPick?.let { FolderPickPanel(it, vm) }
-        bulk?.let { BulkImportPanel(it, vm) }
-        state.preview?.let { PreviewCard(it, state.busy, vm) }
         ContentCard {
-            Text("已保存在手机", style = MaterialTheme.typography.titleMedium)
-            Text("${counts.documents} 份源文件　·　${counts.events} 笔去重后交易", style = MaterialTheme.typography.bodyMedium)
-            Text("当前每个平台使用一个导入账户。分类和原始账单保存在本机。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            // v0.13.29：用户要求「导入页也加一个删除已导入的入口」——
-            // 导错了却要绕到「导入 → 历史」再逐条点，是很容易找不到的路径。
-            Text("导错了？", style = MaterialTheme.typography.titleSmall)
+            LedgerSectionHeading("邮箱自动导入", "绑定并验证邮箱后，自动识别并导入邮件中的 CSV、XLSX、ZIP 及招行 PDF / 信用卡账单。")
+            PButtonSecondary(onClick = { vm.selectTab(FinanceTab.SETTINGS) }, modifier = Modifier.fillMaxWidth()) {
+                LedgerActionLabel(LedgerGlyph.Mail, "管理账单邮箱")
+            }
+        }
+        // 二期 S6 选项 A：底部改为紧凑状态与单行尾注链接，收回 ~140dp 高度且保留导错删账直达路径。
+        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                "共 ${counts.attempts} 个导入任务，可多选后一起删除；删除范围（只删记录 / 连账单和交易一起删）会先给出影响面。",
+                "已保存在手机：${counts.documents} 份源文件 · ${counts.events} 笔去重后交易（共 ${counts.attempts} 个导入任务）",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            PButtonSecondary(
-                onClick = onManageImports,
-                enabled = counts.attempts > 0,
-                modifier = Modifier.fillMaxWidth().testTag("import-manage-imports"),
-            ) { Text("删除已导入的账单（可多选）") }
+            if (counts.attempts > 0) {
+                TextButton(
+                    onClick = onManageImports,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("import-manage-imports"),
+                ) {
+                    Text("导错了？去导入历史多选删除 ›", style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
         // v0.13.18：外观 / 数据维护与诊断 / 支持与说明 / 演示模式已全部移出导入页 ——
         // 前三个搬进「设置」，演示模式直接删除。
@@ -1194,7 +1392,7 @@ internal fun AlipayExportGuideDialog(
         title = { Text("支付宝开具账单") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("支付宝没有向第三方 App 开放直接提交流水证明的接口。点击下方“打开支付宝”后，以下步骤需要在支付宝内确认：")
+                Text("请打开支付宝并按以下步骤申请流水证明：")
                 Text("1. 在账单页点击右上角“…”")
                 Text("2. 选择“开具交易流水证明”")
                 Text("3. 选择“用于个人对账（Excel）”并点击申请")
@@ -1204,11 +1402,13 @@ internal fun AlipayExportGuideDialog(
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onLaunchAlipay) { Text("打开支付宝") }
                 TextButton(onClick = onOpenEmailSettings) { Text("配置收件邮箱") }
-                TextButton(onClick = onDismiss) { Text("知道了") }
             }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("知道了") }
         },
     )
 }
@@ -1318,58 +1518,63 @@ private fun BulkImportPanel(session: BulkImportSession, vm: MainViewModel) {
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         session.items.forEach { item ->
-            Row(
+            Column(
                 Modifier.fillMaxWidth().testTag("bulk-import-row:${item.queueId}"),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.Top,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        item.fileName.ifBlank { "（读取中…）" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val detail = when (item.state) {
-                        BulkImportState.READY -> item.preview?.let {
-                            "识别 ${it.parsedCount} 笔 · 将跳过 ${it.duplicateExistingCount} 笔重复" +
-                                (if (it.invalidCount > 0) " · ${it.invalidCount} 条未识别" else "")
-                        } ?: "待确认"
-                        BulkImportState.IMPORTED -> buildString {
-                            append("新增 ${item.insertedEvents} 条")
-                            if (item.skippedExisting > 0) append(" · 跳过 ${item.skippedExisting} 条")
-                            item.message?.let { append(" · $it") }
-                        }
-                        BulkImportState.FAILED -> item.message ?: "未导入"
-                        else -> item.state.label
+                Text(
+                    item.fileName.ifBlank { "（读取中…）" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val detail = when (item.state) {
+                    BulkImportState.READY -> item.preview?.let {
+                        "识别 ${it.parsedCount} 笔 · 将跳过 ${it.duplicateExistingCount} 笔重复" +
+                            (if (it.invalidCount > 0) " · ${it.invalidCount} 条未识别" else "")
+                    } ?: "待确认"
+                    BulkImportState.IMPORTED -> buildString {
+                        append("新增 ${item.insertedEvents} 条")
+                        if (item.skippedExisting > 0) append(" · 跳过 ${item.skippedExisting} 条")
+                        item.message?.let { append(" · $it") }
                     }
-                    Text(
-                        detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = when (item.state) {
-                            BulkImportState.FAILED -> MaterialTheme.colorScheme.error
-                            BulkImportState.IMPORTED -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.testTag("bulk-import-detail:${item.queueId}"),
-                    )
+                    BulkImportState.FAILED -> item.message ?: "未导入"
+                    else -> item.state.label
                 }
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when (item.state) {
+                        BulkImportState.FAILED -> MaterialTheme.colorScheme.error
+                        BulkImportState.IMPORTED -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.testTag("bulk-import-detail:${item.queueId}"),
+                )
                 when (item.state) {
-                    BulkImportState.READY -> {
+                    BulkImportState.READY -> Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        TextButton(
+                            onClick = { vm.cancelBulkItem(item.queueId) },
+                            enabled = !session.committing,
+                        ) { Text("放弃") }
                         TextButton(
                             onClick = { vm.commitBulkItem(item.queueId) },
                             enabled = !session.committing,
                             modifier = Modifier.testTag("bulk-import-commit:${item.queueId}"),
                         ) { Text("导入这份") }
-                        TextButton(
-                            onClick = { vm.cancelBulkItem(item.queueId) },
-                            enabled = !session.committing,
-                        ) { Text("放弃") }
                     }
-                    BulkImportState.FAILED, BulkImportState.IMPORTED -> TextButton(
-                        onClick = { vm.removeBulkItem(item.queueId) },
-                        enabled = !session.committing,
-                    ) { Text("移除") }
+                    BulkImportState.FAILED, BulkImportState.IMPORTED -> Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(
+                            onClick = { vm.removeBulkItem(item.queueId) },
+                            enabled = !session.committing,
+                        ) { Text("移除") }
+                    }
                     else -> Unit
                 }
             }
@@ -1386,25 +1591,12 @@ private fun BulkImportPanel(session: BulkImportSession, vm: MainViewModel) {
             enabled = !session.committing,
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (session.importedCount > 0) "关闭" else "取消批量导入") }
-        Text(
-            "批量导入不会自动确认：每份都先解析成预览，写入前会告诉你将新增多少笔、跳过多少笔。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
 @Composable
 internal fun ContentCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    Card(
-        Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(17.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-    ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
-    }
+    LedgerCard(modifier = Modifier.fillMaxWidth(), content = content)
 }
 
 @Composable

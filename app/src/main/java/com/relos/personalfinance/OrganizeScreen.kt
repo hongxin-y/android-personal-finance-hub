@@ -1,16 +1,17 @@
 package com.relos.personalfinance
 
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -18,7 +19,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,13 +36,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.relos.personalfinance.data.EventWithProvenance
-import com.relos.personalfinance.data.RefundRowDiagnosis
-import com.relos.personalfinance.data.LedgerOverview
 import com.relos.personalfinance.data.RefundSuggestion
 import com.relos.personalfinance.data.SameTransactionAmbiguity
 import com.relos.personalfinance.data.SameTransactionPair
@@ -121,22 +120,74 @@ internal fun OrganizeScreen(
     onRebuildRefundLinks: () -> Unit = {},
     /** v0.13.30：清空跨来源关联后重配。 */
     onRebuildSameLinks: () -> Unit = {},
+    /** 首次进入整理页时，优先打开有待处理项的入口。 */
+    initialMode: OrganizeMode = OrganizeMode.SAME_TRANSACTION,
     // v0.13.18：自检 / 账本概况 / 查单笔记录已移到「设置」页，整理页不再接收这些参数。
 ) {
-    var mode by rememberSaveable { mutableStateOf(OrganizeMode.SAME_TRANSACTION) }
+    var mode by rememberSaveable { mutableStateOf(initialMode) }
+    var modeTouched by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(initialMode) {
+        if (!modeTouched) mode = initialMode
+    }
+    val sameAttention = sameTransactions.pending.size + sameTransactions.ambiguous.size
+    val refundAttention = refunds.suggestions.size
     // 规格 §A3：切换入口时保留各自的滚动位置（三个入口各自一份 LazyListState）。
     val sameListState = rememberLazyListState()
     val refundListState = rememberLazyListState()
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp)) {
-            Text("交易整理", style = MaterialTheme.typography.headlineSmall)
-            Text("处理跨来源同笔、退款匹配和需要人工核对的记录。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        LedgerHeader(
+            "交易整理",
+            Modifier.padding(start = LedgerGutter, end = LedgerGutter, top = LedgerTopInset, bottom = LedgerSectionGap),
+        )
+        OrganizeModeRow(
+            mode = mode,
+            attentionCounts = mapOf(
+                OrganizeMode.SAME_TRANSACTION to sameAttention,
+                OrganizeMode.REFUND to refundAttention,
+            ),
+            onSelect = { mode = it; modeTouched = true },
+        )
+        if (mode != OrganizeMode.RULES) {
+            Surface(
+                Modifier.fillMaxWidth().padding(start = LedgerGutter, end = LedgerGutter, top = LedgerSectionGap).testTag("organize-attention-summary"),
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            when (mode) {
+                                OrganizeMode.SAME_TRANSACTION -> "跨源待处理"
+                                OrganizeMode.REFUND -> "退款待处理"
+                                OrganizeMode.RULES -> ""
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            when (mode) {
+                                OrganizeMode.SAME_TRANSACTION -> "待确认 ${sameTransactions.pending.size} · 有歧义 ${sameTransactions.ambiguous.size} · 未匹配 ${sameTransactions.unmatchedWalletCount}"
+                                OrganizeMode.REFUND -> "待确认 ${refunds.suggestions.size} · 未关联 ${refunds.unmatched.size} · 已关联 ${refunds.matches.size}"
+                                OrganizeMode.RULES -> ""
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if ((mode == OrganizeMode.SAME_TRANSACTION && sameTransactions.busy) ||
+                        (mode == OrganizeMode.REFUND && (refunds.busyKey != null || refunds.autoMatching))
+                    ) {
+                        LinearProgressIndicator(Modifier.width(52.dp))
+                    } else when (mode) {
+                        OrganizeMode.SAME_TRANSACTION -> TextButton(onClick = onSameRefresh, enabled = !sameTransactions.loading) { Text("刷新") }
+                        OrganizeMode.REFUND -> TextButton(onClick = onRefundRefresh, enabled = !refunds.loading) { Text("刷新候选") }
+                        OrganizeMode.RULES -> Unit
+                    }
+                }
+            }
         }
-        OrganizeModeRow(mode = mode, onSelect = { mode = it })
         when (mode) {
             OrganizeMode.SAME_TRANSACTION -> SameTransactionReviewScreen(
                 feed = sameTransactions,
-                onRefresh = onSameRefresh,
                 onAutoMatch = onAutoMatch,
                 onAutoMatchRule = onAutoMatchRule,
                 initialRule = sameRule,
@@ -150,7 +201,7 @@ internal fun OrganizeScreen(
 
             OrganizeMode.REFUND -> RefundReviewScreen(
                 feed = refunds,
-                onRefresh = onRefundRefresh,
+                onRefresh = null,
                 onConfirm = onConfirmRefund,
                 onManual = onManualRefund,
                 onAutoMatch = onAutoMatchRefund,
@@ -173,37 +224,32 @@ internal fun OrganizeScreen(
 }
 
 /**
- * 三个同级入口，等宽单列、文字单行（规格 §A3：窄屏不得被裁切或遮挡）。
+ * 三个同级入口，等宽居中、按最高项对齐（规格 §A3：窄屏不得被裁切或遮挡）。
  *
  * 不用 `horizontalScroll`：横向滚动会让第三个入口在窄屏上默认不可见，
  * 用户会以为只有两个入口。
  */
 @Composable
-private fun OrganizeModeRow(mode: OrganizeMode, onSelect: (OrganizeMode) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+private fun OrganizeModeRow(
+    mode: OrganizeMode,
+    attentionCounts: Map<OrganizeMode, Int> = emptyMap(),
+    onSelect: (OrganizeMode) -> Unit,
+) {
+    LedgerSegments(Modifier.padding(horizontal = LedgerGutter)) {
         OrganizeMode.entries.forEach { candidate ->
-            val selected = mode == candidate
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("organize-mode:${candidate.name}"),
-                shape = RoundedCornerShape(14.dp),
-                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+            val attention = (attentionCounts[candidate] ?: 0).coerceAtLeast(0)
+            LedgerSegment(
+                label = candidate.label,
+                selected = mode == candidate,
                 onClick = { onSelect(candidate) },
-            ) {
-                Text(
-                    candidate.label,
-                    Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    textAlign = TextAlign.Center,
-                )
-            }
+                attention = attention,
+                role = Role.Tab,
+                modifier = Modifier.testTag("organize-mode:${candidate.name}").semantics {
+                    contentDescription = if (attention > 0) {
+                        "${candidate.label}，${attention.coerceAtMost(99)} 项待处理"
+                    } else candidate.label
+                },
+            )
         }
     }
 }
@@ -269,13 +315,16 @@ private fun RuleEntryCard(
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().testTag(testTag),
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                LedgerIcon(LedgerGlyph.Right, MaterialTheme.colorScheme.primary)
+            }
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("打开 ›", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
     }
 }
@@ -283,7 +332,6 @@ private fun RuleEntryCard(
 @Composable
 private fun SameTransactionReviewScreen(
     feed: SameTransactionFeed,
-    onRefresh: () -> Unit,
     onAutoMatch: () -> Unit,
     onAutoMatchRule: (SameTransactionAutoMatchRule) -> Unit,
     initialRule: SameTransactionAutoMatchRule,
@@ -297,7 +345,7 @@ private fun SameTransactionReviewScreen(
     var ruleDialog by remember { mutableStateOf(false) }
     var rule by remember(initialRule) { mutableStateOf(initialRule) }
     var rebuildDialog by rememberSaveable { mutableStateOf(false) }
-    var matchedExpanded by rememberSaveable { mutableStateOf(true) }
+    var matchedExpanded by rememberSaveable { mutableStateOf(feed.pending.isEmpty() && feed.ambiguous.isEmpty()) }
     var pendingExpanded by rememberSaveable { mutableStateOf(true) }
     var ambiguousExpanded by rememberSaveable { mutableStateOf(true) }
     var unmatchedExpanded by rememberSaveable { mutableStateOf(true) }
@@ -325,40 +373,24 @@ private fun SameTransactionReviewScreen(
         Modifier.fillMaxSize().testTag("same-transaction-review"),
         state = listState,
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(LedgerSectionGap),
     ) {
         item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("跨商户匹配（跨来源同笔）", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = onRefresh, enabled = !feed.loading && !feed.busy) { Text("刷新") }
-            }
-            Text(
-                "支付宝/微信钱包记录与招商银行扣款代表同一笔交易时，显示为「支付宝*招商银行」并只统计一次。" +
-                    "商户显示名可以不同；必须来源角色（钱包↔招行）、币种、金额、时间、方向和支付语义一致，且候选唯一。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        item {
-            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("自动匹配", style = MaterialTheme.typography.titleMedium)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("当前规则：${rule.label}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { ruleDialog = true }) { Text("规则配置") }
-                        // 审计 U-14：「恢复默认」与撤销类操作相邻且不可逆感强，改为危险色 + 二次确认。
-                        TextButton(onClick = { resetRuleDialog = true }) {
-                            Text("恢复默认", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    TextButton(onClick = { rulesExpanded = !rulesExpanded }, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                        Text(if (rulesExpanded) "收起匹配原则" else "查看匹配原则")
-                    }
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MatchRuleHeader(
+                        title = "跨来源同笔交易",
+                        current = rule.label,
+                        expanded = rulesExpanded,
+                        onToggle = { rulesExpanded = !rulesExpanded },
+                        onConfigure = { ruleDialog = true },
+                    )
                     if (rulesExpanded) Text(
-                        "只写入双向唯一的配对：一笔钱包记录只有一个招行候选，且这笔招行流水也只对应这一笔钱包记录。" +
-                            "多个候选（或一笔流水对应多笔钱包记录）时保留未匹配，交给下面手动核对。" +
-                            "招商银行 PDF 只有记账日期而同日同额时，默认不会猜；可在规则配置中选择‘并列按导入顺序’后自动选择。" +
-                            "已取消的配对会回到“待匹配”；再次点击本按钮会重新写入。",
+                        "核对币种、金额、方向和时间，只写入双向唯一的配对；候选不唯一会保留待核对。招行 PDF 同日同额默认不猜，可在规则配置中选择按导入顺序。取消后再次点击可重配。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -369,12 +401,6 @@ private fun SameTransactionReviewScreen(
                     ) {
                         Text(if (feed.busy) "正在匹配…" else "全部自动匹配跨商户")
                     }
-                    // v0.13.30：与退款侧对称的重建入口。
-                    TextButton(
-                        onClick = { rebuildDialog = true },
-                        enabled = !feed.loading && !feed.busy,
-                        modifier = Modifier.fillMaxWidth().testTag("same-rebuild-links"),
-                    ) { Text("重建跨来源关联（清空后重配）") }
                 }
             }
         }
@@ -387,16 +413,58 @@ private fun SameTransactionReviewScreen(
         }
         if (!feed.loading && feed.pairs.isEmpty() && feed.pending.isEmpty() && feed.ambiguous.isEmpty()) {
             item {
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("暂无可整理的跨来源记录", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "先导入支付宝/微信和招商银行账单。只有支付语义可核对、金额/币种/方向/时间都一致且候选唯一的记录会自动匹配；" +
-                                "商户名不同不影响判断。",
+                            "先导入支付宝/微信和招商银行账单；满足匹配条件且候选唯一的记录会自动处理。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+        }
+        if (feed.pending.isNotEmpty()) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().testTag("same-pending-toggle")
+                        .clickable { pendingExpanded = !pendingExpanded }
+                        .semantics { contentDescription = if (pendingExpanded) "收起待匹配候选唯一 ${feed.pending.size} 组" else "展开待匹配候选唯一 ${feed.pending.size} 组" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("待匹配 · 候选唯一（${feed.pending.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    LedgerChevron(pendingExpanded)
+                }
+            }
+            if (pendingExpanded) {
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        // 审计 R-05：「确认全部候选」与「自动匹配」风险等级不同，不能都用同一个
+                        // 主色按钮；这里降级为次要按钮 + 强制确认弹窗。
+                        PButtonSecondary(onClick = { confirmAllDialog = true }, enabled = !feed.busy && !feed.loading, modifier = Modifier.testTag("same-confirm-all")) { Text("确认全部 ${feed.pending.size} 组候选") }
+                    }
+                }
+                items(feed.pending, key = { "${it.wallet.eventId}/${it.bank.eventId}" }) { pending ->
+                    PendingPairCard(pending, enabled = !feed.busy, onManual = onManual)
+                }
+            }
+        }
+        if (feed.ambiguous.isNotEmpty()) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().testTag("same-ambiguous-toggle")
+                        .clickable { ambiguousExpanded = !ambiguousExpanded }
+                        .semantics { contentDescription = if (ambiguousExpanded) "收起候选不唯一 ${feed.ambiguous.size} 组" else "展开候选不唯一 ${feed.ambiguous.size} 组" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("候选不唯一 · 保留未匹配（${feed.ambiguous.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+                    LedgerChevron(ambiguousExpanded)
+                }
+            }
+            if (ambiguousExpanded) {
+                items(feed.ambiguous, key = { it.wallet.eventId }) { ambiguity ->
+                    AmbiguousPairCard(ambiguity, enabled = !feed.busy, onManual = onManual)
                 }
             }
         }
@@ -407,7 +475,7 @@ private fun SameTransactionReviewScreen(
                     onQuery = { query = it },
                     sort = sort,
                     onSort = { sort = it },
-                    placeholder = "搜索商户、商品、订单号或金额",
+                    placeholder = "搜索已匹配商户、商品、订单号或金额",
                     tag = "same-search",
                     resultLabel = if (query.isBlank()) {
                         "共 ${feed.pairs.size} 组已匹配 · 按${sort.label}排列"
@@ -424,10 +492,10 @@ private fun SameTransactionReviewScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("已匹配 ${feed.pairs.size} 组", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Text(if (matchedExpanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
+                    LedgerChevron(matchedExpanded)
                 }
             }
-            if (matchedExpanded) {
+            if (matchedExpanded || query.isNotBlank()) {
                 if (matchedPairs.isEmpty()) {
                     item {
                         Text(
@@ -443,49 +511,6 @@ private fun SameTransactionReviewScreen(
                 }
             }
         }
-        if (feed.pending.isNotEmpty()) {
-            item {
-                Row(
-                    Modifier.fillMaxWidth().testTag("same-pending-toggle")
-                        .clickable { pendingExpanded = !pendingExpanded }
-                        .semantics { contentDescription = if (pendingExpanded) "收起待匹配候选唯一 ${feed.pending.size} 组" else "展开待匹配候选唯一 ${feed.pending.size} 组" },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("待匹配 · 候选唯一（${feed.pending.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                    Text(if (pendingExpanded) "⌃" else "⌄", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.titleMedium)
-                }
-            }
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    // 审计 R-05：「确认全部候选」与「自动匹配」风险等级不同，不能都用同一个
-                    // 主色按钮；这里降级为次要按钮 + 强制确认弹窗。
-                    PButtonSecondary(onClick = { confirmAllDialog = true }, enabled = !feed.busy && !feed.loading, modifier = Modifier.testTag("same-confirm-all")) { Text("确认全部 ${feed.pending.size} 组候选") }
-                }
-            }
-            if (pendingExpanded) {
-                items(feed.pending, key = { "${it.wallet.eventId}/${it.bank.eventId}" }) { pending ->
-                    PendingPairCard(pending, enabled = !feed.busy, onManual = onManual)
-                }
-            }
-        }
-        if (feed.ambiguous.isNotEmpty()) {
-            item {
-                Row(
-                    Modifier.fillMaxWidth().testTag("same-ambiguous-toggle")
-                        .clickable { ambiguousExpanded = !ambiguousExpanded }
-                        .semantics { contentDescription = if (ambiguousExpanded) "收起候选不唯一 ${feed.ambiguous.size} 组" else "展开候选不唯一 ${feed.ambiguous.size} 组" },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("候选不唯一 · 保留未匹配（${feed.ambiguous.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
-                    Text(if (ambiguousExpanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
-                }
-            }
-            if (ambiguousExpanded) {
-                items(feed.ambiguous, key = { it.wallet.eventId }) { ambiguity ->
-                    AmbiguousPairCard(ambiguity, enabled = !feed.busy, onManual = onManual)
-                }
-            }
-        }
         if (feed.unmatchedWallets.isNotEmpty()) {
             item {
                 Row(
@@ -495,7 +520,7 @@ private fun SameTransactionReviewScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("未匹配 · 无招行候选（${feed.unmatchedWalletCount} 笔）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(if (unmatchedExpanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
+                    LedgerChevron(unmatchedExpanded)
                 }
             }
             if (unmatchedExpanded) {
@@ -517,12 +542,34 @@ private fun SameTransactionReviewScreen(
         if (unmatchedExpanded && feed.unmatchedWalletCount > 0) {
             item {
                 Text(
-                    "这 ${feed.unmatchedWalletCount} 笔钱包记录没有同时满足来源、币种、金额、时间、方向和支付语义的招行候选，" +
-                        "仍按原始记录参与统计；导入对应的招商银行流水后可再刷新。",
+                    "这 ${feed.unmatchedWalletCount} 笔钱包记录没有满足匹配条件的招行候选，仍按原始记录统计；导入对应流水后可刷新。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("same-unmatched-count"),
                 )
+            }
+        }
+        item {
+            Surface(
+                Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("规则与关联维护", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "重建会先清空跨来源关联再重新匹配，恢复默认不会删除已确认关联；两项均会先弹出确认说明。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    MatchRecoveryActions(
+                        onReset = { resetRuleDialog = true },
+                        onRebuild = { rebuildDialog = true },
+                        enabled = !feed.loading && !feed.busy,
+                        tag = "same-rebuild-links", label = "重建跨来源关联",
+                    )
+                }
             }
         }
         item {
@@ -596,7 +643,7 @@ private fun SameTransactionReviewScreen(
                     onClick = { rebuildDialog = false; onRebuildLinks() },
                     enabled = !feed.busy,
                     modifier = Modifier.testTag("same-rebuild-confirm"),
-                ) { Text("清空并重配") }
+                ) { Text("清空并重配", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { rebuildDialog = false }) { Text("取消") } },
         )
@@ -645,8 +692,9 @@ private fun MatchedPairCard(
     onUnlink: (String) -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.testTag("same-matched:${pair.wallet.eventId}/${pair.bank.eventId}"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -682,8 +730,9 @@ private fun PendingPairCard(
     onManual: (EventWithProvenance) -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.testTag("same-pending:${pending.wallet.eventId}/${pending.bank.eventId}"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -702,9 +751,10 @@ private fun PendingPairCard(
 @Composable
 private fun UnmatchedWalletCard(wallet: EventWithProvenance) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.testTag("same-unmatched:${wallet.eventId}"),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().testTag("same-unmatched:${wallet.eventId}"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("未匹配 · 无招行候选", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -720,9 +770,10 @@ private fun AmbiguousPairCard(
     onManual: (EventWithProvenance) -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.errorContainer,
-        modifier = Modifier.testTag("same-ambiguous:${ambiguity.wallet.eventId}"),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f)),
+        modifier = Modifier.fillMaxWidth().testTag("same-ambiguous:${ambiguity.wallet.eventId}"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("未匹配 · 候选不唯一", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onErrorContainer)
@@ -737,6 +788,50 @@ private fun AmbiguousPairCard(
                 }
             }
             TextButton(onClick = { onManual(ambiguity.wallet) }, enabled = enabled) { Text("手动核对候选") }
+        }
+    }
+}
+
+/** Keep the active rule readable independently of the width of its commands. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun MatchRuleHeader(
+    title: String,
+    current: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onConfigure: (() -> Unit)? = null,
+) {
+    Text(title, style = MaterialTheme.typography.titleMedium)
+    Text("当前规则：$current", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    androidx.compose.foundation.layout.FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        TextButton(onClick = onToggle, contentPadding = PaddingValues(0.dp)) {
+            Text(if (expanded) "收起匹配原则" else "查看匹配原则", style = MaterialTheme.typography.labelMedium)
+            LedgerChevron(expanded)
+        }
+        if (onConfigure != null) {
+            TextButton(onClick = onConfigure, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                Text("规则配置", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun MatchRecoveryActions(
+    onReset: () -> Unit, onRebuild: () -> Unit, enabled: Boolean, tag: String, label: String,
+) {
+    androidx.compose.foundation.layout.FlowRow(
+        Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        TextButton(onClick = onReset, contentPadding = PaddingValues(0.dp)) { Text("恢复默认") }
+        TextButton(onClick = onRebuild, enabled = enabled, modifier = Modifier.testTag(tag),
+            contentPadding = PaddingValues(horizontal = 2.dp)) {
+            Text("$label（清空后重配）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
         }
     }
 }

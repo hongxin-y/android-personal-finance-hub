@@ -47,6 +47,19 @@ internal object TransactionPresentation {
             ?: providerText(event.providerId)
     }
 
+    /** 次行说明：当右侧已显示来源平台名时，不重复回退为相同平台名。 */
+    fun rowSubtitle(event: EventWithProvenance, endLabel: String): String {
+        val title = title(event)
+        val detail = listOf(event.product, event.note, event.paymentMethod, event.transactionType)
+            .map(::meaningful)
+            .firstOrNull { it.isNotEmpty() && it != title && it != event.merchant && it != endLabel }
+        if (detail != null) return detail
+        val provider = providerText(event.providerId)
+        return if (provider == endLabel) "" else provider
+    }
+
+    fun formatCount(count: Int): String = java.text.NumberFormat.getIntegerInstance(Locale.US).format(count)
+
     fun amount(event: EventWithProvenance): String {
         val sign = when (effectiveDirection(event)) { "OUT" -> "−"; "IN" -> "+"; else -> "" }
         return sign + currencyAmount(event.amountDecimal, event.currency)
@@ -103,6 +116,16 @@ internal object TransactionPresentation {
     private fun yearOrNull(text: String): Int? = runCatching {
         LocalDate.parse(text.replace('/', '-').take(10)).year
     }.getOrNull()
+
+    /** 日期分组行内时间：已有日期头时只显示 HH:mm，避免与日期条重复挤占窄屏宽度。 */
+    fun timeOfDay(text: String): String {
+        val normal = text.replace('/', '-')
+        return if (normal.length >= 16 && normal[4] == '-' && normal[7] == '-') {
+            normal.substring(11, 16)
+        } else {
+            shortTime(text)
+        }
+    }
 
     /** 列表行时间：默认 MM/dd HH:mm；与今年不同年份时带上前缀年份（如 2024/12/31 18:00）。 */
     fun shortTime(text: String): String {

@@ -78,7 +78,7 @@ class StatementParseException(message: String) : IllegalArgumentException(messag
  * - 日期只做保守校验：无法确认时给出警告并保留原文，不丢弃记录。
  * - 页脚/说明行保留为原始行，不会被当成交易。
  *
- * 文本/表格回归使用合成样本；招行 PDF 另有一份真实文字流水的本机验证，详见 docs/verification_v05.md。
+ * 文本/表格回归使用合成样本；招行 PDF 的真实文字流水验证记录保存在项目产物库，不随源码发布。
  * 单一样本通过不代表所有银行导出格式或真机路径已验证。
  */
 object StatementParser {

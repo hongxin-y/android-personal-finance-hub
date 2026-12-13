@@ -1,5 +1,17 @@
 package com.relos.personalfinance
 
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -40,27 +52,142 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * v0.11 对照 HTML 交互视觉原型（Android_Personal_Finance_Hub_交互视觉原型.html）……
- * 提供的原型风格按钮：
- *  - 主按钮 Primary：绿色底 `--green`#246B50、圆角 12、min-height 47dp、font 13 weight750（HTML `.button`）
- *  - 次按钮 Secondary：面板底 + 绿色字 + 细描边（HTML `.button.secondary`）
- *  - 静默按钮 Quiet：透明底 + 绿色字（HTML `.button.quiet`）
- *  - 危险按钮 Danger：浅红底 `--red-pale` + 红字（HTML `.button.danger`）
- *  - 小按钮 Small：min-height 36、radius 10、font 12（HTML `.smallbtn`）
- * 全部封装统一造型，视觉上贴近原型且不影响交互/testTag；默认占满一行时用 [Modifier] 控制。
+ * Shared controls for the Moonlight visual language. The primitives keep
+ * business callbacks and test tags unchanged while reducing surface noise.
  */
 
-private val ProtoGreen = Color(0xFF246B50)
-private val ProtoGreenPale = Color(0xFFE2F2E8)
-private val ProtoRed = Color(0xFFB44B48)
-private val ProtoRedPale = Color(0xFFFCEBE9)
-private val ProtoPaper = Color(0xFFF9FAF7)
+/** Measure the end value first. Stack whole fields when the leading label needs more room. */
+@Composable
+internal fun LedgerPair(
+    modifier: Modifier = Modifier,
+    minimumStart: androidx.compose.ui.unit.Dp = 108.dp,
+    centered: Boolean = false,
+    alignEndWhenStacked: Boolean = true,
+    start: @Composable () -> Unit,
+    end: @Composable () -> Unit,
+) {
+    androidx.compose.ui.layout.Layout(
+        modifier = modifier.fillMaxWidth(),
+        content = { Box { start() }; Box { end() } },
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val right = children[1].measure(loose)
+        val width = constraints.maxWidth
+        val space = width - right.width - 10.dp.roundToPx()
+        val stacked = space < (minimumStart.toPx() * fontScale).toInt()
+        val left = children[0].measure(loose.copy(maxWidth = if (stacked) width else space))
+        val gap = if (stacked) 3.dp.roundToPx() else 0
+        val height = if (stacked) left.height + gap + right.height else maxOf(left.height, right.height)
+        layout(width, height) {
+            left.placeRelative(0, if (centered && !stacked) (height - left.height) / 2 else 0)
+            right.placeRelative(
+                if (stacked && !alignEndWhenStacked) 0 else width - right.width,
+                when {
+                    stacked -> left.height + gap
+                    centered -> (height - right.height) / 2
+                    else -> 0
+                },
+            )
+        }
+    }
+}
 
-/** 圆形主按钮：绿底、圆角12、min-h47、font13 weight750。 */
+@Composable
+internal fun LedgerSectionTitle(label: String) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text(label, style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+internal val LedgerGutter = 20.dp
+internal val LedgerSectionGap = 12.dp
+internal val LedgerTopInset = 8.dp
+internal val LedgerPagePadding = PaddingValues(
+    start = LedgerGutter, end = LedgerGutter, top = LedgerTopInset, bottom = 24.dp,
+)
+
+@Composable
+internal fun LedgerHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+        actions()
+    }
+}
+
+/** One group owns the background, equal widths and maximum label height. */
+@Composable
+internal fun LedgerSegments(
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        modifier.fillMaxWidth().selectableGroup()
+            .background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.medium)
+            .padding(3.dp).height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        content = content,
+    )
+}
+
+@Composable
+internal fun RowScope.LedgerSegment(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    attention: Int = 0,
+    role: Role = Role.RadioButton,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val ink = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant
+    Box(
+        modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
+            .clip(MaterialTheme.shapes.small)
+            .background(if (selected) scheme.primaryContainer else Color.Transparent)
+            .selectable(selected = selected, enabled = enabled, role = role, onClick = onClick)
+            .padding(horizontal = 3.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (attention > 0) "$label · ${attention.coerceAtMost(99)}" else label,
+            color = if (enabled) ink else ink.copy(alpha = 0.6f),
+            style = if (LocalDensity.current.fontScale > 1.15f) MaterialTheme.typography.labelMedium
+                else MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+internal fun RowScope.LedgerActionLabel(icon: LedgerGlyph, text: String) {
+    LedgerIcon(icon, modifier = Modifier.size(20.dp))
+    Spacer(Modifier.width(12.dp))
+    Text(text, Modifier.weight(1f))
+    Spacer(Modifier.width(8.dp))
+    LedgerIcon(LedgerGlyph.Right, modifier = Modifier.size(18.dp))
+}
+
+@Composable
+internal fun LedgerChevron(expanded: Boolean, modifier: Modifier = Modifier) {
+    LedgerIcon(if (expanded) LedgerGlyph.Up else LedgerGlyph.Down, modifier = modifier.size(18.dp))
+}
+
+/** Primary action. The navy companion color is supplied by FinanceTheme. */
 @Composable
 fun PButtonPrimary(
     onClick: () -> Unit,
@@ -70,9 +197,10 @@ fun PButtonPrimary(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 47.dp),
+        modifier = modifier.heightIn(min = 48.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.small,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -84,7 +212,7 @@ fun PButtonPrimary(
     )
 }
 
-/** 次按钮：面板底、绿色字、细描边、圆角12、min-h47。 */
+/** Secondary action with a hairline border. */
 @Composable
 fun PButtonSecondary(
     onClick: () -> Unit,
@@ -94,9 +222,10 @@ fun PButtonSecondary(
 ) {
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 47.dp),
+        modifier = modifier.heightIn(min = 48.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.small,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = MaterialTheme.colorScheme.surface,
@@ -107,7 +236,7 @@ fun PButtonSecondary(
     )
 }
 
-/** 静默按钮：透明底、绿色字、圆角12、min-h47。 */
+/** Quiet action for low-frequency controls. */
 @Composable
 fun PButtonQuiet(
     onClick: () -> Unit,
@@ -117,15 +246,16 @@ fun PButtonQuiet(
 ) {
     TextButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 47.dp),
+        modifier = modifier.heightIn(min = 48.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.small,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary, disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
         content = content,
     )
 }
 
-/** 危险按钮：浅红底、红字、圆角12、min-h47。 */
+/** Destructive action with an independent semantic companion color. */
 @Composable
 fun PButtonDanger(
     onClick: () -> Unit,
@@ -135,12 +265,13 @@ fun PButtonDanger(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 47.dp),
+        modifier = modifier.heightIn(min = 48.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.small,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = ProtoRedPale,
-            contentColor = ProtoRed,
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
             disabledContainerColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.24f),
             disabledContentColor = MaterialTheme.colorScheme.onSurface,
         ),
@@ -149,7 +280,7 @@ fun PButtonDanger(
     )
 }
 
-/** 小按钮：min-h36、圆角10、font12（HTML `.smallbtn`）。 */
+/** Compact action used in page headers and inline recovery rows. */
 @Composable
 fun PButtonSmall(
     onClick: () -> Unit,
@@ -159,9 +290,10 @@ fun PButtonSmall(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 36.dp),
+        modifier = modifier.heightIn(min = 40.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
+        shape = MaterialTheme.shapes.small,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -173,17 +305,65 @@ fun PButtonSmall(
     )
 }
 
+/**
+ * 账本画布的统一内容卡：细描边、无阴影、12dp 圆角。
+ * 页面可以继续使用自己的内容和回调，只把外层视觉收敛到同一套层级。
+ */
+@Composable
+fun LedgerCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    androidx.compose.material3.Card(
+        modifier = modifier,
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = containerColor),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = androidx.compose.material3.CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(
+            Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content,
+        )
+    }
+}
+
+/** 页面区块标题：标题、说明和一个可选的尾部动作保持同一基线。 */
+@Composable
+fun LedgerSectionHeading(
+    title: String,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            subtitle?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        trailing?.invoke()
+    }
+}
+
 /** 两列等宽操作按钮（如“取消 / 保存”），贴近原型 sheet 底部操作区。 */
 @Composable
 fun ProtoActionRow(
     modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
 ) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(0.dp), content = content)
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
 /**
- * 统一输入框（HTML `.field`）：min-h44、圆角11、细描边、focus 时边框变绿。
+ * 统一输入框：min-h44、8dp 圆角、细描边、focus 时使用 action companion。
  * 只是造型包装，全部参数原样透传。
  */
 @Composable
@@ -202,7 +382,7 @@ fun ProtoTextField(
     leadingIcon: (@Composable () -> Unit)? = null,
     isError: Boolean = false,
     supportingText: (@Composable () -> Unit)? = null,
-    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(11.dp),
+    shape: androidx.compose.ui.graphics.Shape = MaterialTheme.shapes.small,
 ) {
     OutlinedTextField(
         value = value,
@@ -229,7 +409,7 @@ fun ProtoTextField(
     )
 }
 
-/** 统一开关（HTML `.toggle-switch`）：44x25 圆形，checked 绿色。仅样式包装。 */
+/** Unified switch with the same action companion as buttons. */
 @Composable
 fun ProtoSwitch(
     checked: Boolean,
@@ -252,7 +432,7 @@ fun ProtoSwitch(
     )
 }
 
-/** 统一筛选 pills（HTML `.chip`）：药丸圆角99、min-h37；选中=绿浅底绿字（HTML `.chip.sel`）。 */
+/** Independent filter chips share the shape of compact controls. */
 @Composable
 fun ProtoChip(
     selected: Boolean,
@@ -271,7 +451,7 @@ fun ProtoChip(
         enabled = enabled,
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
-        shape = RoundedCornerShape(99.dp),
+        shape = MaterialTheme.shapes.small,
         colors = FilterChipDefaults.filterChipColors(
             containerColor = MaterialTheme.colorScheme.surface,
             labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -287,7 +467,7 @@ fun ProtoChip(
     )
 }
 
-/** 统一底部弹层（HTML `.sheet`）：顶部圆角23、带 36x4 手柄条、标题+关闭头、滚动体、底部操作区。 */
+/** Shared bottom sheet with a restrained top radius and explicit scroll owner. */
 @androidx.compose.runtime.Immutable
 data class ProtoSheetScope(
     val onDismiss: () -> Unit,
@@ -308,7 +488,7 @@ fun ProtoSheet(
         modifier = modifier,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = containerColor,
-        shape = RoundedCornerShape(topStart = 23.dp, topEnd = 23.dp),
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
         dragHandle = {
             Box(
                 Modifier
@@ -345,7 +525,7 @@ fun ProtoSheet(
                         .height(1.dp)
                         .background(MaterialTheme.colorScheme.outlineVariant)
                 )
-                Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = LedgerGutter, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     foot()
                 }
             }
@@ -365,20 +545,29 @@ fun ProtoFilterMenu(
     onSelected: (String?) -> Unit,
     filled: Boolean = true,
     modifier: Modifier = Modifier,
+    inGroup: Boolean = false,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    Box {
+    Box(if (inGroup) modifier else Modifier) {
         androidx.compose.material3.Surface(
-            modifier = modifier,
+            modifier = if (inGroup) Modifier.fillMaxWidth() else modifier,
             onClick = { expanded = true },
-            shape = RoundedCornerShape(24.dp),
-            color = if (filled) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+            shape = MaterialTheme.shapes.small,
+            color = if (inGroup) Color.Transparent else if (filled) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
         ) {
-            Text(
-                "$label  ⌄",
-                Modifier.padding(horizontal = if (filled) 13.dp else 0.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            Row(
+                Modifier.padding(horizontal = if (inGroup) 2.dp else if (filled) 12.dp else 0.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    label, Modifier.weight(1f, fill = false),
+                    style = if (inGroup && LocalDensity.current.fontScale > 1.15f)
+                        MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center, maxLines = if (inGroup) 2 else 1, overflow = TextOverflow.Ellipsis,
+                )
+                LedgerIcon(LedgerGlyph.Down, MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(16.dp))
+            }
         }
         androidx.compose.material3.DropdownMenu(
             expanded = expanded,

@@ -77,7 +77,7 @@ internal fun CapitalRuleCatalogScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        "本页只展示内置规则，不能在界面上修改关键词；改规则仍走「自动分类规则」。 " +
+                        "本页只展示内置规则，不能在界面上修改关键词；改规则仍走「收支与互转规则」。 " +
                             "规则只在本机运行，不会因为打开本页而重算任何历史交易。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -99,13 +99,13 @@ internal fun CapitalRuleCatalogScreen(
             GuardCard(guards[index])
         }
         item {
-            Text("拆分字段规则", style = MaterialTheme.typography.titleMedium)
+            Text("组合词规则", style = MaterialTheme.typography.titleMedium)
         }
         item {
             SplitCard(splitRule)
         }
         item {
-            Text("本人互转（自动语义，个人口径排除）", style = MaterialTheme.typography.titleMedium)
+            Text("本人互转（不计消费）", style = MaterialTheme.typography.titleMedium)
         }
         items(selfTransferRules.size) { index ->
             RuleCard(selfTransferRules[index], highlighted = selfTransferRules[index].ruleId == highlightRuleId)
@@ -161,7 +161,7 @@ private fun RuleCard(spec: CapitalRuleSpec, highlighted: Boolean) {
             Text("个人消费：${spec.personalExpenseEffect}", style = MaterialTheme.typography.bodySmall)
             Text("现金流：${spec.cashFlowEffect}", style = MaterialTheme.typography.bodySmall)
             Text(
-                if (spec.overrideable) "可以被用户覆盖：是" else "可以被用户覆盖：否",
+                if (spec.overrideable) "支持手动修改：是" else "支持手动修改：否",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

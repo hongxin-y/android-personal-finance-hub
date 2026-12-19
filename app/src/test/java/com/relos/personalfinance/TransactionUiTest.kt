@@ -317,7 +317,7 @@ class TransactionUiTest {
             assertEquals(SelfTransferDecision.NOT_SELF, selected)
             edit = event.copy(selfTransferDecision = "NOT_SELF")
         }
-        compose.onNodeWithText("恢复自动提示").performClick()
+        compose.onNodeWithText("恢复自动识别").performClick()
         compose.runOnIdle { assertEquals(null, selected) }
     }
 

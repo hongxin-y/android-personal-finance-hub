@@ -25,7 +25,7 @@ enum class StatisticsRange(val label: String) {
 enum class StatisticsHeatmapMetric(val label: String) {
     COUNT("笔数"),
     AMOUNT("金额"),
-    NET_INCOME("净收入（收入−支出）"),
+    NET_INCOME("净收支"),
     INCOME("收入"),
     EXPENSE("支出"),
 }

@@ -64,7 +64,7 @@ class V22VisibilityUiTest {
         // 收起状态：三态 chip 不在树上，但入口本身可见，并且带着「已隐藏 2」。
         compose.onNodeWithTag("view-hidden-only").assertDoesNotExist()
         compose.onNodeWithTag("view-hidden-rules-toggle").assertIsDisplayed()
-        compose.onNodeWithText("列表可见性（已隐藏 2）", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("隐藏与过滤（已隐藏 2）", substring = true).assertIsDisplayed()
 
         compose.onNodeWithTag("view-hidden-rules-toggle").performClick()
         compose.onNodeWithTag("view-hidden-only").assertIsDisplayed()

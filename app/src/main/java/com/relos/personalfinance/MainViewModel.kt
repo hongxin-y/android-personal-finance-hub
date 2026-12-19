@@ -134,7 +134,7 @@ enum class FinanceTab(val label: String) {
     STATISTICS("统计"),
     ORGANIZE("整理"),
     IMPORT("导入"),
-    HISTORY("记录"),
+    HISTORY("历史"),
 
     /**
      * v0.13.18：设置独立成 Tab。

@@ -64,7 +64,7 @@ class V24OrganizeNavigationTest {
         compose.onNodeWithTag("organize-mode:SAME_TRANSACTION").assertIsDisplayed()
         compose.onNodeWithTag("organize-mode:REFUND").assertIsDisplayed()
         compose.onNodeWithTag("organize-mode:RULES").assertIsDisplayed()
-        compose.onNodeWithText("跨源匹配").assertIsDisplayed()
+        compose.onNodeWithText("同笔去重").assertIsDisplayed()
         compose.onNodeWithText("跨商户匹配").assertDoesNotExist()
         // 默认落在跨源匹配页。
         compose.onNodeWithTag("same-transaction-review").assertIsDisplayed()

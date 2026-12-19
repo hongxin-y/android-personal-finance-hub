@@ -66,7 +66,7 @@ internal fun MerchantConfigScreen(
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LedgerHeader("商户配置") {
+                    LedgerHeader("合并同名商户") {
                         TextButton(onClick = onClose) { Text("返回统计") }
                     }
                     LedgerPair(minimumStart = 120.dp, centered = true, start = {
@@ -187,7 +187,7 @@ internal fun MerchantConfigScreen(
                                     PButtonSecondary(
                                         onClick = { pendingSuggestion = suggestion },
                                         modifier = Modifier.testTag("merchant-merge-suggestion"),
-                                    ) { Text("查看并确认") }
+                                    ) { Text("预览合并") }
                                     TextButton(onClick = { ignoredSuggestions = ignoredSuggestions + suggestionKey }) { Text("不合并") }
                                 }
                             } else {

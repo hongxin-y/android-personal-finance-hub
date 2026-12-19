@@ -571,7 +571,7 @@ internal fun TransactionsScreen(
         if (moreFiltersOpen) {
             ProtoSheet(
                 scope = ProtoSheetScope(onDismiss = { moreFiltersOpen = false }),
-                title = { Text("更多筛选", style = MaterialTheme.typography.titleLarge) },
+                title = { Text("分类与排序", style = MaterialTheme.typography.titleLarge) },
                 foot = {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         PButtonQuiet(
@@ -579,7 +579,7 @@ internal fun TransactionsScreen(
                                 onFilters(filters.copy(categoryId = null, dateFrom = null, dateTo = null, sort = TransactionSort.TIME_DESC))
                             },
                             modifier = Modifier.weight(1f),
-                        ) { Text("重置更多条件") }
+                        ) { Text("重置条件") }
                         PButtonPrimary(
                             onClick = { moreFiltersOpen = false },
                             modifier = Modifier.weight(1f),
@@ -619,34 +619,28 @@ internal fun TransactionsScreen(
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = LedgerGutter).padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            val activeFilterCount = listOfNotNull(
-                filters.providerId,
-                filters.categoryId,
-                filters.month,
-                filters.dateFrom,
-                filters.dateTo,
-                filters.merchant,
-                filters.direction,
-            ).size + (if (filters.selfTransferOnly) 1 else 0) +
+            // 徽标只统计「分类与排序」抽屉内实际可调的条件（分类、排序、日期范围），
+            // 避免主栏选了月份却让「分类与排序 · 1」亮起但点进去空空如也。
+            val sheetFilterCount = (if (filters.categoryId != null) 1 else 0) +
                 (if (filters.sort != TransactionSort.TIME_DESC) 1 else 0) +
-                (if (filters.search.isNotBlank()) 1 else 0)
+                (if (filters.dateFrom != null || filters.dateTo != null) 1 else 0)
             val hasFilters = filters != TransactionFilters()
             val hasCustomRules = !displayedOptions.isDefault
             val clearAllLabel = when {
-                hasFilters && hasCustomRules -> "清除全部"
-                hasCustomRules -> "恢复显示规则"
-                else -> "清除筛选"
+                hasFilters -> "重置筛选"
+                hasCustomRules -> "恢复默认显示"
+                else -> "重置筛选"
             }
             LedgerPair(minimumStart = 76.dp, centered = true, alignEndWhenStacked = false,
                 start = { Text("交易明细", style = MaterialTheme.typography.titleMedium) },
                 end = {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            "显示规则",
+                            if (hasCustomRules) "显示选项 · 已调" else "显示选项",
                             Modifier
                                 .clip(MaterialTheme.shapes.small)
                                 .semantics {
-                                    contentDescription = "展开交易显示规则"
+                                    contentDescription = "展开交易显示选项"
                                     stateDescription = "${displayedOptions.selfTransfer.shortLabel}，退款${displayedOptions.refund.shortLabel}，${displayedOptions.validity.shortLabel}"
                                 }
                                 .clickable(role = Role.Button, onClick = { displayRulesOpen = true })
@@ -655,7 +649,7 @@ internal fun TransactionsScreen(
                             color = MaterialTheme.colorScheme.primary,
                         )
                         Text(
-                            if (activeFilterCount > 0) "更多筛选 · $activeFilterCount" else "更多筛选",
+                            if (sheetFilterCount > 0) "分类与排序 · $sheetFilterCount" else "分类与排序",
                             Modifier
                                 .clip(MaterialTheme.shapes.small)
                                 .testTag("transaction-more-filters")
@@ -670,7 +664,7 @@ internal fun TransactionsScreen(
                                 Modifier
                                     .clip(MaterialTheme.shapes.small)
                                     .testTag("clear-all-filters")
-                                    .semantics { contentDescription = "清除全部筛选及显示规则" }
+                                    .semantics { contentDescription = "重置全部筛选和显示选项" }
                                     .clickable(role = Role.Button) {
                                         beforeSearch = null
                                         searchOpen = false
@@ -704,7 +698,7 @@ internal fun TransactionsScreen(
         if (displayRulesOpen) {
             ProtoSheet(
                 scope = ProtoSheetScope(onDismiss = { displayRulesOpen = false }),
-                title = { Text("交易显示规则", style = MaterialTheme.typography.titleLarge) },
+                title = { Text("明细显示选项", style = MaterialTheme.typography.titleLarge) },
                 foot = {
                     PButtonPrimary(onClick = { displayRulesOpen = false }, modifier = Modifier.fillMaxWidth()) {
                         Text("完成")
@@ -735,12 +729,12 @@ internal fun TransactionsScreen(
                 val hasLedgerRows = feed.months.isNotEmpty() || feed.allMatchingCount > 0 || feed.events.isNotEmpty()
                 val title = when {
                     !hasLedgerRows -> "还没有账单"
-                    hiddenByDisplayRule > 0 -> "当前显示规则下没有交易"
+                    hiddenByDisplayRule > 0 -> "当前显示选项下没有交易"
                     else -> "没有找到符合条件的交易"
                 }
                 val explanation = when {
                     !hasLedgerRows -> "导入微信、支付宝或银行账单，查看商户和分类。"
-                    hiddenByDisplayRule > 0 -> "当前筛选匹配的交易已被显示规则隐藏。"
+                    hiddenByDisplayRule > 0 -> "当前筛选匹配的交易已被显示选项隐藏。"
                     else -> "试试其他月份、分类，或换一个搜索词。"
                 }
                 Text(title, style = MaterialTheme.typography.titleMedium)
@@ -766,9 +760,9 @@ internal fun TransactionsScreen(
                     Text(
                         when {
                             !hasLedgerRows -> "导入第一份账单"
-                            hiddenByDisplayRule > 0 -> "调整显示规则"
-                            !displayedOptions.isDefault -> "清除全部筛选和显示规则"
-                            else -> "清除筛选"
+                            hiddenByDisplayRule > 0 -> "调整显示选项"
+                            !displayedOptions.isDefault -> "重置筛选与显示"
+                            else -> "重置筛选"
                         },
                     )
                 }
@@ -1002,18 +996,18 @@ internal fun VisibilityRulesRow(
         }
         RuleOptionGroup("退款") {
             RuleSegment(
-                label = "原始行",
+                label = "逐笔显示",
                 selected = options.refund == RefundVisibility.RAW_ALL,
                 testTag = "view-refund-raw",
                 onClick = { onRefund(RefundVisibility.RAW_ALL) },
             )
             RuleSegment(
-                label = "净额折叠",
+                label = "合并净额",
                 selected = options.refund == RefundVisibility.NET_FOLD,
                 testTag = "view-refund-net",
                 contentDescription = "统计按净额折叠退款",
                 toggle = true,
-                // 同「排除」：单选语义，再点保持选中，要放开请点「原始行」。
+                // 同「排除」：单选语义，再点保持选中，要放开请点「逐笔显示」。
                 onClick = { onRefund(RefundVisibility.NET_FOLD) },
             )
             RuleSegment(
@@ -1072,23 +1066,23 @@ internal fun VisibilityRulesRow(
                 modifier = Modifier.testTag("view-hidden-rules-toggle"),
             ) {
                 Text(
-                    text = "列表可见性" + (if (hiddenSummary.isEmpty()) "" else "（$hiddenSummary）"),
+                    text = "隐藏与过滤" + (if (hiddenSummary.isEmpty()) "" else "（$hiddenSummary）"),
                     style = MaterialTheme.typography.labelMedium,
                 )
                 LedgerChevron(hiddenRulesOpen)
             }
             AnimatedVisibility(visible = hiddenRulesOpen) {
                 Column {
-                    RuleOptionGroup("隐藏交易") {
+                    RuleOptionGroup("已隐藏项") {
                         RuleSegment(
-                            label = "全部",
+                            label = "显示",
                             selected = options.hidden == HiddenVisibility.SHOW_ALL,
                             testTag = "view-hidden-all",
                             contentDescription = "显示全部交易，包括已隐藏的",
                             onClick = { onHidden(HiddenVisibility.SHOW_ALL) },
                         )
                         RuleSegment(
-                            label = if (hiddenCount > 0) "排除 $hiddenCount" else "排除",
+                            label = if (hiddenCount > 0) "不显示 $hiddenCount" else "不显示",
                             selected = options.hidden == HiddenVisibility.HIDE_HIDDEN,
                             testTag = "view-hidden-hide",
                             contentDescription = "默认：不显示已隐藏的交易（不影响统计金额）",
@@ -1096,7 +1090,7 @@ internal fun VisibilityRulesRow(
                             onClick = { onHidden(HiddenVisibility.HIDE_HIDDEN) },
                         )
                         RuleSegment(
-                            label = "仅隐藏",
+                            label = "仅看",
                             selected = options.hidden == HiddenVisibility.ONLY_HIDDEN,
                             testTag = "view-hidden-only",
                             contentDescription = "只看已隐藏的交易，便于找回并恢复显示",
@@ -1105,9 +1099,9 @@ internal fun VisibilityRulesRow(
                     }
                     if (onHideNonContributing != null) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("非收支", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("非消费项", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             RuleChip(
-                                label = "隐藏不计入个人收支的交易",
+                                label = "隐藏不计收支项",
                                 selected = options.hideNonContributing,
                                 testTag = "view-non-contributing-toggle",
                                 contentDescription = "按当前统计口径隐藏不计入个人收支的交易（如信用还款、本金搬运）",
@@ -1604,7 +1598,7 @@ internal fun TransactionDetailsSheet(
             alignEndWhenStacked = false,
             start = {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("有效性", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("是否有效", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         when (event.validityDecision) {
                             InvalidTransactionDecision.INVALID.name -> "已标为无效 · 不计入收支"
@@ -1633,7 +1627,7 @@ internal fun TransactionDetailsSheet(
                             onClick = onClearInvalid,
                             contentPadding = PaddingValues(horizontal = 6.dp),
                             modifier = Modifier.testTag("detail-clear-invalid"),
-                        ) { Text("恢复自动") }
+                        ) { Text("按账单判断") }
                     }
                 }
             },
@@ -1645,7 +1639,7 @@ internal fun TransactionDetailsSheet(
                 alignEndWhenStacked = false,
                 start = {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("列表可见性", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("列表显示", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
                             if (isHidden) "已隐藏 · 账单列表默认不显示" else "正常显示",
                             style = MaterialTheme.typography.bodyMedium,
@@ -1708,7 +1702,7 @@ internal fun TransactionDetailsSheet(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PButtonSecondary(onClick = onEditSelfTransfer, modifier = Modifier.fillMaxWidth()) { Text("标记本人互转") }
                 if (!hasTopReconcileLink) {
-                    PButtonSecondary(onClick = onReconcile, modifier = Modifier.fillMaxWidth()) { Text("交易整理 · 跨来源与退款") }
+                    PButtonSecondary(onClick = onReconcile, modifier = Modifier.fillMaxWidth()) { Text("关联退款 / 合并同笔") }
                 }
                 if (onMerchantFilter != null && event.merchant.isNotBlank()) {
                     PButtonSecondary(
@@ -1787,7 +1781,7 @@ private fun RuleDiagnosisSection(
         modifier = Modifier.fillMaxWidth().testTag("detail-rule-diagnosis-toggle"),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(if (open) "收起规则命中诊断" else "规则命中诊断")
+            Text(if (open) "收起计入原因" else "查看计入原因")
             LedgerIcon(if (open) LedgerGlyph.Up else LedgerGlyph.Down, MaterialTheme.colorScheme.primary, Modifier.size(16.dp))
         }
     }
@@ -2438,7 +2432,7 @@ internal fun TransactionSplitSheet(
                 },
                 end = {
                     TextButton(onClick = ::requestDismiss, shape = RoundedCornerShape(12.dp)) {
-                        Text("放弃", color = MaterialTheme.colorScheme.primary)
+                        Text("取消", color = MaterialTheme.colorScheme.primary)
                     }
                 },
             )

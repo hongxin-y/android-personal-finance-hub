@@ -160,7 +160,7 @@ internal fun RefundReviewScreen(
                         enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null,
                         modifier = Modifier.fillMaxWidth().testTag("refund-auto-match"),
                     ) {
-                        Text(if (feed.autoMatching) "正在匹配并清理…" else "自动匹配退款并清理无效订单")
+                        Text(if (feed.autoMatching) "正在匹配…" else "匹配退款并标记无效")
                     }
                 }
             }
@@ -293,7 +293,7 @@ internal fun RefundReviewScreen(
                         enabled = !feed.loading && !feed.autoMatching && feed.busyKey == null && !feed.detectingInvalid,
                         modifier = Modifier.testTag("invalid-detect"),
                     ) {
-                        Text(if (feed.detectingInvalid) "正在识别…" else "仅重新识别无效交易（不重新匹配退款）")
+                        Text(if (feed.detectingInvalid) "正在识别…" else "重新识别无效交易")
                     }
                     LedgerSectionTitle("规则与关联维护")
                     MatchRecoveryActions(

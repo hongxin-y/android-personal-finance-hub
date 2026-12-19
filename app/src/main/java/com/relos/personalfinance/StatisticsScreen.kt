@@ -105,8 +105,8 @@ internal fun dominantStatisticsCurrency(snapshot: StatisticsSnapshot): String? =
         ?.currency
 
 private enum class StatisticsChartSortMode(val label: String) {
-    ABSOLUTE("绝对值"),
-    SIGNED("相对值"),
+    ABSOLUTE("不看正负"),
+    SIGNED("区分正负"),
 }
 
 private enum class StatisticsChartSortOrder(val label: String) {
@@ -154,6 +154,12 @@ internal fun StatisticsScreen(
     val filters = feed.filters
     var merchantInput by rememberSaveable(filters.merchant) { mutableStateOf(filters.merchant) }
     var groupMode by rememberSaveable { mutableStateOf(StatisticsGroupMode.CATEGORY) }
+    // 提升到统计页顶层并用 rememberSaveable 保存，从分类/商户下钻到交易明细再返回，
+    // 或在 LazyColumn 滚动回收后，净收入/排序/展开状态都不会重置回默认支出。
+    var chartMetric by rememberSaveable { mutableStateOf(StatisticsChartMetric.EXPENSE) }
+    var chartSortMode by rememberSaveable { mutableStateOf(StatisticsChartSortMode.ABSOLUTE) }
+    var chartSortOrder by rememberSaveable { mutableStateOf(StatisticsChartSortOrder.DESCENDING) }
+    var showAllGroups by rememberSaveable { mutableStateOf(false) }
     val statisticsListState = listState ?: rememberLazyListState()
     val statisticsScrollScope = rememberCoroutineScope()
 
@@ -169,7 +175,7 @@ internal fun StatisticsScreen(
                     onClick = { statisticsScrollScope.launch { statisticsListState.animateScrollToItem(4) } },
                     modifier = Modifier.testTag("statistics-jump-heatmap"),
                 ) { Text("热力图") }
-                TextButton(onClick = onOpenMerchantConfig) { Text("商户配置") }
+                TextButton(onClick = onOpenMerchantConfig) { Text("合并商户") }
             }
         }
         item {
@@ -252,7 +258,21 @@ internal fun StatisticsScreen(
             GroupChartCard(
                 snapshot = snapshot,
                 mode = if (filters.merchant.isNotBlank()) StatisticsGroupMode.MERCHANT else groupMode,
-                onMode = { groupMode = it },
+                onMode = {
+                    groupMode = it
+                    showAllGroups = false
+                },
+                metric = chartMetric,
+                onMetric = {
+                    chartMetric = it
+                    showAllGroups = false
+                },
+                sortMode = chartSortMode,
+                onSortMode = { chartSortMode = it },
+                sortOrder = chartSortOrder,
+                onSortOrder = { chartSortOrder = it },
+                showAllGroups = showAllGroups,
+                onShowAllGroups = { showAllGroups = it },
                 onOpenMerchant = onOpenMerchant,
                 onOpenCategory = onOpenCategory,
                 currencyMode = filters.mode,
@@ -453,7 +473,7 @@ private fun FilterCard(
                         onClick = onReset,
                         enabled = filters.activeCount() > 0,
                         contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) { Text("清除基本筛选") }
+                    ) { Text("重置筛选") }
                 }
             }
             val advancedFilters = listOfNotNull(
@@ -464,7 +484,7 @@ private fun FilterCard(
             ).size
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (advancedFilters == 0) "更多筛选与显示规则"
+                    if (advancedFilters == 0) "更多筛选与显示"
                     else "更多筛选（已用 $advancedFilters 项）",
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
@@ -537,7 +557,7 @@ private fun FilterCard(
             ) { Text(if (merchantInput.isBlank()) "应用商户筛选" else "应用商户：${merchantInput.trim()}") }
             // 审计 S-03：与账单页同一套「交易显示规则」，互转/退款各一行三选一，
             // 不再用「排除本人互转」单个开关表达三种语义（P0-01 / P0-02）。
-            Text("交易显示规则", style = MaterialTheme.typography.titleSmall)
+            Text("显示选项", style = MaterialTheme.typography.titleSmall)
             VisibilityRulesRow(
                 options = viewOptions,
                 onSelfTransfer = { onViewOptions(viewOptions.withSelfTransfer(it)) },
@@ -546,7 +566,7 @@ private fun FilterCard(
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                "统计口径与交易显示规则各自独立：显示规则决定哪些记录进入统计，口径决定这些记录怎么加总。",
+                "显示选项决定哪些记录参与统计；统计方式决定按个人消费收支还是全部资金流水汇总。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -763,7 +783,7 @@ private fun CurrencyTotalsCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
-                        TextButton(onClick = onFxClear) { Text("取消折算，恢复原币金额") }
+                        TextButton(onClick = onFxClear) { Text("恢复原币显示") }
                     }
                 }
             }
@@ -1057,6 +1077,14 @@ private fun GroupChartCard(
     snapshot: StatisticsSnapshot,
     mode: StatisticsGroupMode,
     onMode: (StatisticsGroupMode) -> Unit,
+    metric: StatisticsChartMetric,
+    onMetric: (StatisticsChartMetric) -> Unit,
+    sortMode: StatisticsChartSortMode,
+    onSortMode: (StatisticsChartSortMode) -> Unit,
+    sortOrder: StatisticsChartSortOrder,
+    onSortOrder: (StatisticsChartSortOrder) -> Unit,
+    showAllGroups: Boolean,
+    onShowAllGroups: (Boolean) -> Unit,
     onOpenMerchant: (String) -> Unit,
     onOpenCategory: (String) -> Unit,
     currencyMode: SummaryMode,
@@ -1065,10 +1093,6 @@ private fun GroupChartCard(
     fxLoading: Boolean = false,
     fxError: String? = null,
 ) {
-    var metric by remember { mutableStateOf(StatisticsChartMetric.EXPENSE) }
-    var sortMode by rememberSaveable(mode, metric) { mutableStateOf(StatisticsChartSortMode.ABSOLUTE) }
-    var sortOrder by rememberSaveable(mode, metric, sortMode) { mutableStateOf(StatisticsChartSortOrder.DESCENDING) }
-    var showAllGroups by rememberSaveable(mode, metric) { mutableStateOf(false) }
     val groups: List<StatisticsGroup> =
         when (mode) {
             StatisticsGroupMode.CATEGORY -> snapshot.categories
@@ -1082,7 +1106,7 @@ private fun GroupChartCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("分类 / 商户汇总", style = MaterialTheme.typography.titleMedium)
+            Text("收支分布", style = MaterialTheme.typography.titleMedium)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("维度", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 StatisticsGroupMode.entries.forEach { item ->
@@ -1099,7 +1123,7 @@ private fun GroupChartCard(
                 StatisticsChartMetric.entries.forEach { item ->
                     ProtoChip(
                         selected = metric == item,
-                        onClick = { metric = item },
+                        onClick = { onMetric(item) },
                         label = { Text(item.label, style = MaterialTheme.typography.labelMedium) },
                         modifier = Modifier.testTag("statistics-chart-${item.name}"),
                     )
@@ -1110,7 +1134,7 @@ private fun GroupChartCard(
                 StatisticsChartSortMode.entries.forEach { item ->
                     ProtoChip(
                         selected = sortMode == item,
-                        onClick = { sortMode = item },
+                        onClick = { onSortMode(item) },
                         label = { Text(item.label, style = MaterialTheme.typography.labelMedium) },
                         modifier = Modifier.testTag("statistics-chart-sort-mode-${item.name}"),
                     )
@@ -1121,7 +1145,7 @@ private fun GroupChartCard(
                 StatisticsChartSortOrder.entries.forEach { item ->
                     ProtoChip(
                         selected = sortOrder == item,
-                        onClick = { sortOrder = item },
+                        onClick = { onSortOrder(item) },
                         label = { Text(if (item == StatisticsChartSortOrder.ASCENDING) "升序 ↑" else "降序 ↓", style = MaterialTheme.typography.labelMedium) },
                         modifier = Modifier.testTag("statistics-chart-sort-order-${item.name}"),
                     )
@@ -1224,7 +1248,7 @@ private fun GroupChartCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     TextButton(
-                        onClick = { showAllGroups = !showAllGroups },
+                        onClick = { onShowAllGroups(!showAllGroups) },
                         contentPadding = PaddingValues(horizontal = 6.dp),
                         modifier = Modifier.testTag("statistics-show-all-groups"),
                     ) {

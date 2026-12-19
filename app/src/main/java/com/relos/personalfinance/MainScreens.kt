@@ -234,7 +234,7 @@ internal fun HistoryTab(
                         LedgerSectionTitle("删除范围")
                         Text("仅删除记录会保留交易和文件。删除账单会一并移除关联交易，解除退款和同账关系，无法撤销。",
                             style = MaterialTheme.typography.bodySmall)
-                        Text("共享文件会保留。需要恢复时，请在删除前备份 source_documents 目录。",
+                        Text("共享文件会保留。需要恢复时，请在删除前保留原始账单文件备份。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         PButtonDanger(
                             onClick = { onDeleteAttempt(attempt.attemptId) },

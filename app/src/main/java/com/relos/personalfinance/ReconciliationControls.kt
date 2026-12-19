@@ -68,7 +68,7 @@ internal fun ReconciliationSheet(
     var selected by remember(state.anchor.eventId, state.kind, state.search, state.links) { mutableStateOf<LinkCandidate?>(null) }
     ProtoSheet(
         scope = ProtoSheetScope(onDismiss = { if (!state.busy) onDismiss() }),
-        title = { Text("交易整理", style = MaterialTheme.typography.titleLarge) },
+        title = { Text("关联退款 / 合并同笔", style = MaterialTheme.typography.titleLarge) },
         // 审计 R-08：手动对账的决定放在固定底部操作区，不随长列表滚动，窄屏也始终可点。
         foot = {
             val candidate = selected
@@ -151,7 +151,7 @@ internal fun ReconciliationSheet(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ProtoChip(selected = state.kind == LinkKind.REFUND, onClick = { if (!state.busy) onKind(LinkKind.REFUND) }, label = { Text("匹配退款") }, enabled = !state.busy)
-                ProtoChip(selected = state.kind == LinkKind.SAME_TRANSACTION, onClick = { if (!state.busy) onKind(LinkKind.SAME_TRANSACTION) }, label = { Text("跨商户匹配") }, enabled = !state.busy)
+                ProtoChip(selected = state.kind == LinkKind.SAME_TRANSACTION, onClick = { if (!state.busy) onKind(LinkKind.SAME_TRANSACTION) }, label = { Text("合并跨源同笔") }, enabled = !state.busy)
             }
             Text(
                 if (state.kind == LinkKind.REFUND) "把退款与原消费关联。支持部分或多次退款，净支出归原消费月份，退款不再计为收入。"
@@ -272,7 +272,7 @@ internal fun OriginalTransactionContent(event: EventWithProvenance) {
     if (event.note.isNotBlank()) Text(event.note, style = MaterialTheme.typography.bodySmall)
     var evidence by remember(event.eventId) { mutableStateOf(false) }
     if (!event.nativeId.isNullOrBlank() || !event.fileName.isNullOrBlank()) {
-        TextButton(onClick = { evidence = !evidence }) { Text(if (evidence) "收起凭证信息" else "查看凭证信息") }
+        TextButton(onClick = { evidence = !evidence }) { Text(if (evidence) "收起详情" else "查看订单号与来源") }
         if (evidence) {
             event.nativeId?.takeIf { it.isNotBlank() }?.let { Text("订单号：$it", style = MaterialTheme.typography.labelSmall) }
             event.fileName?.takeIf { it.isNotBlank() }?.let { Text("账单：$it", style = MaterialTheme.typography.labelSmall) }

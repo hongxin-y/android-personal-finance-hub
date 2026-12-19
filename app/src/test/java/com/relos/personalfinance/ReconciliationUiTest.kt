@@ -120,14 +120,14 @@ class ReconciliationUiTest {
         compose.onNodeWithText("支付宝*招商银行").assertIsDisplayed()
         compose.onNodeWithTag("same-transaction-review")
             .performScrollToNode(hasTestTag("same-pending:wallet-3/bank-4"))
-        compose.onNodeWithText("待匹配 · 候选唯一（1 组）").assertExists()
+        compose.onNodeWithText("可确认配对（1 组）").assertExists()
         compose.onNodeWithTag("same-transaction-review")
             .performScrollToNode(hasTestTag("same-ambiguous:wallet-2"))
         compose.onNodeWithText("未匹配 · 候选不唯一").assertIsDisplayed()
         compose.onNodeWithText("有 2 笔招商银行流水同时满足来源、币种、金额、时间和支付语义，无法唯一确定").assertIsDisplayed()
         // 未匹配（无招行候选）单独一列：逐笔列出 + 总数说明。
         compose.onNodeWithTag("same-transaction-review").performScrollToNode(hasTestTag("same-unmatched:wallet-9"))
-        compose.onNodeWithText("未匹配 · 无招行候选（3 笔）").assertIsDisplayed()
+        compose.onNodeWithText("暂无招行对应（3 笔）").assertIsDisplayed()
         compose.onNodeWithText("未匹配 · 无招行候选").assertExists()
         compose.onNodeWithTag("same-transaction-review").performScrollToNode(hasTestTag("same-unmatched-count"))
         compose.onNodeWithText("另有 2 笔未匹配钱包记录未在此列出。").assertIsDisplayed()
@@ -233,7 +233,7 @@ class ReconciliationUiTest {
             )
         } }
         compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-auto-match"))
-        compose.onNodeWithText("自动匹配退款并清理无效订单").assertIsDisplayed()
+        compose.onNodeWithText("匹配退款并标记无效").assertIsDisplayed()
         compose.onNodeWithTag("refund-auto-match").performClick()
         compose.runOnIdle { assertEquals(1, autoMatchClicks) }
         compose.onNodeWithTag("refund-suggestions").performScrollToNode(hasTestTag("refund-matched:link-1"))

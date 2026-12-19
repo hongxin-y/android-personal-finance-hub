@@ -78,7 +78,7 @@ internal fun MaintenanceSheet(
                     onClick = onRun,
                     enabled = !state.enrichmentBusy,
                     modifier = Modifier.fillMaxWidth().testTag("maintenance-run"),
-                ) { Text(if (state.enrichmentBusy) "正在检查…" else "立即检查并补全") }
+                ) { Text(if (state.enrichmentBusy) "正在检查…" else "补全说明并修复日期") }
             }
         },
     ) {
@@ -189,12 +189,12 @@ private fun ReanalysisSection(
             onClick = onPreview,
             enabled = !busy,
             modifier = Modifier.weight(1f).testTag("reanalysis-preview"),
-        ) { Text(if (busy) "正在扫描…" else "生成预览") }
+        ) { Text(if (busy) "正在扫描…" else "扫描并预览") }
         PButtonSecondary(
             onClick = onDismissPlan,
             enabled = !busy && plan != null,
             modifier = Modifier.weight(1f).testTag("reanalysis-dismiss"),
-        ) { Text("放弃预览") }
+        ) { Text("关闭预览") }
     }
     if (plan == null) {
         PButtonPrimary(
@@ -287,7 +287,7 @@ private fun ReanalysisPlanBody(
                     Text("全选可处理项")
                 }
                 PButtonSecondary(onClick = onClear, modifier = Modifier.testTag("reanalysis-clear")) {
-                    Text("清空勾选")
+                    Text("取消全选")
                 }
             }
             val applicable = plan.applicable
@@ -344,7 +344,7 @@ private fun ReanalysisPlanBody(
 private fun changeKindLabel(kind: String): String = when (kind) {
     "MARK_INVALID" -> "标为无效（不计入收支）"
     "RESTORE_VALID" -> "恢复有效（重新计入收支）"
-    "DUPLICATE_SOURCE_CANDIDATE" -> "重复来源（保留一条贡献）"
+    "DUPLICATE_SOURCE_CANDIDATE" -> "重复账单（仅保留一条）"
     "SELF_TRANSFER_TO_NOT_SELF" -> "本人互转改回「不是互转」"
     "SELF_TRANSFER" -> "本人互转（不计入个人收支）"
     "RECONCILE_REFUND_LINKS" -> "重新核对退款抵扣关联"

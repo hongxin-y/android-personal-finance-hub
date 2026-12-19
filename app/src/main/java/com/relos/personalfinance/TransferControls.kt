@@ -242,7 +242,7 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean,
                         )
                     }
                     Text(
-                        "统计口径",
+                        "统计说明",
                         Modifier
                             .clip(MaterialTheme.shapes.small)
                             .testTag("summary-scope-link")
@@ -257,7 +257,7 @@ internal fun FlowSummaryCard(summary: TransactionSummary?, loading: Boolean,
         }
     }
     if (showScope) AlertDialog(
-        onDismissRequest = { showScope = false }, title = { Text("统计口径") },
+        onDismissRequest = { showScope = false }, title = { Text("统计说明") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("$scopeLabel。各币种分别统计，列表金额和参与笔数使用同一显示规则。")
@@ -450,7 +450,7 @@ internal fun SelfTransferSheet(
                         onClick = { choose(SelfTransferDecision.NOT_SELF) },
                         modifier = Modifier.weight(1f),
                     ) { Text(if (event.selfTransferDecision == "NOT_SELF") "已确认非本人 ✓" else "不是本人互转") }
-                    PButtonQuiet(onClick = { choose(null) }, modifier = Modifier.weight(1f)) { Text("恢复自动提示") }
+                    PButtonQuiet(onClick = { choose(null) }, modifier = Modifier.weight(1f)) { Text("恢复自动识别") }
                 }
             }
         },

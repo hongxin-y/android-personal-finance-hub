@@ -43,7 +43,7 @@ internal fun ReconciliationRuleConfigScreen(
         verticalArrangement = Arrangement.spacedBy(LedgerSectionGap),
     ) {
         item {
-            LedgerHeader("对账规则") {
+            LedgerHeader("去重与退款规则") {
                 TextButton(onClick = onClose) { Text("完成") }
             }
             Text(

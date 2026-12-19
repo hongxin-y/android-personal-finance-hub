@@ -118,7 +118,7 @@ internal fun EmailAccountsCard(
         }
         if (accounts.any { it.verificationStatus == EmailVerificationStatus.VERIFIED.name }) {
             PButtonSecondary(onClick = onSyncNow, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text("检查所有已验证邮箱")
+                Text("立即拉取账单邮件")
             }
         }
     }
@@ -178,17 +178,17 @@ private fun EmailAccountRow(
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        if (account.enabled) "自动监控已开启" else "自动监控已暂停",
+                        if (account.enabled) "自动拉取已开启" else "自动拉取已暂停",
                         style = MaterialTheme.typography.labelLarge,
                         color = if (account.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        if (account.enabled) "收到附件自动检查；点击此处暂停" else "暂不读取；点击此处开启",
+                        if (account.enabled) "定期自动读取账单邮件；点击此处暂停" else "暂不自动读取；点击此处开启",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        "最近：${formatEmailSyncTime(account.lastSyncAtEpochMs)} · 约 6 小时一次",
+                        "最近同步：${formatEmailSyncTime(account.lastSyncAtEpochMs)} · 约 6 小时一次",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -212,8 +212,8 @@ private fun EmailAccountRow(
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("确认验证码") }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onCheckVerification, enabled = !busy, modifier = Modifier.weight(1f)) { Text("自动检查") }
-                TextButton(onClick = onResendVerification, enabled = !busy, modifier = Modifier.weight(1f)) { Text("重新发送") }
+                TextButton(onClick = onCheckVerification, enabled = !busy, modifier = Modifier.weight(1f)) { Text("自动读取验证码") }
+                TextButton(onClick = onResendVerification, enabled = !busy, modifier = Modifier.weight(1f)) { Text("重发验证邮件") }
             }
         }
         Row(
@@ -311,7 +311,7 @@ internal fun EmailAccountEditorDialog(
                         smtpStartTls = preset.smtpStartTls
                     },
                     enabled = email.contains("@"),
-                ) { Text("按邮箱域名填充服务器") }
+                ) { Text("自动填写服务器") }
                 if (email.contains("@") && (imapHost.isBlank() || smtpHost.isBlank())) {
                     Text(
                         "尚未填写 IMAP / SMTP 服务器：可点上方「按邮箱域名填充服务器」或展开下方自定义设置。",
@@ -367,7 +367,7 @@ internal fun EmailAccountEditorDialog(
     if (credentialInfoOpen) {
         AlertDialog(
             onDismissRequest = { credentialInfoOpen = false },
-            title = { Text("如何获取这个码") },
+            title = { Text("如何获取邮箱授权码") },
             text = {
                 Column(
                     Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),

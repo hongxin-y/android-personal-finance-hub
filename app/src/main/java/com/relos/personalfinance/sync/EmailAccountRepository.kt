@@ -261,7 +261,7 @@ class EmailAccountRepository(
                     ),
                 )
                 return@withContext Result.failure(
-                    IllegalStateException("本地缓存的压缩包已不存在，请先点击「检查所有已验证邮箱」重新拉取"),
+                    IllegalStateException("本地缓存的压缩包已不存在，请先点击「立即拉取账单邮件」重新拉取"),
                 )
             }
             val zipBytes = runCatching { cachedFile.readBytes() }.getOrElse {

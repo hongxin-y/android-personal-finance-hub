@@ -81,7 +81,7 @@ internal fun AutoRuleConfigScreen(
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                LedgerHeader("自动规则") {
+                LedgerHeader("收支与互转规则") {
                     TextButton(onClick = { requestClose() }) { Text("完成") }
                 }
                 Text("仅在本机匹配，不修改原始记录。右侧开关立即生效，展开编辑后需点「保存规则」才生效。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -106,10 +106,10 @@ internal fun AutoRuleConfigScreen(
                     undoAvailable = undoAvailable,
                     onUndo = onUndo,
                     onReset = { resetConfirm = true },
-                    resetLabel = "恢复新版规则",
+                    resetLabel = "重置为默认规则",
                 )
                 Text(
-                    "本次运行内可撤销最近 10 步，重启后失效。恢复新版规则会覆盖自定义规则。",
+                    "本次运行内可撤销最近 10 步，重启后失效。重置为默认规则会覆盖自定义规则。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -211,7 +211,7 @@ private fun RuleEditor(
     onDelete: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ProtoTextField(draft.pattern, { onDraft(draft.copy(pattern = it)) }, label = { Text("匹配内容 / 正则") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        ProtoTextField(draft.pattern, { onDraft(draft.copy(pattern = it)) }, label = { Text("关键词（支持正则）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         ProtoTextField(draft.description, { onDraft(draft.copy(description = it)) }, label = { Text("规则说明（可选）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             RuleDropdown(draft.field.label, AutoRuleField.entries.map { it.label }) { label -> onDraft(draft.copy(field = AutoRuleField.entries.first { it.label == label })) }

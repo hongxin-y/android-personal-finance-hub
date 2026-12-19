@@ -586,9 +586,9 @@ object RefundAutoMatchRules {
 
 /** 跨来源同笔的可审计自动规则。默认规则要求金额一致，并按时间距离最近且唯一选择。 */
 enum class SameTransactionAutoMatchRule(val label: String, val description: String) {
-    SOURCE_AMOUNT_NEAREST("来源 + 金额 + 就近", "钱包与招商银行角色、币种、金额、方向和支付语义均符合；候选按时间距离最近，最近距离并列时保留待核对"),
-    SOURCE_AMOUNT_NEAREST_STABLE("来源 + 金额 + 就近（并列按导入顺序）", "适用于招商银行只有记账日期的流水；全局按最近距离优先，并用文档与原始行号稳定分配并列候选，保证一笔招行流水只配一笔钱包记录"),
-    SOURCE_AMOUNT_TIME_UNIQUE("来源 + 金额 + 双向唯一", "钱包与招商银行角色、币种、金额、方向、时间和支付语义均符合，且双方候选都唯一"),
+    SOURCE_AMOUNT_NEAREST("同金额按时间就近匹配", "钱包与招商银行角色、币种、金额、方向和支付语义均符合；候选按时间距离最近，最近距离并列时保留待核对"),
+    SOURCE_AMOUNT_NEAREST_STABLE("同日同额按顺序配对", "适用于招商银行只有记账日期的流水；全局按最近距离优先，并用文档与原始行号稳定分配并列候选，保证一笔招行流水只配一笔钱包记录"),
+    SOURCE_AMOUNT_TIME_UNIQUE("严格唯一匹配", "钱包与招商银行角色、币种、金额、方向、时间和支付语义均符合，且双方候选都唯一"),
 }
 
 object SameTransactionAutoMatchRules {

@@ -1334,7 +1334,7 @@ private fun ImportTab(
             ) {
                 LedgerActionLabel(
                     LedgerGlyph.Files,
-                    if (bulk == null) "选择文件 · 可多选"
+                    if (bulk == null) "选择账单文件（可多选）"
                     else "继续添加账单文件（已选 ${bulk.total} 份）",
                 )
             }
@@ -1344,7 +1344,7 @@ private fun ImportTab(
             ) {
                 LedgerActionLabel(
                     LedgerGlyph.File,
-                    if (state.demoMode) "退出演示后可导入个人账单" else "选择单个账单文件",
+                    if (state.demoMode) "退出演示后可导入个人账单" else "单选文件（兼容模式）",
                 )
             }
             PButtonSecondary(
@@ -1383,7 +1383,7 @@ private fun ImportTab(
                     onClick = onOpenAlipay,
                     enabled = !state.busy && state.preview == null && !state.demoMode,
                     modifier = Modifier.fillMaxWidth().testTag("import-alipay-open-bill"),
-                ) { Text("打开支付宝并开具账单") }
+                ) { Text("支付宝导出指引") }
                 Text(
                     "导出格式：CSV / ZIP（含加密 CSV）。在支付宝内确认时间范围、邮箱和支付验证；邮件可由已验证邮箱自动导入。",
                     style = MaterialTheme.typography.bodySmall,
@@ -1396,7 +1396,7 @@ private fun ImportTab(
                     onClick = onOpenWechat,
                     enabled = !state.busy && state.preview == null && !state.demoMode,
                     modifier = Modifier.fillMaxWidth().testTag("import-wechat-open-bill"),
-                ) { Text("打开微信并申请账单") }
+                ) { Text("微信导出指引") }
                 Text(
                     "导出格式：CSV / XLSX / ZIP。在微信内完成时间范围、收件邮箱和身份验证；邮件到达后自动导入。",
                     style = MaterialTheme.typography.bodySmall,
@@ -1409,12 +1409,12 @@ private fun ImportTab(
                     onClick = { onOpenCmb(CmbExportKind.STATEMENT) },
                     enabled = !state.busy && state.preview == null && !state.demoMode,
                     modifier = Modifier.fillMaxWidth().testTag("import-cmb-open-statement"),
-                ) { Text("打开招商银行并查看交易明细") }
+                ) { Text("招行流水导出指引") }
                 PButtonSecondary(
                     onClick = { onOpenCmb(CmbExportKind.CREDIT_CARD) },
                     enabled = !state.busy && state.preview == null && !state.demoMode,
                     modifier = Modifier.fillMaxWidth().testTag("import-cmb-open-credit-card"),
-                ) { Text("打开掌上生活并申请信用卡账单") }
+                ) { Text("掌上生活账单指引") }
                 Text(
                     "导出格式：带文字层的交易流水 PDF / 信用卡对账邮件。两者都可由已验证邮箱自动导入。",
                     style = MaterialTheme.typography.bodySmall,
@@ -1630,7 +1630,7 @@ private fun BulkImportPanel(session: BulkImportSession, vm: MainViewModel) {
                         TextButton(
                             onClick = { vm.cancelBulkItem(item.queueId) },
                             enabled = !session.committing,
-                        ) { Text("放弃") }
+                        ) { Text("跳过") }
                         TextButton(
                             onClick = { vm.commitBulkItem(item.queueId) },
                             enabled = !session.committing,

@@ -58,7 +58,7 @@ import com.relos.personalfinance.data.RefundAutoMatchRules
  * 现在提升为同级入口——规则是全局配置，不应该从属于退款匹配。
  */
 internal enum class OrganizeMode(val label: String) {
-    SAME_TRANSACTION("跨源匹配"),
+    SAME_TRANSACTION("同笔去重"),
     REFUND("退款匹配"),
     RULES("规则配置"),
 }
@@ -157,7 +157,7 @@ internal fun OrganizeScreen(
                     Column(Modifier.weight(1f)) {
                         Text(
                             when (mode) {
-                                OrganizeMode.SAME_TRANSACTION -> "跨源待处理"
+                                OrganizeMode.SAME_TRANSACTION -> "同笔去重待处理"
                                 OrganizeMode.REFUND -> "退款待处理"
                                 OrganizeMode.RULES -> ""
                             },
@@ -179,7 +179,7 @@ internal fun OrganizeScreen(
                         LinearProgressIndicator(Modifier.width(52.dp))
                     } else when (mode) {
                         OrganizeMode.SAME_TRANSACTION -> TextButton(onClick = onSameRefresh, enabled = !sameTransactions.loading) { Text("刷新") }
-                        OrganizeMode.REFUND -> TextButton(onClick = onRefundRefresh, enabled = !refunds.loading) { Text("刷新候选") }
+                        OrganizeMode.REFUND -> TextButton(onClick = onRefundRefresh, enabled = !refunds.loading) { Text("刷新") }
                         OrganizeMode.RULES -> Unit
                     }
                 }
@@ -280,7 +280,7 @@ private fun OrganizeRulesPane(
         }
         item {
             RuleEntryCard(
-                title = "自动分类规则",
+                title = "收支与互转规则",
                 description = "按商户/商品/备注等字段匹配，决定一笔记录算收入、支出还是本人互转。可启用、编辑、恢复默认。",
                 testTag = "organize-rule-entry:auto",
                 onClick = onOpenAutoRuleConfig,
@@ -288,7 +288,7 @@ private fun OrganizeRulesPane(
         }
         item {
             RuleEntryCard(
-                title = "对账 / 退款匹配规则",
+                title = "去重与退款规则",
                 description = "跨来源同笔与退款抵扣的自动匹配口径（就近、金额、时间窗）。只影响自动匹配，不改已确认关联。",
                 testTag = "organize-rule-entry:reconciliation",
                 onClick = onOpenReconciliationRuleConfig,
@@ -399,7 +399,7 @@ private fun SameTransactionReviewScreen(
                         enabled = !feed.loading && !feed.busy,
                         modifier = Modifier.fillMaxWidth().testTag("same-auto-match"),
                     ) {
-                        Text(if (feed.busy) "正在匹配…" else "全部自动匹配跨商户")
+                        Text(if (feed.busy) "正在匹配…" else "自动合并跨源同笔")
                     }
                 }
             }
@@ -433,7 +433,7 @@ private fun SameTransactionReviewScreen(
                         .semantics { contentDescription = if (pendingExpanded) "收起待匹配候选唯一 ${feed.pending.size} 组" else "展开待匹配候选唯一 ${feed.pending.size} 组" },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("待匹配 · 候选唯一（${feed.pending.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("可确认配对（${feed.pending.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                     LedgerChevron(pendingExpanded)
                 }
             }
@@ -458,7 +458,7 @@ private fun SameTransactionReviewScreen(
                         .semantics { contentDescription = if (ambiguousExpanded) "收起候选不唯一 ${feed.ambiguous.size} 组" else "展开候选不唯一 ${feed.ambiguous.size} 组" },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("候选不唯一 · 保留未匹配（${feed.ambiguous.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+                    Text("多笔疑似 · 需手选（${feed.ambiguous.size} 组）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
                     LedgerChevron(ambiguousExpanded)
                 }
             }
@@ -519,7 +519,7 @@ private fun SameTransactionReviewScreen(
                         .semantics { contentDescription = if (unmatchedExpanded) "收起未匹配无招行候选 ${feed.unmatchedWalletCount} 笔" else "展开未匹配无招行候选 ${feed.unmatchedWalletCount} 笔" },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("未匹配 · 无招行候选（${feed.unmatchedWalletCount} 笔）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("暂无招行对应（${feed.unmatchedWalletCount} 笔）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LedgerChevron(unmatchedExpanded)
                 }
             }
@@ -809,12 +809,12 @@ internal fun MatchRuleHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         TextButton(onClick = onToggle, contentPadding = PaddingValues(0.dp)) {
-            Text(if (expanded) "收起匹配原则" else "查看匹配原则", style = MaterialTheme.typography.labelMedium)
+            Text(if (expanded) "收起说明" else "匹配说明", style = MaterialTheme.typography.labelMedium)
             LedgerChevron(expanded)
         }
         if (onConfigure != null) {
             TextButton(onClick = onConfigure, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                Text("规则配置", style = MaterialTheme.typography.labelMedium)
+                Text("切换规则", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -828,10 +828,10 @@ internal fun MatchRecoveryActions(
     androidx.compose.foundation.layout.FlowRow(
         Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        TextButton(onClick = onReset, contentPadding = PaddingValues(0.dp)) { Text("恢复默认") }
+        TextButton(onClick = onReset, contentPadding = PaddingValues(0.dp)) { Text("恢复默认规则") }
         TextButton(onClick = onRebuild, enabled = enabled, modifier = Modifier.testTag(tag),
             contentPadding = PaddingValues(horizontal = 2.dp)) {
-            Text("$label（清空后重配）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+            Text("重新匹配全部", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
         }
     }
 }

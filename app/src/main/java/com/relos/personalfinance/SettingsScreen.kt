@@ -117,7 +117,7 @@ internal fun SettingsScreen(
         )
 
         SettingsCard {
-            Text("账本口径", style = MaterialTheme.typography.titleMedium)
+            Text("默认记账规则", style = MaterialTheme.typography.titleMedium)
             DefaultLedgerRules.summaryLines.forEachIndexed { index, line ->
                 val heading = when (index) {
                     0 -> "日常消费与还款"
@@ -137,7 +137,7 @@ internal fun SettingsScreen(
                     modifier = Modifier.testTag("settings-rule-line"))
             }
             Text(
-                "默认值可在「自动分类规则」中修改、停用或恢复。",
+                "默认值可在「整理 → 规则配置 → 收支与互转规则」中修改、停用或恢复。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -203,7 +203,7 @@ internal fun SettingsScreen(
                 onClick = onOpenMaintenance,
                 modifier = Modifier.fillMaxWidth().testTag("open-maintenance"),
             ) {
-                Text("数据修复与历史重算")
+                Text("数据修复与重检")
             }
             PButtonSecondary(
                 onClick = onOpenDiagnostics,
@@ -317,7 +317,7 @@ internal fun LedgerDiagnosticsScreen(
         }
 
         SettingsCard {
-            Text("账务 v2 / 证据分配", style = MaterialTheme.typography.titleMedium)
+            Text("底层账务状态", style = MaterialTheme.typography.titleMedium)
             Text(
                 "只读诊断，不会自动回填、删除或改写旧账。",
                 style = MaterialTheme.typography.bodySmall,
@@ -340,10 +340,10 @@ internal fun LedgerDiagnosticsScreen(
                 onClick = onLoadLedgerDiagnostics,
                 modifier = Modifier.fillMaxWidth().testTag("ledger-v2-diagnostics-run"),
             ) {
-                Text(if (ledgerDiagnostics == null) "读取账务模型状态" else "重新读取账务模型状态")
+                Text(if (ledgerDiagnostics == null) "检查底层数据" else "重新检查底层数据")
             }
             TextButton(onClick = { modelNotesOpen = !modelNotesOpen }) {
-                Text(if (modelNotesOpen) "收起模型与操作说明" else "查看模型与操作说明")
+                Text(if (modelNotesOpen) "收起说明" else "查看说明")
             }
             if (modelNotesOpen) {
                 Text(
@@ -512,7 +512,7 @@ internal fun LedgerDiagnosticsScreen(
         }
 
         SettingsCard {
-            Text("只读源记录溯源", style = MaterialTheme.typography.titleMedium)
+            Text("问题排查导出", style = MaterialTheme.typography.titleMedium)
             Text(
                 "导出当前月（无筛选时取最近 200 条）的源文件、哈希、原始行、解析器、指纹、关联和计入金额。",
                 style = MaterialTheme.typography.bodySmall,
@@ -527,7 +527,7 @@ internal fun LedgerDiagnosticsScreen(
                 onClick = onExportSourceProvenance,
                 modifier = Modifier.fillMaxWidth().testTag("diagnostics-export-provenance"),
             ) {
-                Text("导出只读诊断 JSON")
+                Text("导出脱敏诊断文件")
             }
             provenanceExport?.let { export ->
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

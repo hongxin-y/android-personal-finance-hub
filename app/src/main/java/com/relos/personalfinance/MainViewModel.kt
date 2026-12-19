@@ -693,8 +693,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncEmailNow() {
+        if (_emailBusy.value) return
         viewModelScope.launch {
             _emailBusy.value = true
+            _emailNotice.value = "正在连接邮箱并拉取账单邮件…"
             val summary = runCatching { emailRepository.syncAll() }
             _emailBusy.value = false
             _emailNotice.value = summary.fold(

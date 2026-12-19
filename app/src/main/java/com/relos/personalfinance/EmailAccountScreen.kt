@@ -4,9 +4,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
@@ -15,8 +18,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -78,6 +83,11 @@ internal fun EmailAccountsCard(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (busy) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().testTag("email-busy-progress"),
+            )
+        }
         notice?.let {
             Text(
                 it,
@@ -118,7 +128,16 @@ internal fun EmailAccountsCard(
         }
         if (accounts.any { it.verificationStatus == EmailVerificationStatus.VERIFIED.name }) {
             PButtonSecondary(onClick = onSyncNow, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text("立即拉取账单邮件")
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在拉取账单邮件…")
+                } else {
+                    Text("立即拉取账单邮件")
+                }
             }
         }
     }

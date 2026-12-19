@@ -110,7 +110,7 @@ data class TransactionMetadata(
         fun normalizeDisplay(raw: String?, limit: Int = MAX_DISPLAY_LENGTH): String {
             val text = raw
                 ?.replace('\u00A0', ' ')
-                ?.replace(Regex("\\s+"), " ")
+                ?.replace(WHITESPACE_REGEX, " ")
                 ?.trim()
                 .orEmpty()
             if (text.isEmpty()) return ""
@@ -120,6 +120,7 @@ data class TransactionMetadata(
         }
 
         private const val MAX_DISPLAY_LENGTH = 200
+        private val WHITESPACE_REGEX = Regex("\\s+")
 
         private val PLACEHOLDERS = setOf(
             "", "N/A", "NA", "NULL", "NONE", "NIL", "未知", "无", "空", "-", "--", "---", "/", "//",

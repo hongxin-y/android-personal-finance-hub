@@ -421,6 +421,30 @@ interface FinanceDao {
         nonContributingCsv: String,
     ): Flow<Int>
 
+    /** 无搜索词时的快速匹配计数：跳过仅用于搜索文本的 `raw_records` / `source_documents` / `fp` 联表。 */
+    @Query(
+        """
+        SELECT COUNT(*)
+        FROM normalized_events e
+""" + LEDGER_EVENT_JOINS_NO_SEARCH + LEDGER_SHADOW_EXCLUSION + LEDGER_EVENT_FILTER_NO_SEARCH + LEDGER_DISPLAY_FILTER + """
+        """,
+    )
+    fun reconciledMatchingCountNoSearchFlow(
+        providerId: String?,
+        categoryId: String?,
+        month: String?,
+        merchant: String?,
+        direction: String?,
+        dateFrom: String?,
+        dateTo: String?,
+        selfTransferOnly: Boolean,
+        excludeSelfTransfers: Boolean,
+        refundVisibility: Int,
+        excludeInvalid: Int,
+        hiddenMode: Int,
+        nonContributingCsv: String,
+    ): Flow<Int>
+
     /**
      * 账本里出现过的月份（`yyyy-MM`，倒序）。
      * 兼容 `yyyy-MM-dd`、`yyyy/MM/dd`、`yyyy年MM月dd日` 与紧凑 `yyyyMMdd` 写法；
@@ -474,6 +498,27 @@ interface FinanceDao {
         excludeInvalid: Int,
     ): Flow<List<TransactionSummaryRow>>
 
+    /** 无搜索词时的快速汇总/统计投影：与 [reconciledSummaryRowsFlow] 语义完全一致，跳过 4 张仅搜索用联表。 */
+    @Query(
+        LEDGER_SUMMARY_SELECT + """
+        FROM normalized_events e
+""" + LEDGER_EVENT_JOINS_NO_SEARCH + LEDGER_SHADOW_EXCLUSION + LEDGER_EVENT_FILTER_NO_SEARCH + """
+        """,
+    )
+    fun reconciledSummaryRowsNoSearchFlow(
+        providerId: String?,
+        categoryId: String?,
+        month: String?,
+        merchant: String?,
+        direction: String?,
+        dateFrom: String?,
+        dateTo: String?,
+        selfTransferOnly: Boolean,
+        excludeSelfTransfers: Boolean,
+        refundVisibility: Int,
+        excludeInvalid: Int,
+    ): Flow<List<TransactionSummaryRow>>
+
     /**
      * v0.5 独立参考计数：当前筛选范围里被省去的银行影子记录数。
      *
@@ -495,6 +540,31 @@ interface FinanceDao {
         categoryId: String?,
         month: String?,
         search: String,
+        merchant: String?,
+        direction: String?,
+        dateFrom: String?,
+        dateTo: String?,
+        selfTransferOnly: Boolean,
+        excludeSelfTransfers: Boolean,
+        refundVisibility: Int,
+        excludeInvalid: Int,
+    ): Flow<Int>
+
+    /** 无搜索词时的快速影子参考计数。 */
+    @Query(
+        """
+        SELECT COUNT(DISTINCT sh.secondaryEventId)
+        FROM event_links sh
+        JOIN normalized_events e ON e.eventId = sh.primaryEventId
+""" + LEDGER_EVENT_JOINS_NO_SEARCH + """
+        WHERE sh.kind = 'SAME_TRANSACTION'
+""" + LEDGER_EVENT_FILTER_NO_SEARCH + """
+        """,
+    )
+    fun reconciledSourceCountNoSearchFlow(
+        providerId: String?,
+        categoryId: String?,
+        month: String?,
         merchant: String?,
         direction: String?,
         dateFrom: String?,

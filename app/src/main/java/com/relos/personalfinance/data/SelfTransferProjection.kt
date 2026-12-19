@@ -164,6 +164,35 @@ object SelfTransferProjection {
     ).withDecisionOrigin(row.selfTransferOrigin)
 
     /**
+     * 统计/汇总热路径复用 [RowRuleContext] 的等价入口：
+     * - 已有手动决定时无需再跑自动规则（手动决定完全覆盖 isSelf/source/excludedFromSummary）；
+     * - 无手动决定时复用同一行已经算好的 income/expense 规则与 RuleFields，避免重复匹配。
+     */
+    internal fun ofInternal(ctx: RowRuleContext): SelfTransferStatus {
+        val row = ctx.row
+        val manual = SelfTransferDecision.fromIdOrNull(row.selfTransferDecision)
+        if (manual != null) {
+            return SelfTransferStatus(manual = manual, autoReason = null)
+                .withDecisionOrigin(row.selfTransferOrigin)
+        }
+        val selfRuleAllowed = ctx.incomeRule == null && ctx.expenseRule == null
+        val autoReason = if (!selfRuleAllowed) {
+            null
+        } else {
+            val customSelf = AutoRuleRegistry.match(AutoRuleAction.SELF_TRANSFER, ctx.fields, row.direction)
+            customSelf?.let { "自动规则「${it.id}」：${it.description.ifBlank { it.action.label }}" }
+                ?: CapitalTransferRules.chaoChaoBaoSelfTransferReason(row.transactionType, row.product)
+                ?: CapitalTransferRules.investmentPurchaseSelfTransferReason(
+                    fields = ctx.fields,
+                    direction = row.direction,
+                    explicitIncome = ctx.explicitIncome,
+                    explicitExpense = ctx.explicitExpense,
+                )
+        }
+        return SelfTransferStatus(manual = null, autoReason = autoReason)
+    }
+
+    /**
      * v0.13.33：把「决定的写入来源」带进语义投影。
      *
      * - 没有手动决定 → 原样返回；

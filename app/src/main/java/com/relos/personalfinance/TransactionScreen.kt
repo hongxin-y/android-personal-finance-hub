@@ -270,15 +270,28 @@ internal fun TransactionsScreen(
     val threshold = with(LocalDensity.current) { 40.dp.toPx() }
     val collapseEnabled = stats != null || statsLoading
     val convertedAmounts = fxResult?.convertedAmountByEvent.orEmpty()
-    val displayEvents = if ((filters.sort == TransactionSort.AMOUNT_DESC || filters.sort == TransactionSort.AMOUNT_ASC) && convertedAmounts.isNotEmpty()) {
-        val comparator = compareBy<EventWithProvenance> {
-            convertedAmounts[it.eventId]?.toBigDecimalOrNull()
-                ?: it.amountDecimal.toBigDecimalOrNull()
-                ?: java.math.BigDecimal.ZERO
+    val displayEvents = remember(feed.visibleEvents, filters.sort, convertedAmounts) {
+        if ((filters.sort == TransactionSort.AMOUNT_DESC || filters.sort == TransactionSort.AMOUNT_ASC) && convertedAmounts.isNotEmpty()) {
+            val keyed = feed.visibleEvents.map { event ->
+                val amount = convertedAmounts[event.eventId]?.toBigDecimalOrNull()
+                    ?: event.amountDecimal.toBigDecimalOrNull()
+                    ?: java.math.BigDecimal.ZERO
+                event to amount
+            }
+            val desc = filters.sort == TransactionSort.AMOUNT_DESC
+            keyed.sortedWith { left, right ->
+                val cmp = left.second.compareTo(right.second)
+                if (cmp != 0) {
+                    if (desc) -cmp else cmp
+                } else {
+                    val idCmp = left.first.eventId.compareTo(right.first.eventId)
+                    if (desc) -idCmp else idCmp
+                }
+            }.map { it.first }
+        } else {
+            feed.visibleEvents
         }
-            .thenBy { it.eventId }
-        if (filters.sort == TransactionSort.AMOUNT_DESC) feed.visibleEvents.sortedWith(comparator.reversed()) else feed.visibleEvents.sortedWith(comparator)
-    } else feed.visibleEvents
+    }
     // 外部（统计页下钻、旧调用点）仍可能用 filters.selfTransferOnly / excludeSelfTransfers
     // 这些旧布尔表达同一件事，这里统一折算成显示规则，界面永远只有一组三态开关（审计 P0-01 / P0-02）。
     val displayedOptions = viewOptions

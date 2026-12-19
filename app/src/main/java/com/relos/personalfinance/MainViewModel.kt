@@ -858,15 +858,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!options.hideNonContributing) return flowOf("")
         val dao = daoFor(mode)
         return combine(
-            dao.reconciledSummaryRowsFlow(
-                providerId = null, categoryId = null, month = null, search = "",
+            dao.reconciledSummaryRowsNoSearchFlow(
+                providerId = null, categoryId = null, month = null,
                 merchant = null, direction = null, dateFrom = null, dateTo = null,
                 selfTransferOnly = false,
                 excludeSelfTransfers = false,
                 refundVisibility = RefundVisibility.RAW_ALL.sqlMode,
                 excludeInvalid = VALIDITY_MODE_ALL,
-            ),
-            dao.refundLinkRowsFlow(),
+            ).distinctUntilChanged(),
+            dao.refundLinkRowsFlow().distinctUntilChanged(),
         ) { rows, refunds ->
             val refundLinked = refunds
                 .flatMap { listOf(it.primaryEventId, it.secondaryEventId) }
@@ -1108,6 +1108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 loading = false,
             )
         }
+            .flowOn(Dispatchers.Default)
             .onStart { emit(TransactionFeed(demoMode = mode, filters = filter, limit = limit)) }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionFeed())
@@ -1133,15 +1134,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _viewOptions, _summaryMode) { demo, filter, options, mode ->
+        // 列表专用可见性（hidden / hideNonContributing）不影响金额汇总，归一化后去重避免误触发重算。
+        val effectiveOptions = options.copy(hidden = HiddenVisibility.HIDE_HIDDEN, hideNonContributing = false)
         SummarySnapshot(
             demoMode = demo,
-            filters = filter.copy(selfTransferOnly = options.selfTransferOnly),
-            excludeSelfTransfers = options.excludeSelfTransfers,
-            excludeReconciledRefunds = options.excludeReconciledRefunds,
+            filters = filter.copy(selfTransferOnly = effectiveOptions.selfTransferOnly),
+            excludeSelfTransfers = effectiveOptions.excludeSelfTransfers,
+            excludeReconciledRefunds = effectiveOptions.excludeReconciledRefunds,
             mode = mode,
-            options = options,
+            options = effectiveOptions,
         )
-    }.combine(_autoRules) { request, _ -> request }.flatMapLatest { request ->
+    }.combine(_autoRules) { request, rules -> request to rules }
+        .distinctUntilChanged()
+        .flatMapLatest { (request, _) ->
         val filter = request.filters
         val options = request.options
         transactionsFor(request.demoMode).observeSummary(
@@ -1168,9 +1173,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * - 审计 P0-11：**本人互转 / 退款可见性也来自 [_viewOptions]**，不再只读统计页私有布尔，
      *   否则「账单页隐藏了互转、统计页还算进去」。
      */
-    val statistics: StateFlow<StatisticsFeed> = combine(demoMode, _statisticsFilters, _merchantAliases, _autoRules, _viewOptions) { demo, filters, aliases, _, options ->
-        StatisticsRequest(demo, filters, aliases, options)
-    }.flatMapLatest { request ->
+    val statistics: StateFlow<StatisticsFeed> = combine(demoMode, _statisticsFilters, _merchantAliases, _autoRules, _viewOptions) { demo, filters, aliases, rules, options ->
+        // 列表专用可见性（hidden / hideNonContributing）不影响统计，归一化后去重避免误触发全量重算。
+        val effectiveOptions = options.copy(hidden = HiddenVisibility.HIDE_HIDDEN, hideNonContributing = false)
+        StatisticsRequest(demo, filters, aliases, rules, effectiveOptions)
+    }.distinctUntilChanged().flatMapLatest { request ->
         val demo = request.demo
         val filters = request.filters
         val aliases = request.aliases
@@ -1206,6 +1213,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val demo: Boolean,
         val filters: StatisticsFilters,
         val aliases: List<MerchantAliasGroup>,
+        val autoRules: List<AutoRule>,
         val options: LedgerViewOptions,
     )
 

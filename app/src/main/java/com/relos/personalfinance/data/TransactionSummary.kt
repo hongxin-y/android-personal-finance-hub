@@ -240,6 +240,30 @@ object TransactionSummaryCalculator {
         evidenceOf: ((TransactionSummaryRow) -> EvidenceSnapshot)? = null,
         /** v0.13.33：用户拆分（事件 ID → 分类金额），只有合计精确相等时才参与分类维度。 */
         splitsOf: (String) -> Map<String, BigDecimal> = { emptyMap() },
+    ): TransactionSummary = calculateInternal(
+        rows = rows,
+        excludeSelfTransfers = excludeSelfTransfers,
+        refunds = refunds,
+        deduplicatedSourceCount = deduplicatedSourceCount,
+        mode = mode,
+        selfTransferOnly = selfTransferOnly,
+        checkCancellation = checkCancellation,
+        evidenceOf = evidenceOf,
+        splitsOf = splitsOf,
+    )
+
+    internal fun calculateInternal(
+        rows: List<TransactionSummaryRow>,
+        excludeSelfTransfers: Boolean,
+        refunds: List<RefundLinkRow> = emptyList(),
+        deduplicatedSourceCount: Int = 0,
+        mode: SummaryMode = SummaryMode.PERSONAL,
+        selfTransferOnly: Boolean = false,
+        checkCancellation: () -> Unit = {},
+        evidenceOf: ((TransactionSummaryRow) -> EvidenceSnapshot)? = null,
+        splitsOf: (String) -> Map<String, BigDecimal> = { emptyMap() },
+        onExcludedSelfTransfer: ((row: TransactionSummaryRow, eligible: EligibleFlow?) -> Unit)? = null,
+        onIncluded: ((row: TransactionSummaryRow, currency: String, income: BigDecimal, expense: BigDecimal) -> Unit)? = null,
     ): TransactionSummary {
         var included = 0
         var excludedSelf = 0
@@ -250,34 +274,42 @@ object TransactionSummaryCalculator {
         var notPosted = 0
         var needsReview = 0
         val byCurrency = sortedMapOf<String, CurrencyTotals>()
-        val refundsByParent = refunds.groupBy { it.primaryEventId }
-        val refundParentBySecondary = refunds.associate { it.secondaryEventId to it.primaryEventId }
+        val refundsByParent = if (refunds.isEmpty()) emptyMap() else refunds.groupBy { it.primaryEventId }
+        val refundParentBySecondary = if (refunds.isEmpty()) emptyMap() else refunds.associate { it.secondaryEventId to it.primaryEventId }
         val cashFlow = mode == SummaryMode.CASH_FLOW
 
         for (index in rows.indices) {
             if (index % CANCELLATION_CHECK_INTERVAL == 0) checkCancellation()
             val row = rows[index]
+            val ctx = RowRuleContext(row)
             val isConfirmedRefund = refundParentBySecondary.containsKey(row.eventId)
             val parentRefunds = refundsByParent[row.eventId]
-            val evidence = evidenceSnapshotOf(
-                row = row,
-                refundParentEventIds = if (!parentRefunds.isNullOrEmpty()) listOf(row.eventId) else emptyList(),
-                extra = evidenceOf?.invoke(row) ?: EvidenceSnapshot.EMPTY,
-            )
+            val hasParentRefunds = !parentRefunds.isNullOrEmpty()
+            val extraEvidence = evidenceOf?.invoke(row) ?: EvidenceSnapshot.EMPTY
+            val evidence = if (!hasParentRefunds && extraEvidence === EvidenceSnapshot.EMPTY && row.duplicateSourceCanonicalId == null) {
+                EvidenceSnapshot.EMPTY
+            } else {
+                evidenceSnapshotOf(
+                    row = row,
+                    refundParentEventIds = if (hasParentRefunds) listOf(row.eventId) else emptyList(),
+                    extra = extraEvidence,
+                )
+            }
+            val refundOffset = if (hasParentRefunds) refundOffsetOf(parentRefunds!!, row.currency) else BigDecimal.ZERO
             // 资金发生事实先于显示筛选、本人互转和退款投影：确认没有发生的记录只保留审计展示，
             // 有退款原付款 / 银行扣款等硬证据时按已发生处理；只是「状态写着关闭」仍然待核对，
             // 不会自动变成 0，也不会自动变成已入账（v0.13.33 spec §3.3 / §6）。
             // v0.14.0：有确认退款的原付款必须以「已付款」作为资金事实——
             // 支付宝把「支付后全额退款」的原单导出成「不计收支/交易关闭」，
             // 若先按关闭判定就会落到 NOT_POSTED，原消费和退款两笔一起消失（现金口径也看不到）。
-            val contribution = AccountingContributionResolver.resolve(
-                row = row,
+            val contribution = AccountingContributionResolver.resolveInternal(
+                ctx = ctx,
                 evidence = evidence,
                 confirmedRefund = isConfirmedRefund,
-                refundParent = !parentRefunds.isNullOrEmpty(),
-                refundParentConfirmed = !parentRefunds.isNullOrEmpty(),
-                confirmedRefundLink = !parentRefunds.isNullOrEmpty(),
-                refundOffset = refundOffsetOf(parentRefunds.orEmpty(), row.currency),
+                refundParent = hasParentRefunds,
+                refundParentConfirmed = hasParentRefunds,
+                confirmedRefundLink = hasParentRefunds,
+                refundOffset = refundOffset,
                 splitCategories = splitsOf(row.eventId),
             )
             if (contribution.posting.requiresReview) needsReview++
@@ -292,28 +324,30 @@ object TransactionSummaryCalculator {
             // v0.8：本人互转语义统一由 [SelfTransferProjection] 判定（手动 SELF 或朝朝宝自动语义）。
             // 勾选排除时：手动 SELF 两种口径都排除；朝朝宝自动语义只在个人收支口径排除，
             // 资金流水仍按原方向计入（见 excludedFromSummary）。
-            val selfStatus = SelfTransferProjection.of(row)
+            val selfStatus = ctx.selfStatus
             if (SelfTransferProjection.excludedFromSummary(selfStatus, excludeSelfTransfers, mode)) {
                 excludedSelf++
+                onExcludedSelfTransfer?.invoke(row, ctx.eligibleFlow)
                 continue
             }
-            val totals = { byCurrency.getOrPut(row.currency.trim()) { CurrencyTotals() } }
+            val currency = row.currency.trim()
 
             if (cashFlow) {
                 // 资金流水：本金与退款都按原始方向计入，不做净额抵扣。
                 if (isConfirmedRefund) {
-                    val amount = cashFlowRefundInflow(row)
+                    val amount = cashFlowRefundInflow(ctx)
                     if (amount == null) {
                         uncertain++
                         continue
                     }
                     included++
-                    val currencyTotals = totals()
+                    val currencyTotals = byCurrency.getOrPut(currency) { CurrencyTotals() }
                     currencyTotals.count++
                     currencyTotals.income = currencyTotals.income.add(amount)
+                    onIncluded?.invoke(row, currency, amount, BigDecimal.ZERO)
                     continue
                 }
-                if (!parentRefunds.isNullOrEmpty()) {
+                if (hasParentRefunds) {
                     // 已确认退款的原消费：按已支付原额计入（不显示净 OUT）。
                     val gross = ReconciliationRules.refundParentAmount(row, allowNeedsReview = true, confirmedRefundLink = true)
                     if (gross == null) {
@@ -321,22 +355,29 @@ object TransactionSummaryCalculator {
                         continue
                     }
                     included++
-                    val currencyTotals = totals()
+                    val currencyTotals = byCurrency.getOrPut(currency) { CurrencyTotals() }
                     currencyTotals.count++
                     currencyTotals.expense = currencyTotals.expense.add(gross)
+                    onIncluded?.invoke(row, currency, BigDecimal.ZERO, gross)
                     continue
                 }
-                val eligible = StatementFlowEligibility.evaluate(row)
+                val eligible = ctx.eligibleFlow
                 if (eligible == null) {
                     uncertain++
                     continue
                 }
                 included++
-                val currencyTotals = totals()
+                val currencyTotals = byCurrency.getOrPut(currency) { CurrencyTotals() }
                 currencyTotals.count++
                 when (eligible.direction) {
-                    FlowDirection.IN -> currencyTotals.income = currencyTotals.income.add(eligible.amount)
-                    FlowDirection.OUT -> currencyTotals.expense = currencyTotals.expense.add(eligible.amount)
+                    FlowDirection.IN -> {
+                        currencyTotals.income = currencyTotals.income.add(eligible.amount)
+                        onIncluded?.invoke(row, currency, eligible.amount, BigDecimal.ZERO)
+                    }
+                    FlowDirection.OUT -> {
+                        currencyTotals.expense = currencyTotals.expense.add(eligible.amount)
+                        onIncluded?.invoke(row, currency, BigDecimal.ZERO, eligible.amount)
+                    }
                 }
                 continue
             }
@@ -344,14 +385,20 @@ object TransactionSummaryCalculator {
             // 只看本人互转时，未勾选排除的自动/手动本人互转按原始方向汇总，
             // 保证筛选后的列表与顶部金额一致；全量个人收支仍把本金循环单列。
             if (selfTransferOnly && !excludeSelfTransfers && selfStatus.isSelf) {
-                val eligibleSelf = StatementFlowEligibility.evaluate(row)
+                val eligibleSelf = ctx.eligibleFlow
                 if (eligibleSelf != null) {
                     included++
-                    val currencyTotals = totals()
+                    val currencyTotals = byCurrency.getOrPut(currency) { CurrencyTotals() }
                     currencyTotals.count++
                     when (eligibleSelf.direction) {
-                        FlowDirection.IN -> currencyTotals.income = currencyTotals.income.add(eligibleSelf.amount)
-                        FlowDirection.OUT -> currencyTotals.expense = currencyTotals.expense.add(eligibleSelf.amount)
+                        FlowDirection.IN -> {
+                            currencyTotals.income = currencyTotals.income.add(eligibleSelf.amount)
+                            onIncluded?.invoke(row, currency, eligibleSelf.amount, BigDecimal.ZERO)
+                        }
+                        FlowDirection.OUT -> {
+                            currencyTotals.expense = currencyTotals.expense.add(eligibleSelf.amount)
+                            onIncluded?.invoke(row, currency, BigDecimal.ZERO, eligibleSelf.amount)
+                        }
                     }
                     continue
                 }
@@ -366,29 +413,30 @@ object TransactionSummaryCalculator {
                 uncertain++
                 continue
             }
-            if (!parentRefunds.isNullOrEmpty()) {
+            if (hasParentRefunds) {
                 // 有确认退款的原消费：净支出 = 原支出 − 累计退款（退款额归本期原消费月份）。
                 val gross = ReconciliationRules.refundParentAmount(row, allowNeedsReview = true, confirmedRefundLink = true)
                 if (gross == null) {
                     uncertain++
                     continue
                 }
-                val offset = refundOffsetOf(parentRefunds, row.currency).min(gross)
+                val offset = refundOffset.min(gross)
                 val net = gross.subtract(offset)
                 included++
-                val currencyTotals = totals()
+                val currencyTotals = byCurrency.getOrPut(currency) { CurrencyTotals() }
                 currencyTotals.count++
                 currencyTotals.expense = currencyTotals.expense.add(net)
                 currencyTotals.refundOffset = currencyTotals.refundOffset.add(offset)
+                onIncluded?.invoke(row, currency, BigDecimal.ZERO, net)
                 continue
             }
-            val eligible = StatementFlowEligibility.evaluate(row)
+            val eligible = ctx.eligibleFlow
             if (RefundRecognition.isRefund(row)) {
                 // 未匹配但明确退款线索：有效入账放 pendingRefund（不再当普通收入）；
                 // 方向 UNKNOWN（支付宝把退款记为不计收支）仍按待复核处理。
                 if (eligible != null && eligible.direction == FlowDirection.IN) {
                     pendingRefund++
-                    val currencyTotals = totals()
+                    val currencyTotals = byCurrency.getOrPut(currency) { CurrencyTotals() }
                     currencyTotals.pendingRefund = currencyTotals.pendingRefund.add(eligible.amount)
                     continue
                 }
@@ -402,11 +450,13 @@ object TransactionSummaryCalculator {
                 when {
                     contribution.cashIn.signum() != 0 -> {
                         capital++
-                        totals().capitalIn = totals().capitalIn.add(contribution.cashIn)
+                        val currencyTotals = byCurrency.getOrPut(currency) { CurrencyTotals() }
+                        currencyTotals.capitalIn = currencyTotals.capitalIn.add(contribution.cashIn)
                     }
                     contribution.cashOut.signum() != 0 -> {
                         capital++
-                        totals().capitalOut = totals().capitalOut.add(contribution.cashOut)
+                        val currencyTotals = byCurrency.getOrPut(currency) { CurrencyTotals() }
+                        currencyTotals.capitalOut = currencyTotals.capitalOut.add(contribution.cashOut)
                     }
                     else -> {
                         // 摘要明确是本金划转，但账单没给方向：单列本金、金额单独解释，不猜方向。
@@ -415,7 +465,8 @@ object TransactionSummaryCalculator {
                         val unknownAmount = unknownDirectionCapitalAmount(row)
                         if (unknownAmount != null) {
                             capital++
-                            totals().capitalUnknown = totals().capitalUnknown.add(unknownAmount)
+                            val currencyTotals = byCurrency.getOrPut(currency) { CurrencyTotals() }
+                            currencyTotals.capitalUnknown = currencyTotals.capitalUnknown.add(unknownAmount)
                         } else {
                             // 什么都没记入，就不要凭空建一个币种分桶（否则会出现金额全零的空桶）。
                             uncertain++
@@ -429,11 +480,17 @@ object TransactionSummaryCalculator {
                 continue
             }
             included++
-            val currencyTotals = totals()
+            val currencyTotals = byCurrency.getOrPut(currency) { CurrencyTotals() }
             currencyTotals.count++
             when (eligible.direction) {
-                FlowDirection.IN -> currencyTotals.income = currencyTotals.income.add(eligible.amount)
-                FlowDirection.OUT -> currencyTotals.expense = currencyTotals.expense.add(eligible.amount)
+                FlowDirection.IN -> {
+                    currencyTotals.income = currencyTotals.income.add(eligible.amount)
+                    onIncluded?.invoke(row, currency, eligible.amount, BigDecimal.ZERO)
+                }
+                FlowDirection.OUT -> {
+                    currencyTotals.expense = currencyTotals.expense.add(eligible.amount)
+                    onIncluded?.invoke(row, currency, BigDecimal.ZERO, eligible.amount)
+                }
             }
         }
 
@@ -491,11 +548,11 @@ object TransactionSummaryCalculator {
      * 方向 UNKNOWN + 待复核的记录——用户**确认关联**后角色解释为退款入账
      * （只解释角色，**不改**原始方向/质量），因此这里按退款入账计入资金流入。
      */
-    private fun cashFlowRefundInflow(row: TransactionSummaryRow): BigDecimal? {
-        StatementFlowEligibility.evaluate(row)?.let { eligible ->
+    private fun cashFlowRefundInflow(ctx: RowRuleContext): BigDecimal? {
+        ctx.eligibleFlow?.let { eligible ->
             return if (eligible.direction == FlowDirection.IN) eligible.amount else null
         }
-        return ReconciliationRules.refundSecondaryAmount(row, allowReviewException = true)
+        return ReconciliationRules.refundSecondaryAmount(ctx.row, allowReviewException = true)
     }
 
     /**
@@ -551,6 +608,109 @@ enum class FlowDirection { IN, OUT }
 
 /** 一条记录「是否可以计入流水统计」的判定结果：方向 + 精确金额。 */
 data class EligibleFlow(val direction: FlowDirection, val amount: BigDecimal)
+
+/**
+ * 单行统计判定期间的临时复用缓存（纯内存、生命周期仅限单次循环迭代）。
+ *
+ * 同一条不可变 [TransactionSummaryRow] 在一次汇总中原本会分别被
+ * `PostingFactResolver`、`AccountingContributionResolver`、`SelfTransferProjection`、
+ * `CapitalTransferRules`、`StatementFlowEligibility` 与 `TransactionSummaryCalculator`
+ * 反复调用 4~10 次；这里保证每项纯规则判定至多执行一次，结果与逐次计算完全一致。
+ */
+internal class RowRuleContext(val row: TransactionSummaryRow) {
+    val fields: RuleFields by lazy(LazyThreadSafetyMode.NONE) {
+        RuleFields(
+            merchant = row.merchant,
+            product = row.product,
+            note = row.note,
+            transactionType = row.transactionType,
+            sourceCategory = row.sourceCategory,
+            paymentMethod = row.paymentMethod,
+        )
+    }
+
+    private var incomeRuleComputed = false
+    private var cachedIncomeRule: AutoRule? = null
+    val incomeRule: AutoRule?
+        get() {
+            if (!incomeRuleComputed) {
+                cachedIncomeRule = AutoRuleRegistry.match(AutoRuleAction.INCOME, fields, row.direction)
+                incomeRuleComputed = true
+            }
+            return cachedIncomeRule
+        }
+
+    private var expenseRuleComputed = false
+    private var cachedExpenseRule: AutoRule? = null
+    val expenseRule: AutoRule?
+        get() {
+            if (!expenseRuleComputed) {
+                cachedExpenseRule = AutoRuleRegistry.match(AutoRuleAction.EXPENSE, fields, row.direction)
+                expenseRuleComputed = true
+            }
+            return cachedExpenseRule
+        }
+
+    private var explicitIncomeComputed = false
+    private var cachedExplicitIncome = false
+    val explicitIncome: Boolean
+        get() {
+            if (!explicitIncomeComputed) {
+                cachedExplicitIncome = CapitalTransferRules.isExplicitIncomeCredit(
+                    fields = fields,
+                    direction = row.direction,
+                    matchIncomeRule = { incomeRule },
+                )
+                explicitIncomeComputed = true
+            }
+            return cachedExplicitIncome
+        }
+
+    val explicitExpense: Boolean
+        get() = expenseRule != null
+
+    private var eligibleComputed = false
+    private var cachedEligible: EligibleFlow? = null
+    val eligibleFlow: EligibleFlow?
+        get() {
+            if (!eligibleComputed) {
+                cachedEligible = StatementFlowEligibility.evaluateInternal(this)
+                eligibleComputed = true
+            }
+            return cachedEligible
+        }
+
+    private var selfStatusComputed = false
+    private var cachedSelfStatus: SelfTransferStatus? = null
+    val selfStatus: SelfTransferStatus
+        get() {
+            if (!selfStatusComputed) {
+                cachedSelfStatus = SelfTransferProjection.ofInternal(this)
+                selfStatusComputed = true
+            }
+            return cachedSelfStatus!!
+        }
+
+    private var capitalComputed = false
+    private var cachedCapital = false
+    val isCapitalTransfer: Boolean
+        get() {
+            if (!capitalComputed) {
+                cachedCapital = if (explicitIncome || explicitExpense) {
+                    false
+                } else {
+                    CapitalTransferRules.reasonForTransaction(
+                        merchant = row.merchant,
+                        transactionType = row.transactionType,
+                        product = row.product,
+                        note = row.note,
+                    ) != null
+                }
+                capitalComputed = true
+            }
+            return cachedCapital
+        }
+}
 
 /**
  * 统计口径的**唯一**判定实现（保守优先：说不清就不计入，进「不可信」桶）。
@@ -609,9 +769,13 @@ object StatementFlowEligibility {
     /** 招商银行无状态列时的解析器占位值。 */
     const val CMB_ABSENT_STATUS = "未知"
 
-    fun evaluate(row: TransactionSummaryRow): EligibleFlow? {
-        val explicitIncome = CapitalTransferRules.isExplicitIncomeCredit(row)
-        val explicitExpense = CapitalTransferRules.isExplicitExpenseDebit(row)
+    fun evaluate(row: TransactionSummaryRow): EligibleFlow? =
+        evaluateInternal(RowRuleContext(row))
+
+    internal fun evaluateInternal(ctx: RowRuleContext): EligibleFlow? {
+        val row = ctx.row
+        val explicitIncome = ctx.explicitIncome
+        val explicitExpense = ctx.explicitExpense
         // 旧版本已落库的支付宝/微信收益行可能因“收/支=不计收支”被标成
         // UNKNOWN + NEEDS_REVIEW。明确收益/支出规则可以修正的仅是方向问题；
         // 日期、币种等其它待复核原因仍然保持不计入。

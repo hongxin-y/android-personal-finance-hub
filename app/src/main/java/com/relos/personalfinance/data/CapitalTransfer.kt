@@ -73,7 +73,7 @@ object CapitalTransferRules {
         if (!AutoRuleRegistry.useBuiltInFallback) return null
         val structured = "${transactionType.trim()} ${product.trim()}".trim()
         if (structured.isEmpty()) return null
-        val independent = structured.replace(UNSPLIT_AMOUNT_WORDING, "")
+        val independent = stripUnsplitAmountWording(structured)
         if (FEE_WORDS.any { independent.contains(it) }) return null
         if (INCOME_WORDS.any { independent.contains(it) }) return null
         SELF_TRANSFER_PHRASES.firstOrNull { structured.contains(it) }?.let { phrase ->
@@ -105,11 +105,26 @@ object CapitalTransferRules {
         direction: String? = null,
     ): String? {
         if (!AutoRuleRegistry.useBuiltInFallback) return null
-        val text = listOf(merchant, product, transactionType, note, sourceCategory, paymentMethod)
-            .joinToString(" ") { it.trim() }
+        val fields = RuleFields(merchant, product, note, transactionType, sourceCategory, paymentMethod)
+        return investmentPurchaseSelfTransferReason(
+            fields = fields,
+            direction = direction,
+            explicitIncome = isExplicitIncomeCredit(fields, direction),
+            explicitExpense = isExplicitExpenseDebit(fields, direction),
+        )
+    }
+
+    internal fun investmentPurchaseSelfTransferReason(
+        fields: RuleFields,
+        direction: String?,
+        explicitIncome: Boolean,
+        explicitExpense: Boolean,
+    ): String? {
+        if (!AutoRuleRegistry.useBuiltInFallback) return null
+        val text = fields.joinedTrimmedForCapital()
         if (text.isBlank()) return null
-        if (isExplicitIncomeCredit(merchant, product, transactionType, note, sourceCategory, paymentMethod, direction = direction)) return null
-        if (isExplicitExpenseDebit(merchant, product, transactionType, note, sourceCategory, paymentMethod, direction = direction)) return null
+        if (explicitIncome) return null
+        if (explicitExpense) return null
         val fundPurchase = PURCHASE_PHRASES.any { text.contains(it) } ||
             (text.contains("基金") && PURCHASE_ACTIONS.any { text.contains(it) })
         // 明确的银证/黄金账户本金动作与余额宝转银行卡，是本金在账户或投资账户之间移动。
@@ -134,17 +149,20 @@ object CapitalTransferRules {
         paymentMethod: String = "",
         direction: String? = null,
     ): Boolean {
-        val text = listOf(merchant, product, transactionType, note, sourceCategory, paymentMethod)
-            .joinToString(" ") { it.trim() }
+        val fields = RuleFields(merchant, product, note, transactionType, sourceCategory, paymentMethod)
+        return isExplicitIncomeCredit(fields, direction)
+    }
+
+    internal fun isExplicitIncomeCredit(
+        fields: RuleFields,
+        direction: String?,
+        matchIncomeRule: () -> AutoRule? = { AutoRuleRegistry.match(AutoRuleAction.INCOME, fields, direction) },
+    ): Boolean {
+        val text = fields.joinedTrimmedForCapital()
         if (text.isBlank()) return false
         // 明确手续费优先保持支出语义，即使旧配置里有宽泛的收入规则。
         if (FEE_WORDS.any { text.contains(it) }) return false
-        if (AutoRuleRegistry.match(
-                AutoRuleAction.INCOME,
-                RuleFields(merchant, product, note, transactionType, sourceCategory, paymentMethod),
-                direction,
-            ) != null
-        ) return true
+        if (matchIncomeRule() != null) return true
         // 这些是账单本身的金融语义。即使用户手机里保存的是旧版自定义规则，
         // 也必须能识别“余额宝-收益发放”这类确定收入，否则历史记录会继续漏算。
         if (isCanonicalIncomeText(text)) return true
@@ -153,16 +171,29 @@ object CapitalTransferRules {
     }
 
     private fun isCanonicalIncomeText(text: String): Boolean {
-        val compact = text.replace(Regex("[\\p{P}\\p{Z}\\s]"), "")
-        val payout = listOf("收益发放", "收益到账", "收益入账", "收益派发", "利息发放", "利息到账")
-        if (payout.any { compact.contains(it) } &&
-            listOf("余额宝", "基金", "理财", "蚂蚁财富", "建信").any { compact.contains(it) }
+        // 去除标点空白不会凭空生成触发字；绝大多数普通消费行不包含任何收益/利息/分红/派息关键字。
+        if (!hasCanonicalIncomeTriggerChar(text)) return false
+        val compact = PUNCT_AND_SPACE.replace(text, "")
+        if (CANONICAL_PAYOUT_WORDS.any { compact.contains(it) } &&
+            CANONICAL_INVESTMENT_SOURCES.any { compact.contains(it) }
         ) return true
         if ((compact.contains("分红") || compact.contains("派息")) &&
-            listOf("基金", "理财", "蚂蚁财富", "建信").any { compact.contains(it) }
+            CANONICAL_DIVIDEND_SOURCES.any { compact.contains(it) }
         ) return true
         return compact.contains("余额宝收益") || compact.contains("余额宝利息")
     }
+
+    private fun hasCanonicalIncomeTriggerChar(text: String): Boolean {
+        for (i in 0 until text.length) {
+            when (text[i]) {
+                '收', '利', '分', '派' -> return true
+            }
+        }
+        return false
+    }
+
+    internal fun isExplicitExpenseDebit(fields: RuleFields, direction: String?): Boolean =
+        AutoRuleRegistry.match(AutoRuleAction.EXPENSE, fields, direction) != null
 
     fun isExplicitIncomeCredit(event: EventWithProvenance): Boolean = isExplicitIncomeCredit(
         merchant = event.merchant,
@@ -256,12 +287,12 @@ object CapitalTransferRules {
     ): CapitalDiagnosis {
         // 整体申赎「含收益 / 含手续费」是补充说明，不改变本金性质，先去词再判保护。
         val structured = "${transactionType.trim()} ${product.trim()}  ${merchant.trim()}".trim()
-        val independent = structured.replace(UNSPLIT_AMOUNT_WORDING, "")
+        val independent = stripUnsplitAmountWording(structured)
         // 收益保护：先去掉「含收益/含手续费」这种补充说明，再只看**独立**收益措辞。
         // 「红利低波动ETF」这类只出现在产品名里的词不算独立收益——否则整笔赎回会被
         // 当成收入（真实账单 `蚂蚁财富-华夏中证红利低波动ETF联接A-卖出至余额宝`）；
         // 但「红利入账」「派息」「利息」等独立收益措辞仍然保护成收入。
-        val incomeGuardText = FUND_NAME_GUARD_WORDING.fold(independent) { acc, regex -> regex.replace(acc, "") }
+        val incomeGuardText = stripFundNameGuardWording(independent)
         val independentIncome = FUND_NAME_INCOME_WORDS.firstOrNull { incomeGuardText.contains(it) }
             ?: EXTRA_INCOME_WORDS.firstOrNull { independent.contains(it) }
         val feeWord = FEE_WORDS.firstOrNull { independent.contains(it) }
@@ -333,8 +364,8 @@ object CapitalTransferRules {
         // v0.14.0：`X-卖出至余额宝` 里的「余额宝」是**资金去向**，不是独立收益；
         // 收益保护只认完整的收益措辞（`收益/分红/利息/派息/结息/红利/股息/利得`），
         // 不能因为摘要里出现产品名就把整笔赎回放行成收入。
-        val independent = UNSPLIT_AMOUNT_WORDING.replace(structured, "")
-        val incomeGuardText = FUND_NAME_GUARD_WORDING.fold(structured) { acc, regex -> regex.replace(acc, "") }
+        val independent = stripUnsplitAmountWording(structured)
+        val incomeGuardText = stripFundNameGuardWording(structured)
         // 1) 明确费用摘要：真实支出，绝不因为含本金动作词而被排除。
         FEE_WORDS.firstOrNull { independent.contains(it) }?.let { phrase ->
             return CapitalDiagnosis(
@@ -416,6 +447,30 @@ object CapitalTransferRules {
     // [CapitalRuleCatalog]（界面「资金性质与统计规则」页读的是同一份数据）。
     // 判定顺序仍在本文件里，改词表只会同时改变引擎与界面展示，不会出现两份不一致。
     // ---------------------------------------------------------------------
+
+    private fun stripUnsplitAmountWording(text: String): String {
+        if (!text.contains('含') && !text.contains("本金") && !text.contains("本息")) return text
+        return UNSPLIT_AMOUNT_WORDING.replace(text, "")
+    }
+
+    private fun stripFundNameGuardWording(text: String): String {
+        var hasGuardTrigger = false
+        for (i in 0 until text.length) {
+            when (text[i]) {
+                '含', '及', '和', '与' -> {
+                    hasGuardTrigger = true
+                    break
+                }
+            }
+        }
+        if (!hasGuardTrigger) return text
+        return FUND_NAME_GUARD_WORDING.fold(text) { acc, regex -> regex.replace(acc, "") }
+    }
+
+    private val PUNCT_AND_SPACE: Regex = Regex("[\\p{P}\\p{Z}\\s]")
+    private val CANONICAL_PAYOUT_WORDS: List<String> = listOf("收益发放", "收益到账", "收益入账", "收益派发", "利息发放", "利息到账")
+    private val CANONICAL_INVESTMENT_SOURCES: List<String> = listOf("余额宝", "基金", "理财", "蚂蚁财富", "建信")
+    private val CANONICAL_DIVIDEND_SOURCES: List<String> = listOf("基金", "理财", "蚂蚁财富", "建信")
 
     /**
      * 「含收益/含手续费」这类**补充说明**：出现在结构化摘要里不代表独立的费用或收益条目。

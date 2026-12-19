@@ -730,6 +730,9 @@ object EventTimeParser {
     fun parse(text: String): EventInstant? {
         val raw = text.trim()
         if (raw.isEmpty()) return null
+        // 常见标准格式快路径：yyyyMMdd、yyyy-MM-dd、yyyy-MM-dd HH:mm、yyyy-MM-dd HH:mm:ss（含 T 分隔），
+        // 避免高频循环里逐条执行多次 replace + Regex。所有非常规写法原样回落下方正则逻辑。
+        parseStandardFast(raw)?.let { return it }
         val normalized = raw
             .replace('年', '-')
             .replace('月', '-')
@@ -755,6 +758,63 @@ object EventTimeParser {
             return null
         }
         return EventInstant(date, time)
+    }
+
+    private fun parseStandardFast(raw: String): EventInstant? {
+        val len = raw.length
+        if (len == 8) {
+            val y = digits(raw, 0, 4)
+            val m = digits(raw, 4, 2)
+            val d = digits(raw, 6, 2)
+            if (y < 0 || m < 0 || d < 0) return null
+            val date = dateOfInt(y, m, d) ?: return null
+            return EventInstant(date, null)
+        }
+        if (len != 10 && len != 16 && len != 19) return null
+        val sep1 = raw[4]
+        val sep2 = raw[7]
+        if ((sep1 != '-' && sep1 != '/') || (sep2 != '-' && sep2 != '/')) return null
+        val y = digits(raw, 0, 4)
+        val m = digits(raw, 5, 2)
+        val d = digits(raw, 8, 2)
+        if (y < 0 || m < 0 || d < 0) return null
+        val date = dateOfInt(y, m, d) ?: return null
+        if (len == 10) return EventInstant(date, null)
+        val sepT = raw[10]
+        if ((sepT != ' ' && sepT != 'T') || raw[13] != ':') return null
+        val hour = digits(raw, 11, 2)
+        val minute = digits(raw, 14, 2)
+        if (hour < 0 || minute < 0) return null
+        val second = if (len == 19) {
+            if (raw[16] != ':') return null
+            val s = digits(raw, 17, 2)
+            if (s < 0) return null
+            s
+        } else {
+            0
+        }
+        val time = try {
+            LocalTime.of(hour, minute, second)
+        } catch (_: DateTimeException) {
+            return null
+        }
+        return EventInstant(date, time)
+    }
+
+    private fun digits(s: String, start: Int, count: Int): Int {
+        var value = 0
+        for (i in start until start + count) {
+            val c = s[i]
+            if (c < '0' || c > '9') return -1
+            value = value * 10 + (c - '0')
+        }
+        return value
+    }
+
+    private fun dateOfInt(year: Int, month: Int, day: Int): LocalDate? = try {
+        LocalDate.of(year, month, day)
+    } catch (_: DateTimeException) {
+        null
     }
 
     private fun dateOf(year: String, month: String, day: String): LocalDate? = try {

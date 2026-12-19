@@ -202,6 +202,15 @@ object PostingFactResolver {
         raw: TransactionSummaryRow,
         decisions: DecisionSnapshot = DecisionSnapshot.of(raw),
         evidence: EvidenceSnapshot = EvidenceSnapshot.EMPTY,
+    ): PostingDecision = resolveInternal(raw, decisions, evidence) {
+        StatementFlowEligibility.evaluate(raw)?.amount
+    }
+
+    internal fun resolveInternal(
+        raw: TransactionSummaryRow,
+        decisions: DecisionSnapshot = DecisionSnapshot.of(raw),
+        evidence: EvidenceSnapshot = EvidenceSnapshot.EMPTY,
+        statementFlowAmountProvider: () -> BigDecimal?,
     ): PostingDecision {
         val evidenceIds = evidence.evidenceIds()
 
@@ -270,7 +279,7 @@ object PostingFactResolver {
         }
 
         // 5. 银行流水的「未知」不是「没成交」。
-        if (statementFlowAmount(raw) != null) {
+        if (statementFlowAmountProvider() != null) {
             if (raw.status.trim() == StatementFlowEligibility.CMB_ABSENT_STATUS) {
                 return PostingDecision(
                     truth = PostingTruth.POSTED,

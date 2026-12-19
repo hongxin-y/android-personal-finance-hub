@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -667,18 +668,36 @@ class TransactionRepository(
         val dateFilter = dateFrom?.trim()?.takeUnless { it.isEmpty() }
         val toFilter = dateTo?.trim()?.takeUnless { it.isEmpty() }
         val directionFilter = direction?.trim()?.takeUnless { it.isEmpty() }
-        return combine(
+        val rowsFlow = if (trimmed.isEmpty()) {
+            dao.reconciledSummaryRowsNoSearchFlow(
+                providerId, categoryId, month,
+                merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
+                false, refundVisibility, validityMode,
+            )
+        } else {
             dao.reconciledSummaryRowsFlow(
                 providerId, categoryId, month, trimmed,
                 merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
                 false, refundVisibility, validityMode,
-            ),
-            dao.refundLinkRowsFlow(),
+            )
+        }
+        val sourceCountFlow = if (trimmed.isEmpty()) {
+            dao.reconciledSourceCountNoSearchFlow(
+                providerId, categoryId, month,
+                merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
+                false, refundVisibility, validityMode,
+            )
+        } else {
             dao.reconciledSourceCountFlow(
                 providerId, categoryId, month, trimmed,
                 merchantFilter, directionFilter, dateFilter, toFilter, selfTransferOnly,
                 false, refundVisibility, validityMode,
-            ),
+            )
+        }
+        return combine(
+            rowsFlow.distinctUntilChanged(),
+            dao.refundLinkRowsFlow().distinctUntilChanged(),
+            sourceCountFlow.distinctUntilChanged(),
         ) { rows, refunds, deduplicatedSources -> SummaryInput(rows, refunds, deduplicatedSources) }
             .map { input ->
                 // 先取出调用方协程上下文（挂起函数），再交给纯计算器做协作取消检查：
@@ -743,8 +762,8 @@ class TransactionRepository(
             else -> RefundVisibility.RAW_ALL.sqlMode
         }
         return combine(
-            dao.reconciledSummaryRowsFlow(
-                providerId, categoryId, null, "",
+            dao.reconciledSummaryRowsNoSearchFlow(
+                providerId, categoryId, null,
                 merchant?.trim()?.takeUnless { it.isEmpty() },
                 direction, dateFrom, dateTo, selfTransferOnly,
                 // 本人互转不在 SQL 里剔除：统计页要能报告「排除了多少笔互转」，
@@ -752,9 +771,9 @@ class TransactionRepository(
                 false,
                 refundVisibility,
                 validityModeOf(excludeInvalid, invalidOnly),
-            ),
-            dao.refundLinkRowsFlow(),
-            dao.observeAllSplitsFlow(),
+            ).distinctUntilChanged(),
+            dao.refundLinkRowsFlow().distinctUntilChanged(),
+            dao.observeAllSplitsFlow().distinctUntilChanged(),
         ) { rows, refunds, splits -> Triple(rows, refunds, splits) }
             .map { (rows, refunds, splits) ->
                 val callerContext = currentCoroutineContext()
@@ -820,6 +839,7 @@ class TransactionRepository(
                 hidden.sqlMode,
                 nonContributingCsv,
             )
+            .distinctUntilChanged()
             .map { rows -> withRefundProjection(rows) }
             .flowOn(Dispatchers.IO)
 
@@ -845,22 +865,32 @@ class TransactionRepository(
         hidden: HiddenVisibility = HiddenVisibility.HIDE_HIDDEN,
         /** v0.15：「隐藏不计入个人收支的交易」规则算出的 `|id|id|` 串；空串 = 关闭。 */
         nonContributingCsv: String = "",
-    ): Flow<Int> =
-        database.dao()
-            .reconciledMatchingCountFlow(
-                providerId, categoryId, month, LedgerSearch.normalize(search),
-                merchant?.trim()?.takeUnless { it.isEmpty() },
-                direction?.trim()?.takeUnless { it.isEmpty() },
-                dateFrom?.trim()?.takeUnless { it.isEmpty() },
-                dateTo?.trim()?.takeUnless { it.isEmpty() },
-                selfTransferOnly,
-                excludeSelfTransfers,
-                refundVisibilityOf(excludeReconciledRefunds, refundOnly),
-                validityModeOf(excludeInvalid, invalidOnly),
-                hidden.sqlMode,
-                nonContributingCsv,
+    ): Flow<Int> {
+        val dao = database.dao()
+        val normalizedSearch = LedgerSearch.normalize(search)
+        val merchantFilter = merchant?.trim()?.takeUnless { it.isEmpty() }
+        val directionFilter = direction?.trim()?.takeUnless { it.isEmpty() }
+        val fromFilter = dateFrom?.trim()?.takeUnless { it.isEmpty() }
+        val toFilter = dateTo?.trim()?.takeUnless { it.isEmpty() }
+        val refundVisibility = refundVisibilityOf(excludeReconciledRefunds, refundOnly)
+        val validityMode = validityModeOf(excludeInvalid, invalidOnly)
+        val flow = if (normalizedSearch.isEmpty()) {
+            dao.reconciledMatchingCountNoSearchFlow(
+                providerId, categoryId, month,
+                merchantFilter, directionFilter, fromFilter, toFilter,
+                selfTransferOnly, excludeSelfTransfers, refundVisibility,
+                validityMode, hidden.sqlMode, nonContributingCsv,
             )
-            .flowOn(Dispatchers.IO)
+        } else {
+            dao.reconciledMatchingCountFlow(
+                providerId, categoryId, month, normalizedSearch,
+                merchantFilter, directionFilter, fromFilter, toFilter,
+                selfTransferOnly, excludeSelfTransfers, refundVisibility,
+                validityMode, hidden.sqlMode, nonContributingCsv,
+            )
+        }
+        return flow.distinctUntilChanged().flowOn(Dispatchers.IO)
+    }
 
     /**
      * 三个可见性布尔 → SQL 稳定整数（0 原始 / 1 折叠净额 / 2 只看退款）。

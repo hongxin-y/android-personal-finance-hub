@@ -850,8 +850,8 @@ private val HEATMAP_NEGATIVE_COLORS = listOf(
 private fun heatmapColor(day: HeatmapCell?, metric: StatisticsHeatmapMetric): Color {
     if (day == null || day.level <= 0) return HEATMAP_NEUTRAL
     // 支出本身在模型里保存为正的“支出额”，展示时按负值着红色；净收入直接按符号判断。
-    val negative = metric == StatisticsHeatmapMetric.EXPENSE ||
-        runCatching { BigDecimal(day.valueDecimal).signum() < 0 }.getOrDefault(false)
+    // level > 0 时 valueDecimal 必然非零，直接判负号避免 371 格热力图每次重组重复解析 BigDecimal。
+    val negative = metric == StatisticsHeatmapMetric.EXPENSE || day.valueDecimal.startsWith('-')
     val palette = if (negative) HEATMAP_NEGATIVE_COLORS else HEATMAP_POSITIVE_COLORS
     return palette[day.level.coerceIn(0, palette.lastIndex)]
 }
@@ -1188,41 +1188,51 @@ private fun GroupChartCard(
                 )
             }
             // 分组顺序跟随当前指标和排序口径：绝对值模式按柱长排序，相对值模式按带符号数值排序。
-            val hasMultipleCurrencies = groups.flatMap { it.amounts }.map { it.currency }.distinct().size > 1
-            val canCompareRawCurrencies = !hasMultipleCurrencies
-            val orderedGroups = groups.sortedWith(
-                Comparator { left, right ->
-                    val leftFx = fxAmountFor(left, mode, fxResult)
-                    val rightFx = fxAmountFor(right, mode, fxResult)
-                    val leftAmount = when {
-                        leftFx != null -> chartMetricAmount(left, metric, leftFx)
-                        canCompareRawCurrencies -> chartMetricAmount(left, metric)
+            // 缓存多币种判定、预解析排序键、排序结果与柱长上限，避免滚动或状态重组时在主线程重复排序与解析 BigDecimal。
+            val chartLayout = remember(groups, mode, metric, sortMode, sortOrder, fxResult) {
+                val currencies = HashSet<String>()
+                var multiCurrency = false
+                for (g in groups) {
+                    for (amt in g.amounts) {
+                        currencies.add(amt.currency)
+                        if (currencies.size > 1) {
+                            multiCurrency = true
+                            break
+                        }
+                    }
+                    if (multiCurrency) break
+                }
+                val canCompareRaw = !multiCurrency
+                val keyed = ArrayList<Pair<StatisticsGroup, BigDecimal>>(groups.size)
+                var maxAbs = BigDecimal.ZERO
+                for (g in groups) {
+                    val fx = fxAmountFor(g, mode, fxResult)
+                    val amount = when {
+                        fx != null -> chartMetricAmount(g, metric, fx)
+                        canCompareRaw -> chartMetricAmount(g, metric)
                         else -> BigDecimal.ZERO
                     }
-                    val rightAmount = when {
-                        rightFx != null -> chartMetricAmount(right, metric, rightFx)
-                        canCompareRawCurrencies -> chartMetricAmount(right, metric)
-                        else -> BigDecimal.ZERO
-                    }
+                    keyed.add(g to amount)
+                    val absVal = amount.abs()
+                    if (absVal > maxAbs) maxAbs = absVal
+                }
+                keyed.sortWith { left, right ->
                     val primary = when (sortMode) {
-                        StatisticsChartSortMode.ABSOLUTE -> leftAmount.abs().compareTo(rightAmount.abs())
-                        StatisticsChartSortMode.SIGNED -> leftAmount.compareTo(rightAmount)
+                        StatisticsChartSortMode.ABSOLUTE -> left.second.abs().compareTo(right.second.abs())
+                        StatisticsChartSortMode.SIGNED -> left.second.compareTo(right.second)
                     }
                     val directed = if (sortOrder == StatisticsChartSortOrder.ASCENDING) primary else -primary
                     if (directed != 0) directed
-                    else right.includedCount.compareTo(left.includedCount).takeIf { it != 0 } ?: left.key.compareTo(right.key)
-                },
-            )
+                    else right.first.includedCount.compareTo(left.first.includedCount).takeIf { it != 0 }
+                        ?: left.first.key.compareTo(right.first.key)
+                }
+                Triple(canCompareRaw, keyed.map { it.first }, maxAbs)
+            }
+            val canCompareRawCurrencies = chartLayout.first
+            val orderedGroups = chartLayout.second
             // 不同币种的原始金额没有可比单位。没有折算结果时，混合币种柱子只展示
             // 金额标签和空轨道，避免把每个币种分别归一化后制造错误的相对长度。
-            val maxValue = orderedGroups.maxOfOrNull {
-                val converted = fxAmountFor(it, mode, fxResult)
-                when {
-                    converted != null -> chartMetricAmount(it, metric, converted).abs()
-                    canCompareRawCurrencies -> chartMetricAmount(it, metric).abs()
-                    else -> BigDecimal.ZERO
-                }
-            } ?: BigDecimal.ZERO
+            val maxValue = chartLayout.third
             val visibleGroups = if (showAllGroups) orderedGroups else orderedGroups.take(12)
             visibleGroups.forEach { group ->
                 GroupBar(

@@ -28,6 +28,18 @@ internal const val LEDGER_EVENT_JOINS: String = """
 """
 
 /**
+ * 无搜索词（`search == ""`）时的紧凑联表：只联接汇总/统计/计数真正用到的 4 张辅助表，
+ * 跳过 `raw_records`、`source_documents` 与跨来源展示联表 `sl`/`fp`（它们仅在 `:search != ''`
+ * 或列表富投影中使用），语义与 [LEDGER_EVENT_JOINS] 在 `search == ""` 下完全等价。
+ */
+internal const val LEDGER_EVENT_JOINS_NO_SEARCH: String = """
+        LEFT JOIN event_categories m ON m.eventId = e.eventId
+        LEFT JOIN event_transfers t ON t.eventId = e.eventId
+        LEFT JOIN event_validity iv ON iv.eventId = e.eventId
+        LEFT JOIN duplicate_source_decisions ds ON ds.duplicateEventId = e.eventId
+"""
+
+/**
  * 无效交易可见性（v0.13.4）。
  *
  * `excludeInvalid = 0`：全部显示（默认，含被标为无效的记录，让用户找回）；
@@ -65,7 +77,7 @@ private const val LEDGER_SELF_TRANSFER_MATCH: String = """
  * `excludeSelfTransfers = 0`）时所有子句都是空操作，因此「全部笔数」与「当前显示笔数」
  * 可以复用同一个函数、同一套谓词，只是参数不同 —— 这保证了两个数字永远同源。
  */
-internal const val LEDGER_EVENT_FILTER: String = """
+private const val LEDGER_EVENT_FILTER_BEFORE_SEARCH: String = """
           AND (:providerId IS NULL OR :providerId = '' OR e.providerId = :providerId
                OR EXISTS (
                    SELECT 1 FROM event_links pl
@@ -94,6 +106,9 @@ internal const val LEDGER_EVENT_FILTER: String = """
                    THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2)
                    ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 7)
                END = :month)
+"""
+
+private const val LEDGER_EVENT_SEARCH_CLAUSE: String = """
           AND (:search = '' OR instr(
                    lower(e.merchant || ' ' || e.product || ' ' || e.note || ' ' ||
                          e.paymentMethod || ' ' || e.transactionType || ' ' || e.sourceCategory || ' ' ||
@@ -104,6 +119,9 @@ internal const val LEDGER_EVENT_FILTER: String = """
                          COALESCE(fp.note, '') || ' ' || COALESCE(fp.paymentMethod, '') || ' ' ||
                          COALESCE(fp.providerId, '')),
                    lower(:search)) > 0)
+"""
+
+private const val LEDGER_EVENT_FILTER_AFTER_SEARCH: String = """
           AND (:merchant IS NULL OR :merchant = '' OR
                instr(lower(COALESCE(e.merchant, '')), lower(:merchant)) > 0)
           AND (:direction IS NULL OR :direction = '' OR e.direction = :direction)
@@ -166,6 +184,12 @@ internal const val LEDGER_EVENT_FILTER: String = """
                instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '收益') = 0 AND instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '分红') = 0 AND instr(lower(COALESCE(e.merchant, '') || ' ' || COALESCE(e.product, '') || ' ' || COALESCE(e.note, '') || ' ' || COALESCE(e.paymentMethod, '') || ' ' || COALESCE(e.transactionType, '') || ' ' || COALESCE(e.sourceCategory, '')), '利息') = 0
           ))
 """
+
+internal const val LEDGER_EVENT_FILTER: String =
+    LEDGER_EVENT_FILTER_BEFORE_SEARCH + LEDGER_EVENT_SEARCH_CLAUSE + LEDGER_EVENT_FILTER_AFTER_SEARCH
+
+internal const val LEDGER_EVENT_FILTER_NO_SEARCH: String =
+    LEDGER_EVENT_FILTER_BEFORE_SEARCH + LEDGER_EVENT_FILTER_AFTER_SEARCH
 
 /**
  * 「列表可见性」的两种隐藏维度（v0.15，规格「列表可见性」第 5/6 条）。

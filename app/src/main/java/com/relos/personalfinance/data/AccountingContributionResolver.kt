@@ -91,17 +91,39 @@ object AccountingContributionResolver {
         confirmedRefundLink: Boolean = false,
         refundOffset: BigDecimal = BigDecimal.ZERO,
         splitCategories: Map<String, BigDecimal> = emptyMap(),
+    ): AccountingContribution = resolveInternal(
+        ctx = RowRuleContext(row),
+        evidence = evidence,
+        confirmedRefund = confirmedRefund,
+        refundParent = refundParent,
+        refundParentConfirmed = refundParentConfirmed,
+        confirmedRefundLink = confirmedRefundLink,
+        refundOffset = refundOffset,
+        splitCategories = splitCategories,
+    )
+
+    internal fun resolveInternal(
+        ctx: RowRuleContext,
+        evidence: EvidenceSnapshot = EvidenceSnapshot.EMPTY,
+        confirmedRefund: Boolean = false,
+        refundParent: Boolean = false,
+        refundParentConfirmed: Boolean = false,
+        confirmedRefundLink: Boolean = false,
+        refundOffset: BigDecimal = BigDecimal.ZERO,
+        splitCategories: Map<String, BigDecimal> = emptyMap(),
     ): AccountingContribution {
+        val row = ctx.row
         val decisions = DecisionSnapshot.of(row)
         val refundChainProvesPosting = confirmedRefundLink || refundParentConfirmed
-        val posting = PostingFactResolver.resolve(
-            row,
-            decisions,
-            if (refundChainProvesPosting && !evidence.hasPostedEvidence) {
+        val posting = PostingFactResolver.resolveInternal(
+            raw = row,
+            decisions = decisions,
+            evidence = if (refundChainProvesPosting && !evidence.hasPostedEvidence) {
                 evidence.copy(refundParentEventIds = evidence.refundParentEventIds + row.eventId)
             } else {
                 evidence
             },
+            statementFlowAmountProvider = { ctx.eligibleFlow?.amount },
         )
         val currency = row.currency.trim()
         val raw = parseAmount(row.amountDecimal) ?: BigDecimal.ZERO
@@ -131,10 +153,10 @@ object AccountingContributionResolver {
         // 证据不足（待核对 / 方向未知）时也不猜：资金是否移动先由第 7 步处理。
         // 本金动作（基金申购/赎回、余额宝转出等）在这里也要**保留本金标记**：
         // 用户标了本人互转的记录仍然属于「资金搬运」，统计器要把它记进本金桶而不是普通支出。
-        val selfStatus = SelfTransferProjection.of(row)
-        val capitalPure = CapitalTransferRules.isCapitalTransfer(row)
+        val selfStatus = ctx.selfStatus
         if (selfStatus.isSelf && (selfStatus.manual == SelfTransferDecision.SELF || posting.truth == PostingTruth.POSTED)) {
-            val flow = StatementFlowEligibility.evaluate(row)
+            val capitalPure = ctx.isCapitalTransfer
+            val flow = ctx.eligibleFlow
             if (flow != null) {
                 return when (flow.direction) {
                     FlowDirection.IN -> base.copy(cashIn = flow.amount, isCapitalTransfer = capitalPure)
@@ -168,9 +190,8 @@ object AccountingContributionResolver {
         // 「不是本人互转」只否认「这两条是我自己的账户对倒」，不否认「这是把钱挪进/挪出投资账户」；
         // 真实账单里余额宝→银行卡、黄金买入、朝朝宝转出都属于本金搬运，
         // 把它们改判成消费会把存款搬家算成花掉了（规格 manifest S02/S05）。
-        if (CapitalTransferRules.isCapitalTransfer(row)) {
-
-            val flow = StatementFlowEligibility.evaluate(row)
+        if (ctx.isCapitalTransfer) {
+            val flow = ctx.eligibleFlow
             val amount = flow?.amount ?: BigDecimal.ZERO
             return when (row.direction) {
                 "IN" -> base.copy(cashIn = amount, isCapitalTransfer = true)
@@ -181,7 +202,7 @@ object AccountingContributionResolver {
 
         // 7. 普通外部收支：只认「已发生」的事实（待核对的不虚增金额）。
         if (posting.truth != PostingTruth.POSTED) return base
-        val flow = StatementFlowEligibility.evaluate(row) ?: return base
+        val flow = ctx.eligibleFlow ?: return base
         return when (flow.direction) {
             FlowDirection.IN -> base.copy(
                 cashIn = flow.amount,

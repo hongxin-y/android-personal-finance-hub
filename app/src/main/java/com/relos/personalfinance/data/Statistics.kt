@@ -241,6 +241,8 @@ object StatisticsCalculator {
     /** 与 [TransactionSummaryCalculator] 相同的取消检查间隔。 */
     const val CANCELLATION_CHECK_INTERVAL = TransactionSummaryCalculator.CANCELLATION_CHECK_INTERVAL
 
+    private val PROVIDER_LABELS: Map<String, String> = ProviderKey.entries.associate { it.name to it.label }
+
     fun calculate(
         rows: List<TransactionSummaryRow>,
         refunds: List<RefundLinkRow> = emptyList(),
@@ -251,85 +253,68 @@ object StatisticsCalculator {
         /** v0.6 多分类拆分：eventId -> 已保存拆分项。金额守恒的拆分是**分类维度**的事实来源。 */
         splitsByEvent: Map<String, List<EventAmountSplitEntity>> = emptyMap(),
     ): StatisticsSnapshot {
-        val refundsByParent = refunds.groupBy { it.primaryEventId }
-        val refundsBySecondary = refunds.groupBy { it.secondaryEventId }
         val dayTotals = LinkedHashMap<String, MutableTotals>()
         val categoryTotals = LinkedHashMap<String, MutableTotals>()
         val merchantTotals = LinkedHashMap<String, MutableTotals>()
         val channelTotals = LinkedHashMap<String, MutableTotals>()
         val selfTotals = LinkedHashMap<String, MutableTotals>()
+        val hasAliases = merchantAliases.isNotEmpty()
+        val hasSplits = splitsByEvent.isNotEmpty()
 
-        for (index in rows.indices) {
-            val row = rows[index]
-            if (index % CANCELLATION_CHECK_INTERVAL == 0) checkCancellation()
-            val relevant = (refundsByParent[row.eventId].orEmpty() + refundsBySecondary[row.eventId].orEmpty()).distinct()
-            // v0.13.33（规格 §6）：图表与顶部汇总卡必须走同一套资金事实投影，
-            // 否则「无效/未扣款」的记录在汇总里是 0、在按天/分类/商户图里仍有金额。
-            val eventEvidence = TransactionSummaryCalculator.evidenceSnapshotOf(
-                row = row,
-                refundParentEventIds = if (refundsByParent[row.eventId].orEmpty().isNotEmpty()) listOf(row.eventId) else emptyList(),
-            )
-            val one = TransactionSummaryCalculator.calculate(
-                rows = listOf(row),
-                excludeSelfTransfers = excludeSelfTransfers,
-                refunds = relevant,
-                mode = mode,
-                evidenceOf = { eventEvidence },
-            )
-            if (one.excludedSelfTransferCount > 0) {
-                val eligible = StatementFlowEligibility.evaluate(row)
-                if (eligible != null) {
-                    selfTotals.getOrPut(row.currency.trim()) { MutableTotals() }
-                        .add(row.currency.trim(), eligible.direction, eligible.amount)
-                }
-                continue
-            }
-            if (one.includedCount == 0) continue
-            val currencyTotals = one.currencies.firstOrNull() ?: continue
-            val currency = currencyTotals.currency.trim()
-            val income = BigDecimal(currencyTotals.incomeDecimal)
-            val expense = BigDecimal(currencyTotals.expenseDecimal)
-            val date = EventTimeParser.parse(row.occurredAtText)?.date?.toString().orEmpty()
-                .ifBlank { UNKNOWN_DATE_LABEL }
-            dayTotals.getOrPut(date) { MutableTotals() }.add(currency, income, expense)
-            // v0.6 多分类拆分：金额守恒的有效拆分是**分类维度**的唯一事实来源。
-            // 每一条拆分项按原金额方向计入对应分类（各分类 count++），合计仍 == 原金额；
-            // 日统计与顶部汇总卡保持整笔（不被拆分影响）。
-            val validParts = splitsByEvent[row.eventId]
-                ?.let { AmountSplitRules.validParts(row.amountDecimal, it) }
-            if (validParts != null && validParts.isNotEmpty()) {
-                val outbound = expense.signum() != 0
-                // 退款/冲正可能使实际净额小于原始订单金额，按原拆分比例确定性分摊净额。
-                for (part in AmountSplitRules.allocate(if (outbound) expense else income, validParts)) {
-                    val partIncome = if (outbound) BigDecimal.ZERO else part.amount
-                    val partExpense = if (outbound) part.amount else BigDecimal.ZERO
-                    categoryTotals
-                        .getOrPut(part.categoryId.trim().ifBlank { TransactionCategory.UNCATEGORIZED.name }) {
-                            MutableTotals()
-                        }
-                        .add(currency, partIncome, partExpense)
-                }
-            } else {
-                val category = row.effectiveCategory.trim()
-                categoryTotals.getOrPut(category.ifBlank { TransactionCategory.UNCATEGORIZED.name }) { MutableTotals() }
-                    .add(currency, income, expense)
-            }
-            val rawMerchant = row.merchant.trim()
-            val merchant = merchantAliases[rawMerchant.lowercase()] ?: rawMerchant
-            merchantTotals.getOrPut(merchant.ifBlank { UNKNOWN_MERCHANT_LABEL }) { MutableTotals() }
-                .add(currency, income, expense)
-            val providerLabel = ProviderKey.entries.firstOrNull { it.name == row.providerId }?.label ?: row.providerId
-            val paymentLabel = row.paymentMethod.trim().ifBlank { "未标注支付方式" }
-            val channelKey = "$providerLabel · $paymentLabel"
-            channelTotals.getOrPut(channelKey) { MutableTotals() }.add(currency, income, expense)
-        }
-
-        val summary = TransactionSummaryCalculator.calculate(
+        // 单遍扫描同时产出顶部汇总与按天/分类/商户/渠道/互转分桶：
+        // 复用同一份逐行资金事实与规则判定，彻底消除此前 N 次单行 calculate + 第二遍全量 calculate
+        // 及 BigDecimal -> String -> BigDecimal 往返开销，结果逐字段完全等价。
+        val summary = TransactionSummaryCalculator.calculateInternal(
             rows = rows,
             excludeSelfTransfers = excludeSelfTransfers,
             refunds = refunds,
             mode = mode,
             checkCancellation = checkCancellation,
+            onExcludedSelfTransfer = { row, eligible ->
+                if (eligible != null) {
+                    val currency = row.currency.trim()
+                    selfTotals.getOrPut(currency) { MutableTotals() }
+                        .add(currency, eligible.direction, eligible.amount)
+                }
+            },
+            onIncluded = { row, currency, income, expense ->
+                val date = EventTimeParser.parse(row.occurredAtText)?.date?.toString().orEmpty()
+                    .ifBlank { UNKNOWN_DATE_LABEL }
+                dayTotals.getOrPut(date) { MutableTotals() }.add(currency, income, expense)
+                // v0.6 多分类拆分：金额守恒的有效拆分是**分类维度**的唯一事实来源。
+                // 每一条拆分项按原金额方向计入对应分类（各分类 count++），合计仍 == 原金额；
+                // 日统计与顶部汇总卡保持整笔（不被拆分影响）。
+                val validParts = if (hasSplits) {
+                    splitsByEvent[row.eventId]?.let { AmountSplitRules.validParts(row.amountDecimal, it) }
+                } else {
+                    null
+                }
+                if (validParts != null && validParts.isNotEmpty()) {
+                    val outbound = expense.signum() != 0
+                    // 退款/冲正可能使实际净额小于原始订单金额，按原拆分比例确定性分摊净额。
+                    for (part in AmountSplitRules.allocate(if (outbound) expense else income, validParts)) {
+                        val partIncome = if (outbound) BigDecimal.ZERO else part.amount
+                        val partExpense = if (outbound) part.amount else BigDecimal.ZERO
+                        categoryTotals
+                            .getOrPut(part.categoryId.trim().ifBlank { TransactionCategory.UNCATEGORIZED.name }) {
+                                MutableTotals()
+                            }
+                            .add(currency, partIncome, partExpense)
+                    }
+                } else {
+                    val category = row.effectiveCategory.trim()
+                    categoryTotals.getOrPut(category.ifBlank { TransactionCategory.UNCATEGORIZED.name }) { MutableTotals() }
+                        .add(currency, income, expense)
+                }
+                val rawMerchant = row.merchant.trim()
+                val merchant = if (hasAliases) merchantAliases[rawMerchant.lowercase()] ?: rawMerchant else rawMerchant
+                merchantTotals.getOrPut(merchant.ifBlank { UNKNOWN_MERCHANT_LABEL }) { MutableTotals() }
+                    .add(currency, income, expense)
+                val providerLabel = PROVIDER_LABELS[row.providerId] ?: row.providerId
+                val paymentLabel = row.paymentMethod.trim().ifBlank { "未标注支付方式" }
+                val channelKey = "$providerLabel · $paymentLabel"
+                channelTotals.getOrPut(channelKey) { MutableTotals() }.add(currency, income, expense)
+            },
         )
 
         val days = dayTotals.entries
@@ -337,7 +322,13 @@ object StatisticsCalculator {
             .map { (date, totals) ->
                 StatisticsDay(date = date, includedCount = totals.count, amounts = totals.toAmounts())
             }
-        val knownDates = days.filter { it.hasKnownDate }.map { it.date }
+        var minDate = ""
+        var maxDate = ""
+        for (day in days) {
+            if (!day.hasKnownDate) continue
+            if (minDate.isEmpty()) minDate = day.date
+            maxDate = day.date
+        }
 
         return StatisticsSnapshot(
             sampleCount = rows.size,
@@ -345,29 +336,57 @@ object StatisticsCalculator {
             excludedSelfTransferCount = summary.excludedSelfTransferCount,
             selfTransferAmounts = selfTotals.map { (currency, totals) -> totals.toAmount(currency) },
             days = days,
-            categories = categoryTotals.map { (key, totals) -> groupOf(key, key, totals) }.sortedWith(GROUP_ORDER),
-            merchants = merchantTotals.map { (key, totals) -> groupOf(key, key, totals) }.sortedWith(GROUP_ORDER),
-            channels = channelTotals.map { (key, totals) -> groupOf(key, key, totals) }.sortedWith(GROUP_ORDER),
+            categories = sortedGroupsOf(categoryTotals),
+            merchants = sortedGroupsOf(merchantTotals),
+            channels = sortedGroupsOf(channelTotals),
             currencies = summary.currencies,
             summary = summary,
-            minDate = knownDates.firstOrNull().orEmpty(),
-            maxDate = knownDates.lastOrNull().orEmpty(),
+            minDate = minDate,
+            maxDate = maxDate,
         )
     }
 
-    private fun groupOf(key: String, label: String, totals: MutableTotals): StatisticsGroup =
-        StatisticsGroup(
-            key = key,
-            label = if (key == UNKNOWN_MERCHANT_LABEL) key else label,
-            includedCount = totals.count,
-            amounts = totals.toAmounts(),
-        )
+    private fun sortedGroupsOf(map: Map<String, MutableTotals>): List<StatisticsGroup> {
+        if (map.isEmpty()) return emptyList()
+        val entries = ArrayList<SortableGroup>(map.size)
+        for ((key, totals) in map) {
+            val amounts = totals.toAmounts()
+            val primaryCurrency = amounts.firstOrNull()?.currency
+            val primaryExpense = if (primaryCurrency != null) totals.expenseOf(primaryCurrency) else BigDecimal.ZERO
+            val primaryIncome = if (primaryCurrency != null) totals.incomeOf(primaryCurrency) else BigDecimal.ZERO
+            entries.add(
+                SortableGroup(
+                    group = StatisticsGroup(
+                        key = key,
+                        label = key,
+                        includedCount = totals.count,
+                        amounts = amounts,
+                    ),
+                    primaryExpense = primaryExpense,
+                    primaryIncome = primaryIncome,
+                ),
+            )
+        }
+        entries.sortWith(SORTABLE_GROUP_ORDER)
+        return entries.map { it.group }
+    }
+
+    private class SortableGroup(
+        val group: StatisticsGroup,
+        val primaryExpense: BigDecimal,
+        val primaryIncome: BigDecimal,
+    )
 
     /** 排序：先按支出（第一币种）降序，再按收入降序，再按笔数降序，最后按名称。 */
-    private val GROUP_ORDER = compareByDescending<StatisticsGroup> { it.primaryExpense }
-        .thenByDescending { it.primaryIncome }
-        .thenByDescending { it.includedCount }
-        .thenBy { it.key }
+    private val SORTABLE_GROUP_ORDER = Comparator<SortableGroup> { left, right ->
+        val byExpense = right.primaryExpense.compareTo(left.primaryExpense)
+        if (byExpense != 0) return@Comparator byExpense
+        val byIncome = right.primaryIncome.compareTo(left.primaryIncome)
+        if (byIncome != 0) return@Comparator byIncome
+        val byCount = right.group.includedCount.compareTo(left.group.includedCount)
+        if (byCount != 0) return@Comparator byCount
+        left.group.key.compareTo(right.group.key)
+    }
 
     /** 柱状图长度比例（0f..1f）：金额 <= 0 或上限 <= 0 时为 0f。 */
     fun barFraction(amount: BigDecimal, max: BigDecimal): Float {
@@ -394,6 +413,10 @@ object StatisticsCalculator {
             if (expenseAmount.signum() != 0) expense[currency] = (expense[currency] ?: BigDecimal.ZERO).add(expenseAmount)
             count++
         }
+
+        fun incomeOf(currency: String): BigDecimal = income[currency] ?: BigDecimal.ZERO
+
+        fun expenseOf(currency: String): BigDecimal = expense[currency] ?: BigDecimal.ZERO
 
         fun toAmounts(): List<StatisticsAmount> {
             val currencies = (income.keys + expense.keys).toSortedSet()
@@ -473,11 +496,32 @@ object StatisticsHeatmapBuilder {
         metric: StatisticsHeatmapMetric = StatisticsHeatmapMetric.COUNT,
         currency: String? = null,
     ): StatisticsHeatmap {
-        val counts = days.filter { it.hasKnownDate }.associate { it.date to it.includedCount }
-        val known = counts.keys.sorted()
+        // 单遍建索引：避免在最多 371 格的循环里反复线性扫描 days。
+        val daysByDate = HashMap<String, StatisticsDay>(days.size * 2)
+        val amountValues = HashMap<String, BigDecimal>(days.size * 2)
+        var minKnown: String? = null
+        var maxKnown: String? = null
+        var maxCount = 0
+        var totalCount = 0
+        var maxMetric = BigDecimal.ZERO
+        for (day in days) {
+            if (!day.hasKnownDate) continue
+            daysByDate[day.date] = day
+            if (minKnown == null || day.date < minKnown) minKnown = day.date
+            if (maxKnown == null || day.date > maxKnown) maxKnown = day.date
+        }
+        // 按去重后的日期表统计 maxCount / totalCount / amountValues（与旧 associate 保持重复键最后覆盖一致）。
+        for ((date, day) in daysByDate) {
+            if (day.includedCount > maxCount) maxCount = day.includedCount
+            totalCount += day.includedCount
+            val value = metricValue(day, metric, currency)
+            amountValues[date] = value
+            val absValue = value.abs()
+            if (absValue > maxMetric) maxMetric = absValue
+        }
         val window = when {
             range != null -> StatisticsRanges.parseIso(range.from) to StatisticsRanges.parseIso(range.to)
-            known.isNotEmpty() -> StatisticsRanges.parseIso(known.first()) to StatisticsRanges.parseIso(known.last())
+            minKnown != null && maxKnown != null -> StatisticsRanges.parseIso(minKnown) to StatisticsRanges.parseIso(maxKnown)
             else -> today.minusDays(29) to today
         }
         var start = window.first ?: return StatisticsHeatmap()
@@ -490,9 +534,6 @@ object StatisticsHeatmapBuilder {
             truncated = true
         }
         val alignedStart = start.with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-        val amountValues = days.filter { it.hasKnownDate }.associate { it.date to metricValue(it, metric, currency) }
-        val maxMetric = amountValues.values.maxOfOrNull { it.abs() } ?: BigDecimal.ZERO
-        val maxCount = counts.values.maxOrNull() ?: 0
         val weeks = ArrayList<HeatmapWeek>()
         val labels = ArrayList<HeatmapMonthLabel>()
         var cursor = alignedStart
@@ -508,20 +549,33 @@ object StatisticsHeatmapBuilder {
                     continue
                 }
                 val iso = date.toString()
-                val count = counts[iso] ?: 0
-                val value = amountValues[iso] ?: BigDecimal.ZERO
-                val selectedAmount = days.firstOrNull { it.date == iso }?.amounts?.firstOrNull { currency == null || it.currency == currency }
-                val level = if (metric == StatisticsHeatmapMetric.COUNT) levelOf(count, maxCount)
-                else levelOfAmount(value.abs(), maxMetric)
-                cells += HeatmapCell(
-                    date = iso,
-                    count = count,
-                    level = level,
-                    valueDecimal = TransactionSummaryCalculator.formatDecimal(value),
-                    currency = currency,
-                    incomeDecimal = selectedAmount?.incomeDecimal ?: "0.00",
-                    expenseDecimal = selectedAmount?.expenseDecimal ?: "0.00",
-                )
+                val day = daysByDate[iso]
+                if (day == null) {
+                    cells += HeatmapCell(
+                        date = iso,
+                        count = 0,
+                        level = 0,
+                        valueDecimal = "0.00",
+                        currency = currency,
+                        incomeDecimal = "0.00",
+                        expenseDecimal = "0.00",
+                    )
+                } else {
+                    val count = day.includedCount
+                    val value = amountValues[iso] ?: BigDecimal.ZERO
+                    val selectedAmount = day.amounts.firstOrNull { currency == null || it.currency == currency }
+                    val level = if (metric == StatisticsHeatmapMetric.COUNT) levelOf(count, maxCount)
+                    else levelOfAmount(value.abs(), maxMetric)
+                    cells += HeatmapCell(
+                        date = iso,
+                        count = count,
+                        level = level,
+                        valueDecimal = TransactionSummaryCalculator.formatDecimal(value),
+                        currency = currency,
+                        incomeDecimal = selectedAmount?.incomeDecimal ?: "0.00",
+                        expenseDecimal = selectedAmount?.expenseDecimal ?: "0.00",
+                    )
+                }
                 if (date.dayOfMonth == 1) labelMonth = YearMonth.from(date)
             }
             // 第一列也补一个月份标签，否则开头可能没有月份说明。
@@ -539,7 +593,7 @@ object StatisticsHeatmapBuilder {
             weeks = weeks,
             monthLabels = labels,
             maxCount = maxCount,
-            totalCount = counts.values.sum(),
+            totalCount = totalCount,
             firstDate = start.toString(),
             lastDate = end.toString(),
             truncated = truncated,

@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.input.ImeAction
+import com.relos.personalfinance.data.BudgetConfig
 import com.relos.personalfinance.data.LedgerViewOptions
 import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.data.StatisticsCalculator
@@ -150,11 +151,16 @@ internal fun StatisticsScreen(
     // 需要无交互预览时请用 [StatisticsScreenPreview]，而不是在组件上留空回调。
     viewOptions: LedgerViewOptions,
     onViewOptions: (LedgerViewOptions) -> Unit,
+    insights: LedgerInsightsSnapshot = LedgerInsightsSnapshot(loading = false),
+    budgetConfig: BudgetConfig = BudgetConfig(),
+    onSaveBudget: (BudgetConfig) -> Unit = {},
+    onOpenMonth: (String) -> Unit = {},
 ) {
     val snapshot = feed.snapshot
     val filters = feed.filters
     val context = LocalContext.current
     val initialChartPrefs = remember(context) { UiPreferenceStore.loadStatisticsChartPrefs(context) }
+    var budgetDialogOpen by rememberSaveable { mutableStateOf(false) }
     var merchantInput by rememberSaveable(filters.merchant) { mutableStateOf(filters.merchant) }
     var groupMode by rememberSaveable { mutableStateOf(initialChartPrefs.groupMode) }
     // 提升到统计页顶层并用 rememberSaveable + UiPreferenceStore 保存，
@@ -260,6 +266,26 @@ internal fun StatisticsScreen(
             )
         }
         item {
+            BudgetAndAlertsCard(
+                analysis = insights.budget,
+                config = budgetConfig,
+                customCategories = customCategories,
+                onOpenConfig = { budgetDialogOpen = true },
+                onOpenMerchant = onOpenMerchant,
+                onOpenCategory = onOpenCategory,
+            )
+        }
+        item {
+            TrendComparisonCard(
+                trend = insights.trend,
+                loading = insights.loading,
+                customCategories = customCategories,
+                onOpenMonth = onOpenMonth,
+                onOpenCategory = onOpenCategory,
+                onOpenMerchant = onOpenMerchant,
+            )
+        }
+        item {
             SampleRangeCard(
                 filters = filters,
                 dateRange = feed.dateRange,
@@ -307,12 +333,28 @@ internal fun StatisticsScreen(
             )
         }
         item {
+            RecurringExpensesCard(
+                snapshot = insights.recurring,
+                loading = insights.loading,
+                customCategories = customCategories,
+                onOpenMerchant = onOpenMerchant,
+            )
+        }
+        item {
             Text(
                 "只汇总已导入记录；热力图显示最近 ${StatisticsHeatmapBuilder.MAX_WEEKS} 周。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+    if (budgetDialogOpen) {
+        BudgetConfigDialog(
+            current = budgetConfig,
+            customCategories = customCategories,
+            onDismiss = { budgetDialogOpen = false },
+            onSave = onSaveBudget,
+        )
     }
 }
 

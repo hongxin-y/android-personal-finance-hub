@@ -72,6 +72,15 @@ import com.relos.personalfinance.data.EventAmountSplitEntity
 import com.relos.personalfinance.data.AmountSplitPart
 import com.relos.personalfinance.data.AmountSplitRules
 import com.relos.personalfinance.data.CategoryBulkPreview
+import com.relos.personalfinance.backup.BackupRestoreManager
+import com.relos.personalfinance.backup.LedgerCsvExporter
+import com.relos.personalfinance.backup.NasBackupClient
+import com.relos.personalfinance.backup.NasBackupMeta
+import com.relos.personalfinance.data.BudgetAnalyzer
+import com.relos.personalfinance.data.BudgetConfig
+import com.relos.personalfinance.data.BudgetStore
+import com.relos.personalfinance.data.RecurringExpenseDetector
+import com.relos.personalfinance.data.TrendAnalyzer
 import com.relos.personalfinance.data.EditResult
 import com.relos.personalfinance.data.EmailAccountDraft
 import com.relos.personalfinance.data.EmailAccountEntity
@@ -510,6 +519,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var folderPickProvider: ProviderKey = ProviderKey.ALIPAY
 
     private val uiPreferences = UiPreferenceStore.prefs(application)
+    private val budgetPreferences = BudgetStore.prefs(application)
+    private val _budgetConfig = MutableStateFlow(BudgetStore.load(budgetPreferences))
+    val budgetConfig: StateFlow<BudgetConfig> = _budgetConfig.asStateFlow()
+
+    data class BackupUiState(
+        val busy: Boolean = false,
+        val nasUrl: String = NasBackupClient.DEFAULT_BASE_URL,
+        val nasMeta: NasBackupMeta? = null,
+        val lastBackupEpochMs: Long = 0L,
+        val notice: String? = null,
+        val isError: Boolean = false,
+        val restoreCompletedRestartNeeded: Boolean = false,
+    )
+
+    private val _backupState = MutableStateFlow(
+        BackupUiState(
+            nasUrl = NasBackupClient.loadBaseUrl(application),
+            lastBackupEpochMs = NasBackupClient.loadLastBackupEpochMs(application),
+        ),
+    )
+    val backupState: StateFlow<BackupUiState> = _backupState.asStateFlow()
+
     private val demoMode = MutableStateFlow(false)
     private val _filters = MutableStateFlow(
         TransactionFilters(month = UiPreferenceStore.loadLedgerMonth(uiPreferences)),
@@ -1239,6 +1270,248 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val options: LedgerViewOptions,
     )
 
+    private data class InsightsRequest(
+        val mode: SummaryMode,
+        val aliases: List<MerchantAliasGroup>,
+        val autoRules: List<AutoRule>,
+        val options: LedgerViewOptions,
+        val budget: BudgetConfig,
+    )
+
+    /** 统计页三大洞察（月/年趋势与复盘 + 固定支出/订阅 + 预算进度与异常提醒），共享一次全库读取。 */
+    val ledgerInsights: StateFlow<LedgerInsightsSnapshot> = combine(
+        _statisticsFilters.map { it.mode }.distinctUntilChanged(),
+        _merchantAliases,
+        _autoRules,
+        _viewOptions.map { it.copy(hidden = HiddenVisibility.HIDE_HIDDEN, hideNonContributing = false) }.distinctUntilChanged(),
+        _budgetConfig,
+    ) { mode, aliases, rules, options, budget ->
+        InsightsRequest(mode, aliases, rules, options, budget)
+    }.distinctUntilChanged().flatMapLatest { req ->
+        mainTransactions.observeInsightsBase(
+            excludeReconciledRefunds = req.options.excludeReconciledRefunds,
+            refundOnly = req.options.refundOnly,
+            excludeInvalid = req.options.excludeInvalid,
+            invalidOnly = req.options.invalidOnly,
+        ).map { (rows, refunds, splits) ->
+            val aliasMap = MerchantAliasStore.toMap(req.aliases)
+            val splitsByEvent = splits.groupBy { it.eventId }
+            val today = LocalDate.now()
+            val trend = TrendAnalyzer.analyze(
+                rows = rows,
+                refunds = refunds,
+                splitsByEvent = splitsByEvent,
+                excludeSelfTransfers = req.options.excludeSelfTransfers,
+                mode = req.mode,
+                merchantAliases = aliasMap,
+            )
+            val recurring = RecurringExpenseDetector.detect(
+                rows = rows,
+                refunds = refunds,
+                merchantAliases = aliasMap,
+                today = today,
+            )
+            val budget = BudgetAnalyzer.analyze(
+                rows = rows,
+                config = req.budget,
+                refunds = refunds,
+                splitsByEvent = splitsByEvent,
+                merchantAliases = aliasMap,
+                today = today,
+            )
+            LedgerInsightsSnapshot(
+                trend = trend,
+                recurring = recurring,
+                budget = budget,
+                loading = false,
+            )
+        }.flowOn(Dispatchers.Default)
+            .onStart { emit(LedgerInsightsSnapshot(loading = true)) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(60_000), LedgerInsightsSnapshot())
+
+    fun saveBudgetConfig(config: BudgetConfig) {
+        BudgetStore.save(budgetPreferences, config)
+        _budgetConfig.value = config
+        _state.value = _state.value.copy(notice = "月度预算设置已保存")
+    }
+
+    fun saveNasBackupUrl(url: String) {
+        val cleaned = url.trim().trimEnd('/')
+        if (!cleaned.startsWith("http://") && !cleaned.startsWith("https://")) {
+            _backupState.value = _backupState.value.copy(notice = "请输入以 http:// 或 https:// 开头的 NAS 地址", isError = true)
+            return
+        }
+        NasBackupClient.saveBaseUrl(getApplication(), cleaned)
+        _backupState.value = _backupState.value.copy(nasUrl = cleaned, notice = "NAS 备份地址已保存", isError = false)
+        refreshNasBackupMeta()
+    }
+
+    fun refreshNasBackupMeta() {
+        val url = _backupState.value.nasUrl
+        viewModelScope.launch {
+            runCatching { NasBackupClient.fetchMeta(url) }
+                .onSuccess { meta ->
+                    _backupState.value = _backupState.value.copy(nasMeta = meta)
+                }
+        }
+    }
+
+    fun backupToNas(passphrase: String) {
+        if (_backupState.value.busy) return
+        val url = _backupState.value.nasUrl
+        _backupState.value = _backupState.value.copy(busy = true, notice = "正在打包加密并上传到 NAS…", isError = false)
+        viewModelScope.launch {
+            runCatching {
+                val (encrypted, manifest) = BackupRestoreManager.createEncryptedBackup(getApplication(), passphrase)
+                val meta = NasBackupClient.uploadLatest(url, encrypted)
+                NasBackupClient.saveLastBackupEpochMs(getApplication(), manifest.createdAtEpochMs)
+                Triple(manifest, meta, encrypted.size)
+            }.onSuccess { (manifest, meta, sizeBytes) ->
+                val kb = (sizeBytes / 1024).coerceAtLeast(1)
+                _backupState.value = _backupState.value.copy(
+                    busy = false,
+                    nasMeta = meta,
+                    lastBackupEpochMs = manifest.createdAtEpochMs,
+                    notice = "已加密备份到 NAS（${manifest.eventCount} 笔交易，${kb} KB，保留最近 ${meta.historyCount} 份历史）",
+                    isError = false,
+                )
+            }.onFailure { err ->
+                _backupState.value = _backupState.value.copy(
+                    busy = false,
+                    notice = err.message ?: "备份到 NAS 失败",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun restoreFromNas(passphrase: String) {
+        if (_backupState.value.busy) return
+        val url = _backupState.value.nasUrl
+        _backupState.value = _backupState.value.copy(busy = true, notice = "正在从 NAS 拉取并解密恢复…", isError = false)
+        viewModelScope.launch {
+            runCatching {
+                val encrypted = NasBackupClient.downloadLatest(url)
+                BackupRestoreManager.restoreEncryptedBackup(getApplication(), encrypted, passphrase)
+            }.onSuccess { manifest ->
+                _backupState.value = _backupState.value.copy(
+                    busy = false,
+                    notice = "已恢复 ${manifest.eventCount} 笔交易及全部配置，正在重启界面加载最新数据…",
+                    isError = false,
+                    restoreCompletedRestartNeeded = true,
+                )
+            }.onFailure { err ->
+                _backupState.value = _backupState.value.copy(
+                    busy = false,
+                    notice = err.message ?: "从 NAS 恢复失败",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun exportEncryptedBackupToUri(uri: Uri, passphrase: String) {
+        if (_backupState.value.busy) return
+        _backupState.value = _backupState.value.copy(busy = true, notice = "正在生成加密备份文件…", isError = false)
+        viewModelScope.launch {
+            runCatching {
+                val (encrypted, manifest) = BackupRestoreManager.createEncryptedBackup(getApplication(), passphrase)
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(encrypted)
+                        out.flush()
+                    } ?: error("无法写入所选文件位置")
+                }
+                NasBackupClient.saveLastBackupEpochMs(getApplication(), manifest.createdAtEpochMs)
+                manifest to encrypted.size
+            }.onSuccess { (manifest, sizeBytes) ->
+                val kb = (sizeBytes / 1024).coerceAtLeast(1)
+                _backupState.value = _backupState.value.copy(
+                    busy = false,
+                    lastBackupEpochMs = manifest.createdAtEpochMs,
+                    notice = "已导出加密备份（${manifest.eventCount} 笔交易，${kb} KB）",
+                    isError = false,
+                )
+            }.onFailure { err ->
+                _backupState.value = _backupState.value.copy(
+                    busy = false,
+                    notice = err.message ?: "导出加密备份失败",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun restoreEncryptedBackupFromUri(uri: Uri, passphrase: String) {
+        if (_backupState.value.busy) return
+        _backupState.value = _backupState.value.copy(busy = true, notice = "正在校验并解密恢复备份文件…", isError = false)
+        viewModelScope.launch {
+            runCatching {
+                val encrypted = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("无法读取所选备份文件")
+                }
+                BackupRestoreManager.restoreEncryptedBackup(getApplication(), encrypted, passphrase)
+            }.onSuccess { manifest ->
+                _backupState.value = _backupState.value.copy(
+                    busy = false,
+                    notice = "已恢复 ${manifest.eventCount} 笔交易及全部配置，正在重启界面加载最新数据…",
+                    isError = false,
+                    restoreCompletedRestartNeeded = true,
+                )
+            }.onFailure { err ->
+                _backupState.value = _backupState.value.copy(
+                    busy = false,
+                    notice = err.message ?: "恢复备份失败",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun exportStandardizedCsvToUri(uri: Uri) {
+        if (_backupState.value.busy) return
+        _backupState.value = _backupState.value.copy(busy = true, notice = "正在导出清洗去重后的标准 CSV…", isError = false)
+        viewModelScope.launch {
+            runCatching {
+                val (rows, refunds, splits) = mainTransactions.loadRowsForCsvExport()
+                val csv = withContext(Dispatchers.Default) {
+                    LedgerCsvExporter.exportCsv(
+                        rows = rows,
+                        refunds = refunds,
+                        splitsByEvent = splits,
+                        merchantAliases = MerchantAliasStore.toMap(_merchantAliases.value),
+                        customCategories = _customCategories.value,
+                        excludeSelfTransfers = _viewOptions.value.excludeSelfTransfers,
+                    )
+                }
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(csv.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("无法写入所选 CSV 文件")
+                }
+                rows.size
+            }.onSuccess { count ->
+                _backupState.value = _backupState.value.copy(
+                    busy = false,
+                    notice = "已导出标准 CSV（共 $count 笔去重规范交易，UTF-8 BOM，Excel 可直接打开）",
+                    isError = false,
+                )
+            }.onFailure { err ->
+                _backupState.value = _backupState.value.copy(
+                    busy = false,
+                    notice = err.message ?: "导出 CSV 失败",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun consumeRestoreRestartFlag() {
+        _backupState.value = _backupState.value.copy(restoreCompletedRestartNeeded = false)
+    }
+
     init {
         AutoRuleRegistry.replace(_autoRules.value, useFallback = !autoRulePreferences.contains("rules"))
         // v17 升级后首次启动自动补刷非常规历史日期的索引列（常规格式已在 SQL 迁移内瞬间完成）。
@@ -1502,6 +1775,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val normalized = date.trim().ifBlank { return }
         applyStatisticsDrilldownContext(statisticsFilters)
         changeFilters(transactionFiltersFromStatistics(statisticsFilters).copy(dateFrom = normalized, dateTo = normalized))
+        jumpToTransactionsFrom(_state.value.tab)
+    }
+
+    /** 从月度趋势图点击柱子跳转该月交易明细，并支持系统返回回到统计页。 */
+    fun openTransactionsForMonth(month: String) {
+        val normalized = month.trim().ifBlank { return }
+        val statistics = _statisticsFilters.value
+        applyStatisticsDrilldownContext(statistics)
+        changeFilters(TransactionFilters(month = normalized))
         jumpToTransactionsFrom(_state.value.tab)
     }
 

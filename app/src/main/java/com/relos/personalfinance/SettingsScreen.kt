@@ -1,5 +1,6 @@
 package com.relos.personalfinance
 
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -75,6 +76,15 @@ internal fun SettingsScreen(
     onDeleteEmailAccount: (String) -> Unit = {},
     onUnlockPendingEmail: (EmailAttachmentImportEntity) -> Unit = {},
     onDismissPendingEmail: (String) -> Unit = {},
+    backupState: MainViewModel.BackupUiState = MainViewModel.BackupUiState(),
+    onRefreshNasMeta: () -> Unit = {},
+    onSaveNasUrl: (String) -> Unit = {},
+    onBackupToNas: (String) -> Unit = {},
+    onRestoreFromNas: (String) -> Unit = {},
+    onExportLocalBackup: (Uri, String) -> Unit = { _, _ -> },
+    onRestoreLocalBackup: (Uri, String) -> Unit = { _, _ -> },
+    onExportCsv: (Uri) -> Unit = {},
+    onConsumeRestoreRestart: () -> Unit = {},
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(LedgerPagePadding),
@@ -190,6 +200,18 @@ internal fun SettingsScreen(
                 Text("查看全部无效交易")
             }
         }
+
+        BackupAndExportCard(
+            backupState = backupState,
+            onRefreshNasMeta = onRefreshNasMeta,
+            onSaveNasUrl = onSaveNasUrl,
+            onBackupToNas = onBackupToNas,
+            onRestoreFromNas = onRestoreFromNas,
+            onExportLocalBackup = onExportLocalBackup,
+            onRestoreLocalBackup = onRestoreLocalBackup,
+            onExportCsv = onExportCsv,
+            onConsumeRestoreRestart = onConsumeRestoreRestart,
+        )
 
         SettingsCard {
             Text("数据维护与诊断", style = MaterialTheme.typography.titleMedium)
@@ -574,5 +596,5 @@ internal fun LedgerDiagnosticsScreen(
 }
 
 @Composable
-private fun SettingsCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) =
+internal fun SettingsCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) =
     ContentCard(content = content)

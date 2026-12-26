@@ -130,5 +130,17 @@ class AppImprovementsUnitTest {
         )
         UiPreferenceStore.saveStatisticsChartPrefs(prefs, chartPrefs)
         assertEquals(chartPrefs, UiPreferenceStore.loadStatisticsChartPrefs(prefs))
+
+        // 验证 BudgetStore SharedPreferences & JSON 序列化往返
+        val budgetPrefs = com.relos.personalfinance.data.BudgetStore.prefs(app)
+        budgetPrefs.edit().clear().commit()
+        val budgetConfig = com.relos.personalfinance.data.BudgetConfig(
+            currency = "CNY",
+            monthlyTotalLimit = java.math.BigDecimal("4000.00"),
+            categoryLimits = mapOf("FOOD" to java.math.BigDecimal("800.00")),
+            largeExpenseThreshold = java.math.BigDecimal("1000.00"),
+        )
+        com.relos.personalfinance.data.BudgetStore.save(budgetPrefs, budgetConfig)
+        assertEquals(budgetConfig, com.relos.personalfinance.data.BudgetStore.load(budgetPrefs))
     }
 }

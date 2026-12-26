@@ -107,6 +107,8 @@ internal fun StatisticsTabHost(
 ) {
     val statisticsFilters by vm.statisticsFilters.collectAsStateWithLifecycle()
     val rawStatistics by vm.statistics.collectAsStateWithLifecycle()
+    val ledgerInsights by vm.ledgerInsights.collectAsStateWithLifecycle()
+    val budgetConfig by vm.budgetConfig.collectAsStateWithLifecycle()
     val rawStatisticsFx by vm.statisticsFx.collectAsStateWithLifecycle()
     val rawStatisticsChartFx by vm.statisticsChartFx.collectAsStateWithLifecycle()
     val merchantAliases by vm.merchantAliases.collectAsStateWithLifecycle()
@@ -159,6 +161,10 @@ internal fun StatisticsTabHost(
             onOpenMerchantConfig = { onMerchantConfigOpen(true) },
             viewOptions = viewOptions,
             onViewOptions = vm::setViewOptions,
+            insights = ledgerInsights,
+            budgetConfig = budgetConfig,
+            onSaveBudget = vm::saveBudgetConfig,
+            onOpenMonth = vm::openTransactionsForMonth,
         )
     }
 
@@ -291,6 +297,7 @@ internal fun SettingsTabHost(
     val merchantCategoryLearning by vm.merchantCategoryLearning.collectAsStateWithLifecycle()
     val merchantCategoryRuleCount by vm.merchantCategoryRuleCount.collectAsStateWithLifecycle()
     val viewOptions by vm.viewOptions.collectAsStateWithLifecycle()
+    val backupState by vm.backupState.collectAsStateWithLifecycle()
 
     if (diagnosticsOpen) {
         val ledgerOverview by vm.ledgerOverview.collectAsStateWithLifecycle()
@@ -342,6 +349,15 @@ internal fun SettingsTabHost(
             onDeleteEmailAccount = vm::deleteEmailAccount,
             onUnlockPendingEmail = onUnlockPendingEmail,
             onDismissPendingEmail = vm::dismissPendingEmailAttachment,
+            backupState = backupState,
+            onRefreshNasMeta = vm::refreshNasBackupMeta,
+            onSaveNasUrl = vm::saveNasBackupUrl,
+            onBackupToNas = vm::backupToNas,
+            onRestoreFromNas = vm::restoreFromNas,
+            onExportLocalBackup = vm::exportEncryptedBackupToUri,
+            onRestoreLocalBackup = vm::restoreEncryptedBackupFromUri,
+            onExportCsv = vm::exportStandardizedCsvToUri,
+            onConsumeRestoreRestart = vm::consumeRestoreRestartFlag,
         )
     }
 }

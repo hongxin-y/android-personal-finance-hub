@@ -1604,6 +1604,12 @@ abstract class FinanceDatabase : RoomDatabase() {
             return previous
         }
 
+        /** 恢复加密备份前关闭并清空生产库单例，防止旧连接/WAL 锁住数据库文件。 */
+        fun closeForRestore() = synchronized(this) {
+            instance?.close()
+            instance = null
+        }
+
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)

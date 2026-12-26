@@ -11,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -790,6 +791,47 @@ class TransactionRepository(
             }
             .flowOn(Dispatchers.Default)
     }
+
+    /**
+     * 全库洞察输入流（供月度/年度趋势对比、固定支出识别与月度预算分析共用，一次查库多处复用）。
+     */
+    fun observeInsightsBase(
+        excludeReconciledRefunds: Boolean = false,
+        refundOnly: Boolean = false,
+        excludeInvalid: Boolean = false,
+        invalidOnly: Boolean = false,
+    ): Flow<Triple<List<TransactionSummaryRow>, List<RefundLinkRow>, List<EventAmountSplitEntity>>> {
+        val dao = database.dao()
+        val refundVisibility = when {
+            refundOnly -> RefundVisibility.REFUND_ONLY.sqlMode
+            excludeReconciledRefunds -> RefundVisibility.NET_FOLD.sqlMode
+            else -> RefundVisibility.RAW_ALL.sqlMode
+        }
+        return combine(
+            dao.reconciledSummaryRowsNoSearchFlow(
+                null, null, null, null, null, null, null, false, false,
+                refundVisibility,
+                validityModeOf(excludeInvalid, invalidOnly),
+            ).distinctUntilChanged(),
+            dao.refundLinkRowsFlow().distinctUntilChanged(),
+            dao.observeAllSplitsFlow().distinctUntilChanged(),
+        ) { rows, refunds, splits -> Triple(rows, refunds, splits) }
+            .flowOn(Dispatchers.IO)
+    }
+
+    /** 一次性读取规范账本行 + 退款 + 拆分，用于导出清洗去重后的标准化 CSV。 */
+    suspend fun loadRowsForCsvExport(): Triple<List<TransactionSummaryRow>, List<RefundLinkRow>, Map<String, List<EventAmountSplitEntity>>> =
+        withContext(Dispatchers.IO) {
+            val dao = database.dao()
+            val rows = dao.reconciledSummaryRowsNoSearchFlow(
+                null, null, null, null, null, null, null, false, false,
+                RefundVisibility.RAW_ALL.sqlMode,
+                VALIDITY_MODE_ALL,
+            ).first()
+            val refunds = dao.refundLinkRowsFlow().first()
+            val splits = dao.observeAllSplitsFlow().first().groupBy { it.eventId }
+            Triple(rows, refunds, splits)
+        }
 
     /**
      * v0.5 常规规范交易列表：已确认「同一笔交易」的银行影子不显示（详情仍可查看/取消），

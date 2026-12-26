@@ -1065,6 +1065,26 @@ class TransactionRepository(
         }
     }
 
+    /**
+     * v17 升级后首次启动自动补刷：将 SQL 迁移无法直接处理的非常规日期写法（如 `2026年4月5日`、`2026-4-5`）
+     * 用 [EventTimeParser] 规范补齐到 `occurredDateIso`。已补齐的行不会再次扫描，幂等且只写索引列。
+     */
+    suspend fun backfillOccurredDateIsoIfNeeded(): Int = withContext(Dispatchers.IO) {
+        val dao = database.dao()
+        val pending = dao.eventsNeedingDateIsoBackfill()
+        if (pending.isEmpty()) return@withContext 0
+        var updated = 0
+        database.withTransaction {
+            for (row in pending) {
+                val iso = NormalizedDateIso.extract(row.occurredAtText)
+                if (iso.isNotEmpty()) {
+                    updated += dao.updateEventOccurredDateIso(row.eventId, iso)
+                }
+            }
+        }
+        updated
+    }
+
     /** 读取原始文件并校验大小上限与 SHA-256；任何不符都返回 null（不猜内容）。 */
     private fun readVerifiedBytes(document: SourceDocumentEntity): ByteArray? {
         val path = document.localPath

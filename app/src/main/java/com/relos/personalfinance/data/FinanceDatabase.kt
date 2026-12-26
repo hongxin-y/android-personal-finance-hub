@@ -452,18 +452,11 @@ interface FinanceDao {
      */
     @Query(
         """
-        SELECT DISTINCT monthKey FROM (
-            SELECT CASE
-                       WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                            AND substr(e.occurredAtText, 5, 1) <> '-'
-                       THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2)
-                       ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 7)
-                   END AS monthKey
-            FROM normalized_events e
-        )
-        WHERE monthKey GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'
-          AND substr(monthKey, 1, 4) BETWEEN '1990' AND '2100'
-          AND substr(monthKey, 6, 2) BETWEEN '01' AND '12'
+        SELECT DISTINCT substr(e.occurredDateIso, 1, 7) AS monthKey
+        FROM normalized_events e
+        WHERE length(e.occurredDateIso) = 10
+          AND substr(e.occurredDateIso, 1, 4) BETWEEN '1990' AND '2100'
+          AND substr(e.occurredDateIso, 6, 2) BETWEEN '01' AND '12'
         ORDER BY monthKey DESC
         """,
     )
@@ -738,8 +731,19 @@ interface FinanceDao {
     ): Int
 
     /** 修复无原生流水号账单的规范化日期；原始行、指纹和事件 ID 保持不变。 */
-    @Query("UPDATE normalized_events SET occurredAtText = :occurredAtText WHERE eventId = :eventId")
-    suspend fun updateEventOccurredAt(eventId: String, occurredAtText: String): Int
+    @Query("UPDATE normalized_events SET occurredAtText = :occurredAtText, occurredDateIso = :occurredDateIso WHERE eventId = :eventId")
+    suspend fun updateEventOccurredAt(
+        eventId: String,
+        occurredAtText: String,
+        occurredDateIso: String = NormalizedDateIso.extract(occurredAtText),
+    ): Int
+
+    /** 找出尚未填充规范日期索引列（如非常规单位数月/日写法）的历史事件，供升级后首次启动自动补刷。 */
+    @Query("SELECT eventId, occurredAtText FROM normalized_events WHERE occurredDateIso = '' AND occurredAtText <> ''")
+    suspend fun eventsNeedingDateIsoBackfill(): List<EventOccurredAtProjection>
+
+    @Query("UPDATE normalized_events SET occurredDateIso = :occurredDateIso WHERE eventId = :eventId AND occurredDateIso = ''")
+    suspend fun updateEventOccurredDateIso(eventId: String, occurredDateIso: String): Int
 
     @Query("UPDATE normalized_events SET quality = :quality WHERE eventId IN (:eventIds)")
     suspend fun updateEventQuality(eventIds: List<String>, quality: String)
@@ -1563,7 +1567,7 @@ interface FinanceDao {
         EmailAccountEntity::class,
         EmailAttachmentImportEntity::class,
     ],
-    version = 16,
+    version = 17,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -1582,7 +1586,7 @@ abstract class FinanceDatabase : RoomDatabase() {
 
         fun open(context: Context, databaseName: String): FinanceDatabase =
             Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, databaseName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
                 .build()
 
         /**
@@ -1603,11 +1607,16 @@ abstract class FinanceDatabase : RoomDatabase() {
         /** 仅供 JVM/Robolectric 测试使用；不涉及真实用户数据。 */
         fun inMemory(context: Context): FinanceDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, FinanceDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
                 .allowMainThreadQueries()
                 .build()
     }
 }
+
+data class EventOccurredAtProjection(
+    val eventId: String,
+    val occurredAtText: String,
+)
 
 /**
  * 1 -> 2：非破坏性迁移。
@@ -2067,6 +2076,43 @@ val MIGRATION_15_16 = object : Migration(15, 16) {
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_event_links_kind_secondaryEventId` " +
                 "ON `event_links` (`kind`, `secondaryEventId`)",
+        )
+    }
+}
+
+/**
+ * 16 -> 17：为 `normalized_events` 新增规范化日期索引列 `occurredDateIso`（`yyyy-MM-dd`）并立即回填全部历史数据。
+ *
+ * - 迁移事务内一次性将 `yyyy-MM-dd` / `yyyy/MM/dd` / `yyyyMMdd` / `yyyy年MM月dd日` 等历史行规范回填；
+ * - 极少数单位数月/日等非常规写法在 App 升级后首次启动时由 `TransactionRepository.backfillOccurredDateIsoIfNeeded()`
+ *   自动用 `EventTimeParser` 幂等补齐；
+ * - 建立 `(occurredDateIso, eventId)` 与 `(providerId, occurredDateIso)` 索引，加速按月、起止日期区间及可用月份查询；
+ * - 绝不改动 `occurredAtText` 原文、金额、指纹、分类或关联数据。
+ */
+val MIGRATION_16_17 = object : Migration(16, 17) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `normalized_events` ADD COLUMN `occurredDateIso` TEXT NOT NULL DEFAULT ''")
+        db.execSQL(
+            """
+            UPDATE `normalized_events`
+            SET `occurredDateIso` = CASE
+                WHEN trim(`occurredAtText`) GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
+                     AND substr(trim(`occurredAtText`), 5, 1) <> '-'
+                THEN substr(trim(`occurredAtText`), 1, 4) || '-' || substr(trim(`occurredAtText`), 5, 2) || '-' || substr(trim(`occurredAtText`), 7, 2)
+                WHEN substr(replace(replace(replace(trim(`occurredAtText`), '/', '-'), '年', '-'), '月', '-'), 1, 10)
+                     GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+                THEN substr(replace(replace(replace(trim(`occurredAtText`), '/', '-'), '年', '-'), '月', '-'), 1, 10)
+                ELSE ''
+            END
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_normalized_events_occurredDateIso_eventId` " +
+                "ON `normalized_events` (`occurredDateIso`, `eventId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_normalized_events_providerId_occurredDateIso` " +
+                "ON `normalized_events` (`providerId`, `occurredDateIso`)",
         )
     }
 }

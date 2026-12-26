@@ -86,6 +86,7 @@ import com.relos.personalfinance.data.ProviderKey
 import com.relos.personalfinance.importer.ImportPreview
 import com.relos.personalfinance.importer.ImportDeleteMode
 import com.relos.personalfinance.importer.ImportDeletePreview
+import com.relos.personalfinance.sync.EmailSyncNotifier
 import kotlinx.coroutines.launch
 
 private enum class BillExportGuideTarget {
@@ -96,8 +97,11 @@ private enum class BillExportGuideTarget {
 }
 
 class MainActivity : ComponentActivity() {
+    private val pendingNotificationTab = mutableStateOf<FinanceTab?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleNotificationIntent(intent)
         enableEdgeToEdge()
         setContent {
             // 审计 U-03：外观可选 跟随系统 / 浅色 / 深色，选择持久化在本地偏好里。
@@ -113,8 +117,24 @@ class MainActivity : ComponentActivity() {
                 FinanceHubApp(
                     themeMode = themeMode,
                     onThemeMode = { mode -> themeMode = mode; ThemeModeStore.save(this, mode) },
+                    pendingOpenTab = pendingNotificationTab.value,
+                    onConsumePendingOpenTab = { pendingNotificationTab.value = null },
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val tabName = intent?.getStringExtra(EmailSyncNotifier.EXTRA_OPEN_TAB) ?: return
+        FinanceTab.entries.firstOrNull { it.name == tabName }?.let { target ->
+            pendingNotificationTab.value = target
+            intent.removeExtra(EmailSyncNotifier.EXTRA_OPEN_TAB)
         }
     }
 }
@@ -152,6 +172,8 @@ private fun bulkPickIntent(mimeTypes: Array<String>): Intent =
 private fun FinanceHubApp(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     onThemeMode: (ThemeMode) -> Unit = {},
+    pendingOpenTab: FinanceTab? = null,
+    onConsumePendingOpenTab: () -> Unit = {},
     vm: MainViewModel = viewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -159,60 +181,23 @@ private fun FinanceHubApp(
     val emailAccounts by vm.emailAccounts.collectAsStateWithLifecycle()
     val pendingEmailAttachments by vm.pendingEmailAttachments.collectAsStateWithLifecycle()
     val emailBusy by vm.emailBusy.collectAsStateWithLifecycle()
-    val emailNotice by vm.emailNotice.collectAsStateWithLifecycle()
     var unlockAttachmentTarget by remember { mutableStateOf<EmailAttachmentImportEntity?>(null) }
     var unlockAttachmentError by remember { mutableStateOf<String?>(null) }
     val snapshot by vm.ledger.collectAsStateWithLifecycle()
-    val refundDiagnosis by vm.refundDiagnosis.collectAsStateWithLifecycle()
-    // v0.15：最近一次隐藏 / 恢复显示，用于在详情页给出「撤销刚才的隐藏操作」。
-    val lastHiddenToggle by vm.lastHiddenToggle.collectAsStateWithLifecycle()
-    val merchantCategoryLearning by vm.merchantCategoryLearning.collectAsStateWithLifecycle()
-    val merchantCategoryRuleCount by vm.merchantCategoryRuleCount.collectAsStateWithLifecycle()
-    val historySelectionMode by vm.historySelectionMode.collectAsStateWithLifecycle()
-    val historySelection by vm.historySelection.collectAsStateWithLifecycle()
     val batchImportDelete by vm.batchImportDelete.collectAsStateWithLifecycle()
-    val ledgerOverview by vm.ledgerOverview.collectAsStateWithLifecycle()
-    val ledgerDiagnostics by vm.ledgerDiagnostics.collectAsStateWithLifecycle()
-    val rawFeed by vm.transactions.collectAsStateWithLifecycle()
-    val filters by vm.filters.collectAsStateWithLifecycle()
-    val rawSummary by vm.summary.collectAsStateWithLifecycle()
-    val excludeSelfTransfers by vm.excludeSelfTransfers.collectAsStateWithLifecycle()
-    val excludeReconciledRefunds by vm.excludeReconciledRefunds.collectAsStateWithLifecycle()
-    val viewOptions by vm.viewOptions.collectAsStateWithLifecycle()
     val reconciliation by vm.reconciliation.collectAsStateWithLifecycle()
-    val summaryMode by vm.summaryMode.collectAsStateWithLifecycle()
     val rawRefundReview by vm.refundReview.collectAsStateWithLifecycle()
     val rawSameTransactions by vm.sameTransactions.collectAsStateWithLifecycle()
-    val rawFxPanel by vm.fxPanel.collectAsStateWithLifecycle()
-    val statisticsFilters by vm.statisticsFilters.collectAsStateWithLifecycle()
-    val rawStatistics by vm.statistics.collectAsStateWithLifecycle()
-    val rawStatisticsFx by vm.statisticsFx.collectAsStateWithLifecycle()
-    val rawStatisticsChartFx by vm.statisticsChartFx.collectAsStateWithLifecycle()
-    val merchantAliases by vm.merchantAliases.collectAsStateWithLifecycle()
-    val autoRules by vm.autoRules.collectAsStateWithLifecycle()
-    val customCategories by vm.customCategories.collectAsStateWithLifecycle()
-    val sameTransactionRule by vm.sameTransactionRule.collectAsStateWithLifecycle()
-    val refundRule by vm.refundRule.collectAsStateWithLifecycle()
-    val autoRuleUndoAvailable by vm.autoRuleUndoAvailable.collectAsStateWithLifecycle()
-    val autoRuleMigrationNotice by vm.autoRuleMigrationNotice.collectAsStateWithLifecycle()
-    // 规格 §4.2：只读诊断导出的结果（设置页可直接查看/复制，不依赖 FileProvider）。
-    val provenanceExport by vm.provenanceExport.collectAsStateWithLifecycle()
-    val reanalysisPlan by vm.reanalysisPlan.collectAsStateWithLifecycle()
-    val reanalysisBusy by vm.reanalysisBusy.collectAsStateWithLifecycle()
-    val reanalysisSelection by vm.reanalysisSelection.collectAsStateWithLifecycle()
-    val reanalysisResult by vm.reanalysisResult.collectAsStateWithLifecycle()
-    val reanalysisSelectionSummary by vm.reanalysisSelectionSummary.collectAsStateWithLifecycle()
-    val reconciliationUndoAvailable by vm.reconciliationUndoAvailable.collectAsStateWithLifecycle()
-    val merchantUndoAvailable by vm.merchantUndoAvailable.collectAsStateWithLifecycle()
-    val recordExplanation by vm.recordExplanation.collectAsStateWithLifecycle()
-    val ruleDiagnosis by vm.ruleDiagnosis.collectAsStateWithLifecycle()
-    val refundBreakdown by vm.refundBreakdown.collectAsStateWithLifecycle()
-    val transactionEdit by vm.transactionEdit.collectAsStateWithLifecycle()
     val returnTab by vm.returnTab.collectAsStateWithLifecycle()
     val transactionBackFilters by vm.transactionBackFilters.collectAsStateWithLifecycle()
     val visibleSnapshot = if (snapshot.demoMode == state.demoMode) snapshot else LedgerSnapshot(state.demoMode)
-    val feed = if (rawFeed.demoMode == state.demoMode && rawFeed.filters == filters) rawFeed
-        else TransactionFeed(demoMode = state.demoMode, filters = filters)
+
+    LaunchedEffect(pendingOpenTab) {
+        if (pendingOpenTab != null) {
+            vm.selectTab(pendingOpenTab)
+            onConsumePendingOpenTab()
+        }
+    }
     // Hoisted scroll state for the transactions list: survives tab switches (the
     // when(state.tab) block disposes TransactionsScreen, so its internal implicit
     // list state would otherwise reset scroll to the top on every tab change or
@@ -226,8 +211,6 @@ private fun FinanceHubApp(
     var categoryEdit by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
     var transferEdit by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
     var splitEdit by remember(state.demoMode) { mutableStateOf<EventWithProvenance?>(null) }
-    var fxOpen by remember(state.demoMode) { mutableStateOf(false) }
-    var statisticsFxOpen by remember(state.demoMode) { mutableStateOf(false) }
     var merchantConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
     var autoRuleConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
     var reconciliationRuleConfigOpen by remember(state.demoMode) { mutableStateOf(false) }
@@ -243,14 +226,6 @@ private fun FinanceHubApp(
     var emailSetupPromptOpen by rememberSaveable { mutableStateOf(false) }
     var emailSetupPromptDismissed by rememberSaveable { mutableStateOf(false) }
     var diagnosticsOpen by remember(state.demoMode) { mutableStateOf(false) }
-    val maintenanceLog by vm.maintenanceLog.collectAsStateWithLifecycle()
-    val fxPanel = rawFxPanel?.takeIf { it.demoMode == state.demoMode }
-    val statisticsFx = rawStatisticsFx?.takeIf { it.demoMode == state.demoMode }
-    val statisticsChartFx = rawStatisticsChartFx?.takeIf { it.demoMode == state.demoMode }
-    val statistics = if (rawStatistics.demoMode == state.demoMode && rawStatistics.filters == statisticsFilters) rawStatistics
-        else StatisticsFeed(state.demoMode, statisticsFilters)
-    val visibleSummary = if (rawSummary.demoMode == state.demoMode && rawSummary.filters == filters && rawSummary.excludeSelfTransfers == excludeSelfTransfers && rawSummary.excludeReconciledRefunds == excludeReconciledRefunds && rawSummary.mode == summaryMode) rawSummary
-        else SummarySnapshot(state.demoMode, filters, excludeSelfTransfers, excludeReconciledRefunds, mode = summaryMode)
     val refundReview = if (rawRefundReview.demoMode == state.demoMode) rawRefundReview else RefundReviewFeed(demoMode = state.demoMode)
     val sameTransactions = if (rawSameTransactions.demoMode == state.demoMode) rawSameTransactions
         else SameTransactionFeed(demoMode = state.demoMode)
@@ -320,13 +295,6 @@ private fun FinanceHubApp(
     }
     val folderPick by vm.folderPick.collectAsStateWithLifecycle()
     val bulkImport by vm.bulkImport.collectAsStateWithLifecycle()
-    LaunchedEffect(state.demoMode, statistics.filters, statistics.snapshot.currencies) {
-        // 混合币种的图表不能按各币种各自归一化。仅为图表请求历史汇率，
-        // 汇总卡仍由用户主动折算；基准币种按交易笔数最多（同数优先 CNY）。
-        if (!statistics.loading && statistics.snapshot.currencies.size > 1 && statisticsFx == null && statisticsChartFx == null) {
-            dominantStatisticsCurrency(statistics.snapshot)?.let(vm::convertStatisticsChartCurrency)
-        }
-    }
     LaunchedEffect(state.notice) {
         state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() }
     }
@@ -374,142 +342,55 @@ private fun FinanceHubApp(
             Box(Modifier.fillMaxSize()) {
                 tabStateHolder.SaveableStateProvider(state.tab.name) {
                     when (state.tab) {
-                    FinanceTab.TRANSACTIONS -> TransactionsScreen(
-                        feed, filters, state.enrichmentBusy, state.enrichmentNotice,
-                        onFilters = vm::changeFilters,
-                        onImport = { vm.selectTab(FinanceTab.IMPORT) },
-                        onEvent = { details = it; vm.explainRecord(it); vm.loadRefundBreakdown(it.eventId); vm.loadRuleDiagnosis(it.eventId) },
-                        onCategory = { categoryEdit = it },
-                        onLoadMore = vm::loadMoreTransactions,
-                        onMerchantFilter = vm::filterByMerchant,
+                    FinanceTab.TRANSACTIONS -> TransactionsTabHost(
+                        vm = vm,
+                        state = state,
                         listState = transactionsListState,
-                        stats = visibleSummary.value,
-                        statsLoading = visibleSummary.loading,
-                        // 审计 P0-01：显示规则单一来源，账单页不再传两个旧布尔回调
-                        // （它们表达不了「仅看 / 仅退款」，会把三态冲掉）。
-                        onSelfTransfer = { transferEdit = it },
-                        summaryMode = summaryMode,
-                        onSummaryMode = vm::setSummaryMode,
-                        onOrganize = { vm.selectTab(FinanceTab.ORGANIZE) },
-                        fxPanel = fxPanel,
-                        fxResult = fxPanel?.result,
-                        onFxOpen = { fxOpen = true; if (fxPanel == null) vm.convertCurrency("CNY") },
-                        onFxClear = vm::clearFxConversion,
-                        customCategories = customCategories,
-                        onDismissEnrichment = vm::clearEnrichmentNotice,
-                        // 审计 P0-01 / P0-02：可见性只有一个来源（LedgerViewOptions），
-                        // 列表、笔数、汇总、统计都由它派生，界面不再各存一份布尔。
-                        viewOptions = viewOptions,
-                        onViewOptions = vm::setViewOptions,
-                        diagnosticDetail = state.enrichmentNotice,
-                        // v0.13.2：拆分交易在行内显示多个分类标签（拆分才是分类维度的事实来源）。
-                        splitsByEvent = feed.splitsByEvent,
+                        onOpenDetails = {
+                            details = it
+                            vm.explainRecord(it)
+                            vm.loadRefundBreakdown(it.eventId)
+                            vm.loadRuleDiagnosis(it.eventId)
+                        },
+                        onOpenCategory = { categoryEdit = it },
+                        onOpenSelfTransfer = { transferEdit = it },
                     )
-                    FinanceTab.STATISTICS -> if (merchantConfigOpen) {
-                        MerchantConfigScreen(
-                            merchantNames = statistics.snapshot.merchants.map { it.key },
-                            groups = merchantAliases,
-                            onMerge = vm::mergeMerchantAliases,
-                            onRemove = vm::removeMerchantAlias,
-                            onUndo = vm::undoMerchantAlias,
-                            undoAvailable = merchantUndoAvailable,
-                            onClose = { merchantConfigOpen = false },
-                        )
-                    } else {
-                        StatisticsScreen(
-                            feed = statistics,
-                            onFilters = vm::changeStatisticsFilters,
-                            onReset = vm::resetStatisticsFilters,
-                            onOpenMerchant = vm::openTransactionsForMerchant,
-                            onOpenCategory = vm::openTransactionsForCategory,
-                            onOpenDate = { date -> vm.openTransactionsForDate(date, statistics.filters) },
-                            customCategories = customCategories,
-                            onFxOpen = {
-                                statisticsFxOpen = true
-                                if (statisticsFx == null) vm.convertStatisticsCurrency("CNY")
-                            },
-                            statisticsFxResult = statisticsFx?.result,
-                            chartFxResult = statisticsChartFx?.result,
-                            chartFxLoading = statisticsChartFx?.loading == true,
-                            chartFxError = statisticsChartFx?.error,
-                            listState = statisticsListState,
-                            onFxClear = { statisticsFxOpen = false; vm.clearStatisticsFx() },
-                            onOpenMerchantConfig = { merchantConfigOpen = true },
-                            viewOptions = viewOptions,
-                            onViewOptions = vm::setViewOptions,
-                        )
-                    }
-                    FinanceTab.ORGANIZE -> when {
-                        autoRuleConfigOpen -> AutoRuleConfigScreen(
-                            rules = autoRules,
-                            onSave = vm::saveAutoRulesFromUi,
-                            onReset = vm::resetAutoRules,
-                            onUndo = vm::undoAutoRules,
-                            undoAvailable = autoRuleUndoAvailable,
-                            migrationNotice = autoRuleMigrationNotice,
-                            onClose = { autoRuleConfigOpen = false },
-                        )
-                        reconciliationRuleConfigOpen -> ReconciliationRuleConfigScreen(
-                            sameRule = sameTransactionRule,
-                            refundRule = refundRule,
-                            onSameRule = vm::setSameTransactionRule,
-                            onRefundRule = vm::setRefundRule,
-                            onReset = vm::resetReconciliationRules,
-                            onUndo = vm::undoReconciliationRules,
-                            undoAvailable = reconciliationUndoAvailable,
-                            onClose = { reconciliationRuleConfigOpen = false },
-                        )
-                        // v0.16（规格 §A2/B2）：只读的「资金性质与统计规则」页。
-                        capitalRuleCatalogOpen -> CapitalRuleCatalogScreen(
-                            highlightRuleId = capitalRuleHighlight,
-                            onClose = {
-                                capitalRuleCatalogOpen = false
-                                capitalRuleHighlight = null
-                                val back = catalogReturnEvent
-                                catalogReturnEvent = null
-                                if (back != null) {
-                                    // 回到刚才的交易详情，诊断结果重新按这笔加载。
-                                    details = back
-                                    vm.selectTab(FinanceTab.TRANSACTIONS)
-                                    vm.explainRecord(back)
-                                    vm.loadRefundBreakdown(back.eventId)
-                                    vm.loadRuleDiagnosis(back.eventId)
-                                }
-                            },
-                        )
-                        else -> OrganizeScreen(
+                    FinanceTab.STATISTICS -> StatisticsTabHost(
+                        vm = vm,
+                        demoMode = state.demoMode,
+                        listState = statisticsListState,
+                        merchantConfigOpen = merchantConfigOpen,
+                        onMerchantConfigOpen = { merchantConfigOpen = it },
+                    )
+                    FinanceTab.ORGANIZE -> OrganizeTabHost(
+                        vm = vm,
                         sameTransactions = sameTransactions,
-                        refunds = refundReview,
-                        onSameRefresh = { vm.refreshSameTransactions() },
-                        onAutoMatch = vm::autoMatchSameTransactions,
-                        onAutoMatchRule = vm::autoMatchSameTransactions,
-                        onConfirmAllSamePending = vm::confirmAllSamePending,
-                        onUnlinkSameTransaction = vm::unlinkSameTransaction,
-                        onManualSameTransaction = { event -> vm.openReconciliation(event, LinkKind.SAME_TRANSACTION) },
-                        onRefundRefresh = { vm.refreshRefundSuggestions() },
-                        onConfirmRefund = vm::confirmRefundSuggestion,
-                        onManualRefund = vm::openReconciliation,
-                        onAutoMatchRefund = vm::autoMatchRefunds,
-                        onConfirmAllRefunds = vm::confirmAllRefundSuggestions,
-                        onUnlinkRefund = vm::unlinkReconciliation,
-                        onOpenAutoRuleConfig = { autoRuleConfigOpen = true },
-                        onOpenReconciliationRuleConfig = { reconciliationRuleConfigOpen = true },
+                        refundReview = refundReview,
+                        initialMode = organizeInitialMode,
+                        autoRuleConfigOpen = autoRuleConfigOpen,
+                        onAutoRuleConfigOpen = { autoRuleConfigOpen = it },
+                        reconciliationRuleConfigOpen = reconciliationRuleConfigOpen,
+                        onReconciliationRuleConfigOpen = { reconciliationRuleConfigOpen = it },
+                        capitalRuleCatalogOpen = capitalRuleCatalogOpen,
+                        capitalRuleHighlight = capitalRuleHighlight,
                         onOpenCapitalRuleCatalog = {
                             capitalRuleHighlight = null
                             capitalRuleCatalogOpen = true
                         },
-                        sameRule = sameTransactionRule,
-                        refundRule = refundRule,
-                        onSameRuleSelected = vm::setSameTransactionRule,
-                        onRefundRuleSelected = vm::setRefundRule,
-                        onDetectInvalid = vm::detectInvalidTransactions,
-                        // v0.13.18：诊断类入口（自检 / 账本概况 / 查单笔）已整体搬到设置页，
-                        // 整理页只保留「实际操作」（自动匹配、重建关联、识别无效）。
-                        onRebuildRefundLinks = { vm.rebuildRefundLinks() },
-                        onRebuildSameLinks = { vm.rebuildSameTransactionLinks() },
-                        initialMode = organizeInitialMode,
+                        onCloseCapitalRuleCatalog = {
+                            capitalRuleCatalogOpen = false
+                            capitalRuleHighlight = null
+                            val back = catalogReturnEvent
+                            catalogReturnEvent = null
+                            if (back != null) {
+                                details = back
+                                vm.selectTab(FinanceTab.TRANSACTIONS)
+                                vm.explainRecord(back)
+                                vm.loadRefundBreakdown(back.eventId)
+                                vm.loadRuleDiagnosis(back.eventId)
+                            }
+                        },
                     )
-                    }
                     FinanceTab.IMPORT -> ImportTab(
                         state = state,
                         counts = visibleSnapshot.counts,
@@ -553,76 +434,28 @@ private fun FinanceHubApp(
                             vm.selectTab(FinanceTab.HISTORY)
                         },
                     )
-                    FinanceTab.HISTORY -> HistoryTab(
-                        visibleSnapshot.attempts,
-                        visibleSnapshot.counts,
-                        onDeleteAttempt = vm::requestImportDelete,
-                        selectionMode = historySelectionMode,
-                        selection = historySelection,
-                        onStartSelection = vm::startHistorySelection,
-                        onStopSelection = vm::stopHistorySelection,
-                        onToggleSelection = vm::toggleHistorySelection,
-                        onSelectAll = vm::selectAllHistory,
-                        onBatchDelete = vm::requestBatchImportDelete,
-                        onImport = { vm.selectTab(FinanceTab.IMPORT) },
+                    FinanceTab.HISTORY -> HistoryTabHost(
+                        vm = vm,
+                        visibleSnapshot = visibleSnapshot,
                     )
                     // v0.13.18 / 二期 L8+S1：设置主页保持轻量，只读诊断工具统一收拢到 LedgerDiagnosticsScreen。
-                    FinanceTab.SETTINGS -> if (diagnosticsOpen) {
-                        BackHandler { diagnosticsOpen = false }
-                        LedgerDiagnosticsScreen(
-                            overview = ledgerOverview,
-                            onLoadOverview = vm::refreshLedgerOverview,
-                            audit = refundReview.audit,
-                            auditing = refundReview.auditing,
-                            auditError = refundReview.auditError,
-                            onAudit = vm::auditRefundData,
-                            diagnosis = refundDiagnosis,
-                            onDiagnose = vm::diagnoseRefundRows,
-                            ledgerDiagnostics = ledgerDiagnostics,
-                            onLoadLedgerDiagnostics = vm::refreshLedgerDiagnostics,
-                            onExportSourceProvenance = vm::exportSourceProvenanceDiagnostics,
-                            provenanceExport = provenanceExport,
-                            onClose = { diagnosticsOpen = false },
-                        )
-                    } else SettingsScreen(
-                        onInstallUpdate = installUpdate,
+                    FinanceTab.SETTINGS -> SettingsTabHost(
+                        vm = vm,
                         themeMode = themeMode,
                         onThemeMode = onThemeMode,
+                        installUpdate = installUpdate,
+                        refundReview = refundReview,
+                        diagnosticsOpen = diagnosticsOpen,
+                        onDiagnosticsOpen = { diagnosticsOpen = it },
                         onOpenMaintenance = { maintenanceOpen = true },
-                        onOpenDiagnostics = { diagnosticsOpen = true },
-                        invalidCount = refundReview.invalidCount,
-                        onOpenInvalidTransactions = {
-                            vm.setViewOptions(
-                                viewOptions.withValidity(ValidityVisibility.ONLY_INVALID),
-                            )
-                            vm.selectTab(FinanceTab.TRANSACTIONS)
-                        },
-                        merchantCategoryLearning = merchantCategoryLearning,
-                        merchantCategoryRuleCount = merchantCategoryRuleCount,
-                        onMerchantCategoryLearning = vm::setMerchantCategoryLearning,
-                        emailAccounts = emailAccounts,
-                        pendingEmailAttachments = pendingEmailAttachments,
-                        emailBusy = emailBusy,
-                        emailNotice = emailNotice,
-                        onOpenEmailEditor = {
-                            emailEditorAccountId = null
-                            emailEditorOpen = true
-                        },
-                        onResendEmailVerification = vm::resendEmailVerification,
-                        onCheckEmailVerification = vm::checkEmailVerification,
-                        onVerifyEmailCode = vm::verifyEmailCode,
-                        onSyncEmailNow = vm::syncEmailNow,
-                        onSetEmailEnabled = vm::setEmailEnabled,
-                        onEditEmail = { accountId ->
+                        onOpenEmailEditor = { accountId ->
                             emailEditorAccountId = accountId
                             emailEditorOpen = true
                         },
-                        onDeleteEmailAccount = vm::deleteEmailAccount,
                         onUnlockPendingEmail = { item ->
                             unlockAttachmentError = null
                             unlockAttachmentTarget = item
                         },
-                        onDismissPendingEmail = vm::dismissPendingEmailAttachment,
                     )
                     }
                 }
@@ -630,44 +463,15 @@ private fun FinanceHubApp(
         }
     }
     details?.let { original ->
-        val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
-        val splits by remember(event.eventId, state.demoMode) {
-            vm.observeEventSplits(event.eventId)
-        }.collectAsStateWithLifecycle(initialValue = emptyList<EventAmountSplitEntity>())
-        TransactionDetailsSheet(
-            event,
+        TransactionDetailSheetHost(
+            vm = vm,
+            demoMode = state.demoMode,
+            original = original,
             onDismiss = { details = null },
-            // 子编辑 Sheet 叠在详情之上；取消/保存后详情仍在，系统返回按层级逐层退出。
-            onEditCategory = { categoryEdit = event },
-            onEditSelfTransfer = { transferEdit = event },
-            onReconcile = { vm.openReconciliation(event) },
-            explanation = recordExplanation,
-            onMerchantFilter = { details = null; vm.filterByMerchant(event.merchant) },
-            customCategories = customCategories,
-            existingSplits = splits,
-            onEditSplit = { splitEdit = event },
-            // v0.13.4：有效性翻转 / 清除人工决定。结果走 transactionEdit，成功才提示。
-            onToggleInvalid = {
-                vm.setValidity(
-                    event.eventId,
-                    if (InvalidTransactionRules.isInvalid(event.validityDecision)) {
-                        InvalidTransactionDecision.VALID
-                    } else {
-                        InvalidTransactionDecision.INVALID
-                    },
-                )
-            },
-            onClearInvalid = { vm.setValidity(event.eventId, null) },
-            // v0.15：列表可见性（只影响账单列表显示，不改任何金额与决定）。
-            isHidden = event.eventId in feed.hiddenEventIds,
-            onToggleHidden = { vm.setHidden(event.eventId, event.eventId !in feed.hiddenEventIds) },
-            onUndoHidden = if (lastHiddenToggle?.eventId == event.eventId) ({ vm.undoLastHiddenToggle() }) else null,
-            // v0.13.15：一笔付款可分多次部分退款，详情里逐条列出并能单独取消。
-            breakdown = refundBreakdown?.takeIf { it.eventId == event.eventId }?.value,
-            onCancelRefundPart = { linkId -> vm.cancelRefundPart(event.eventId, linkId) },
-            // v0.16：规则命中诊断 + 跳转到只读规则页（返回后重新打开这条详情）。
-            diagnosis = ruleDiagnosis?.takeIf { it.eventId == event.eventId },
-            onOpenRuleCatalog = { ruleId ->
+            onEditCategory = { categoryEdit = it },
+            onEditSelfTransfer = { transferEdit = it },
+            onEditSplit = { splitEdit = it },
+            onOpenRuleCatalog = { event, ruleId ->
                 catalogReturnEvent = event
                 details = null
                 capitalRuleHighlight = ruleId
@@ -677,90 +481,30 @@ private fun FinanceHubApp(
         )
     }
     categoryEdit?.let { original ->
-        val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
-        CategoryPickerSheet(
-            event = event,
-            // 审计 D-12：成功才关闭；失败留在原处显示原因。
-            onDismiss = { categoryEdit = null; vm.clearTransactionEdit() },
-            customCategories = customCategories,
-            onCreateCustomCategory = vm::addCustomCategory,
-            onSelect = { category ->
-                vm.setCategory(event.eventId, category)
-            },
-            onSelectCustom = { categoryId ->
-                vm.setCategoryId(event.eventId, categoryId)
-            },
-            onSelectForMerchant = { category ->
-                vm.setCategoryForMerchant(event.merchant, category)
-            },
-            onSelectForMerchantCustom = { categoryId ->
-                vm.setCategoryForMerchantId(event.merchant, categoryId)
-            },
-            onSelectForCategory = { sourceCategory, category ->
-                vm.setCategoryForCategory(sourceCategory, category)
-            },
-            onSelectForCategoryCustom = { sourceCategoryId, categoryId ->
-                vm.setCategoryForCategoryId(sourceCategoryId, categoryId)
-            },
-            onBulkPreview = { scope ->
-                vm.categoryBulkPreview(scope, event.merchant, event.effectiveCategory)
-            },
-            merchantLearningEnabled = merchantCategoryLearning,
-            editResult = transactionEdit,
+        CategoryEditSheetHost(
+            vm = vm,
+            original = original,
+            onDismiss = { categoryEdit = null },
         )
-        LaunchedEffect(transactionEdit) {
-            if (transactionEdit is EditResult.Success) {
-                categoryEdit = null
-                vm.clearTransactionEdit()
-            }
-        }
     }
     transferEdit?.let { original ->
-        val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
-        SelfTransferSheet(event, onDismiss = { transferEdit = null }, onSelect = { decision ->
-            transferEdit = null
-            vm.setSelfTransfer(event.eventId, decision)
-        }, onSelectForMerchant = { decision ->
-            transferEdit = null
-            vm.setSelfTransferForMerchant(event.merchant, decision)
-        }, onBulkPreview = { merchant -> vm.selfTransferBulkPreview(merchant) })
+        SelfTransferEditSheetHost(
+            vm = vm,
+            original = original,
+            onDismiss = { transferEdit = null },
+        )
     }
     splitEdit?.let { original ->
-        val event = feed.events.firstOrNull { it.eventId == original.eventId } ?: original
-        val splits by remember(event.eventId, state.demoMode) {
-            vm.observeEventSplits(event.eventId)
-        }.collectAsStateWithLifecycle(initialValue = emptyList<EventAmountSplitEntity>())
-        val splitSaving = state.categorySavingId == "splits:${event.eventId}"
-        // 审计 P0-07 / D-12：关闭与失败提示由保存结果驱动，而不是凭 notice 文案猜。
-        LaunchedEffect(transactionEdit) {
-            if (transactionEdit is EditResult.Success) {
-                splitEdit = null
-                vm.clearTransactionEdit()
-            }
-        }
-        TransactionSplitSheet(
-            event = event,
-            existingSplits = splits,
-            customCategories = customCategories,
-            saving = splitSaving,
-            errorMessage = (transactionEdit as? EditResult.Error)?.message,
-            onDismiss = { splitEdit = null; vm.clearTransactionEdit() },
-            // 异步保存完成前不关闭面板，失败时保留当前草稿供用户修正/重试。
-            onSave = { rows -> vm.saveTransactionSplits(event.eventId, rows) },
-            onRestoreWhole = { vm.saveTransactionSplits(event.eventId, emptyList()) },
+        SplitEditSheetHost(
+            vm = vm,
+            state = state,
+            original = original,
+            onDismiss = { splitEdit = null },
         )
     }
     reconciliation?.takeIf { it.demoMode == state.demoMode }?.let { current ->
         ReconciliationSheet(current, vm::closeReconciliation, vm::setReconciliationKind, vm::searchReconciliation, vm::confirmReconciliation, vm::unlinkReconciliation, vm::sortReconciliation, vm::confirmReconciliationGroup)
     }
-    if (fxOpen) FxConversionSheet(fxPanel, visibleSummary.value?.currencies?.map { it.currency }.orEmpty(), onDismiss = { fxOpen = false }, onConvert = vm::convertCurrency, onClear = { fxOpen = false; vm.clearFxConversion() })
-    if (statisticsFxOpen) FxConversionSheet(
-        statisticsFx,
-        statistics.snapshot.currencies.map { it.currency },
-        onDismiss = { statisticsFxOpen = false },
-        onConvert = vm::convertStatisticsCurrency,
-        onClear = { statisticsFxOpen = false; vm.clearStatisticsFx() },
-    )
     state.importDeletePreview?.let { preview ->
         ImportDeleteDialog(
             preview = preview,
@@ -952,23 +696,10 @@ private fun FinanceHubApp(
         )
     }
     if (maintenanceOpen) {
-        MaintenanceSheet(
+        MaintenanceSheetHost(
+            vm = vm,
             state = state,
-            records = maintenanceLog,
             onDismiss = { maintenanceOpen = false },
-            onRun = vm::runMaintenance,
-            reanalysisBusy = reanalysisBusy,
-            reanalysisPlan = reanalysisPlan,
-            reanalysisSelection = reanalysisSelection,
-            reanalysisResult = reanalysisResult,
-            onPreviewReanalysis = vm::previewHistoricalReanalysis,
-            onToggleReanalysis = vm::toggleReanalysisSelection,
-            onSelectAllReanalysis = vm::selectAllReviewableReanalysis,
-            onClearReanalysisSelection = vm::clearReanalysisSelection,
-            onDismissReanalysis = vm::dismissReanalysisPlan,
-            onApplyReanalysis = vm::applyHistoricalReanalysis,
-            onRestoreReanalysis = vm::restoreHistoricalReanalysis,
-            reanalysisSelectionSummary = reanalysisSelectionSummary,
         )
     }
 }

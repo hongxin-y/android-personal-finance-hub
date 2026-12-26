@@ -31,12 +31,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -48,6 +56,8 @@ import com.relos.personalfinance.data.EmailAttachmentImportEntity
 import com.relos.personalfinance.data.EmailProviderPresets
 import com.relos.personalfinance.data.EmailVerificationStatus
 import com.relos.personalfinance.data.ProviderKey
+import com.relos.personalfinance.sync.EmailSyncNotifier
+import com.relos.personalfinance.sync.ZipUnlockCodeExtractor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -127,6 +137,11 @@ internal fun EmailAccountsCard(
             LedgerActionLabel(LedgerGlyph.Mail, if (accounts.isEmpty()) "添加邮箱" else "添加更多邮箱")
         }
         if (accounts.any { it.verificationStatus == EmailVerificationStatus.VERIFIED.name }) {
+            val context = LocalContext.current
+            var notifyGranted by remember(context) { mutableStateOf(EmailSyncNotifier.hasNotificationPermission(context)) }
+            val notifyPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission(),
+            ) { granted -> notifyGranted = granted || EmailSyncNotifier.hasNotificationPermission(context) }
             PButtonSecondary(onClick = onSyncNow, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 if (busy) {
                     CircularProgressIndicator(
@@ -137,6 +152,14 @@ internal fun EmailAccountsCard(
                     Text("正在拉取账单邮件…")
                 } else {
                     Text("立即拉取账单邮件")
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifyGranted) {
+                TextButton(
+                    onClick = { notifyPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                    modifier = Modifier.fillMaxWidth().testTag("email-enable-notifications"),
+                ) {
+                    Text("开启后台同步完成提醒（新账单与加密附件通知）")
                 }
             }
         }
@@ -484,6 +507,14 @@ internal fun UnlockEmailAttachmentDialog(
     onConfirmPassword: (String) -> Unit,
 ) {
     var password by rememberSaveable(attachment.attachmentSha256) { mutableStateOf("") }
+    val context = LocalContext.current
+    val clipboardCode = remember(attachment.attachmentSha256) {
+        runCatching {
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clipText = manager?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
+            ZipUnlockCodeExtractor.extract(clipText)
+        }.getOrNull()
+    }
     val providerLabel = ProviderKey.entries.firstOrNull { it.name == attachment.providerId }?.label ?: "账单"
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -508,6 +539,15 @@ internal fun UnlockEmailAttachmentDialog(
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth().testTag("zip-unlock-password"),
                 )
+                if (clipboardCode != null && password != clipboardCode) {
+                    TextButton(
+                        onClick = { password = clipboardCode },
+                        enabled = !busy,
+                        modifier = Modifier.testTag("zip-unlock-paste-clipboard"),
+                    ) {
+                        Text("一键填入剪贴板解压码：$clipboardCode")
+                    }
+                }
                 if (!errorMessage.isNullOrBlank()) {
                     Text(
                         errorMessage,

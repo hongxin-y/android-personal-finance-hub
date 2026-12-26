@@ -26,6 +26,7 @@ class EmailSyncWorker(
         return runCatching { repository.syncAll() }
             .fold(
                 onSuccess = { summary ->
+                    EmailSyncNotifier.notifySyncOutcome(applicationContext, summary)
                     // 无效凭证不应让 WorkManager 连续重试耗电；网络/超时错误仍交给
                     // WorkManager 的退避机制重试，认证问题会保存在邮箱卡片上供用户处理。
                     val retryable = summary.errors.any { error ->

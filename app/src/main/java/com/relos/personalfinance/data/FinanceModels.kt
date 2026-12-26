@@ -90,11 +90,19 @@ data class RawRecordEntity(
     val parserVersion: Int = 2,
 )
 
+/** 将原始账单时间文本规范为可用于 SQL B-Tree 索引的 `yyyy-MM-dd`（无法解析时返回空串）。 */
+object NormalizedDateIso {
+    fun extract(occurredAtText: String): String =
+        EventTimeParser.parse(occurredAtText)?.date?.toString().orEmpty()
+}
+
 @Entity(
     tableName = "normalized_events",
     indices = [
         Index(value = ["eventFingerprint"], unique = true),
         Index(value = ["providerId", "accountId", "nativeId"]),
+        Index(value = ["occurredDateIso", "eventId"]),
+        Index(value = ["providerId", "occurredDateIso"]),
     ],
 )
 data class NormalizedEventEntity(
@@ -140,6 +148,9 @@ data class NormalizedEventEntity(
     /** 0 = 尚未补齐展示元数据的旧行；1 = 已由当前解析器写入/补齐。 */
     @ColumnInfo(defaultValue = "0")
     val metadataVersion: Int = 0,
+    /** v17 新增：规范化日期索引列（`yyyy-MM-dd`，无法识别时为空串），供按月与起止日期区间走索引扫描。 */
+    @ColumnInfo(defaultValue = "''")
+    val occurredDateIso: String = NormalizedDateIso.extract(occurredAtText),
 )
 
 /**

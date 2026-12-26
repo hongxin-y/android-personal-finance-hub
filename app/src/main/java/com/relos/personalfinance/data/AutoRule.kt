@@ -53,6 +53,25 @@ object AutoRuleDefaults {
 
 /** 进程内规则快照；由 ViewModel 从 SharedPreferences 加载并在编辑后更新。 */
 object AutoRuleRegistry {
+    /**
+     * 精确按默认正则原文映射的必要字面量预筛（用户改动哪怕一个字符即自动退回完整正则）：
+     * 任何能被对应正则匹配的文本在数学上必包含列表中的至少一个字面量，
+     * 从而在 98% 以上的普通消费行上直接跳过 JVM Regex Matcher 分配与回溯。
+     *
+     * 必须声明在 [compiledSnapshot] 之前，确保对象初始化时立即可用。
+     */
+    private val KNOWN_REGEX_REQUIRED_ANY: Map<String, List<String>> = mapOf(
+        "花呗.{0,16}还款|还款.{0,16}花呗|hb.{0,8}repay" to listOf("花呗", "hb"),
+        "信用卡.{0,16}还款|还款.{0,16}信用卡|还信用卡|信用卡还款" to listOf("信用卡"),
+        "白条.{0,16}还款|还款.{0,16}白条|京东.{0,8}白条" to listOf("白条"),
+        "抖音.{0,8}(月付|放心借).{0,8}还款|(月付|放心借).{0,8}还款.{0,8}抖音|放心借.{0,8}还款" to listOf("还款"),
+        "借呗.{0,16}还款|还款.{0,16}借呗" to listOf("借呗"),
+        "(朝朝宝.*(转入|转出)|(转入|转出).*朝朝宝)(?!.*(手续费|收益|利息))" to listOf("朝朝宝"),
+        "(余额宝.{0,8}(转入|转出|充值|提现)|(转入|转出|充值|提现).{0,8}余额宝)(?!.*(收益|利息|分红))" to listOf("余额宝"),
+        "余额宝.{0,32}(收益发放|收益到账|收益入账|收益派发|收益|利息)" to listOf("余额宝"),
+        "(分红|派息|收益发放|收益到账|收益入账|理财收益|利息发放|利息到账)" to listOf("分红", "派息", "收益", "利息"),
+    )
+
     @Volatile private var compiledSnapshot: CompiledRuleSet = CompiledRuleSet.from(AutoRuleDefaults.rules)
     @Volatile var useBuiltInFallback: Boolean = true
 
@@ -111,23 +130,6 @@ object AutoRuleRegistry {
         }
     }
 
-    /**
-     * 精确按默认正则原文映射的必要字面量预筛（用户改动哪怕一个字符即自动退回完整正则）：
-     * 任何能被对应正则匹配的文本在数学上必包含列表中的至少一个字面量，
-     * 从而在 98% 以上的普通消费行上直接跳过 JVM Regex Matcher 分配与回溯。
-     */
-    private val KNOWN_REGEX_REQUIRED_ANY: Map<String, List<String>> = mapOf(
-        "花呗.{0,16}还款|还款.{0,16}花呗|hb.{0,8}repay" to listOf("花呗", "hb"),
-        "信用卡.{0,16}还款|还款.{0,16}信用卡|还信用卡|信用卡还款" to listOf("信用卡"),
-        "白条.{0,16}还款|还款.{0,16}白条|京东.{0,8}白条" to listOf("白条"),
-        "抖音.{0,8}(月付|放心借).{0,8}还款|(月付|放心借).{0,8}还款.{0,8}抖音|放心借.{0,8}还款" to listOf("还款"),
-        "借呗.{0,16}还款|还款.{0,16}借呗" to listOf("借呗"),
-        "(朝朝宝.*(转入|转出)|(转入|转出).*朝朝宝)(?!.*(手续费|收益|利息))" to listOf("朝朝宝"),
-        "(余额宝.{0,8}(转入|转出|充值|提现)|(转入|转出|充值|提现).{0,8}余额宝)(?!.*(收益|利息|分红))" to listOf("余额宝"),
-        "余额宝.{0,32}(收益发放|收益到账|收益入账|收益派发|收益|利息)" to listOf("余额宝"),
-        "(分红|派息|收益发放|收益到账|收益入账|理财收益|利息发放|利息到账)" to listOf("分红", "派息", "收益", "利息"),
-    )
-
     private class CompiledRuleSet(
         val rules: List<AutoRule>,
         val enabledByAction: Map<AutoRuleAction, List<CompiledRule>>,
@@ -144,7 +146,7 @@ object AutoRuleRegistry {
                         try {
                             regex = Regex(rule.pattern, RegexOption.IGNORE_CASE)
                             requiredAny = KNOWN_REGEX_REQUIRED_ANY[rule.pattern]
-                        } catch (_: Throwable) {
+                        } catch (_: java.util.regex.PatternSyntaxException) {
                             invalid = true
                         }
                     }

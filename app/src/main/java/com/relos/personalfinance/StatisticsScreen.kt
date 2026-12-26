@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.testTag
@@ -152,14 +153,37 @@ internal fun StatisticsScreen(
 ) {
     val snapshot = feed.snapshot
     val filters = feed.filters
+    val context = LocalContext.current
+    val initialChartPrefs = remember(context) { UiPreferenceStore.loadStatisticsChartPrefs(context) }
     var merchantInput by rememberSaveable(filters.merchant) { mutableStateOf(filters.merchant) }
-    var groupMode by rememberSaveable { mutableStateOf(StatisticsGroupMode.CATEGORY) }
-    // 提升到统计页顶层并用 rememberSaveable 保存，从分类/商户下钻到交易明细再返回，
-    // 或在 LazyColumn 滚动回收后，净收入/排序/展开状态都不会重置回默认支出。
-    var chartMetric by rememberSaveable { mutableStateOf(StatisticsChartMetric.EXPENSE) }
-    var chartSortMode by rememberSaveable { mutableStateOf(StatisticsChartSortMode.ABSOLUTE) }
-    var chartSortOrder by rememberSaveable { mutableStateOf(StatisticsChartSortOrder.DESCENDING) }
+    var groupMode by rememberSaveable { mutableStateOf(initialChartPrefs.groupMode) }
+    // 提升到统计页顶层并用 rememberSaveable + UiPreferenceStore 保存，
+    // 从分类/商户下钻到交易明细再返回，或冷重启 App 后，净收入/排序/维度都不会重置回默认支出。
+    var chartMetric by rememberSaveable { mutableStateOf(initialChartPrefs.chartMetric) }
+    var chartSortMode by rememberSaveable {
+        mutableStateOf(
+            StatisticsChartSortMode.entries.firstOrNull { it.name == initialChartPrefs.sortModeName }
+                ?: StatisticsChartSortMode.ABSOLUTE,
+        )
+    }
+    var chartSortOrder by rememberSaveable {
+        mutableStateOf(
+            StatisticsChartSortOrder.entries.firstOrNull { it.name == initialChartPrefs.sortOrderName }
+                ?: StatisticsChartSortOrder.DESCENDING,
+        )
+    }
     var showAllGroups by rememberSaveable { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(groupMode, chartMetric, chartSortMode, chartSortOrder) {
+        UiPreferenceStore.saveStatisticsChartPrefs(
+            context,
+            StatisticsChartPrefs(
+                groupMode = groupMode,
+                chartMetric = chartMetric,
+                sortModeName = chartSortMode.name,
+                sortOrderName = chartSortOrder.name,
+            ),
+        )
+    }
     val statisticsListState = listState ?: rememberLazyListState()
     val statisticsScrollScope = rememberCoroutineScope()
 

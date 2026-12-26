@@ -61,6 +61,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -810,6 +814,7 @@ internal fun TransactionsScreen(
                                 fxResult = fxResult,
                                 splitParts = splitsByEvent[event.eventId].orEmpty(),
                                 dateGrouped = true,
+                                searchQuery = filters.search,
                             )
                         }
                     }
@@ -826,6 +831,7 @@ internal fun TransactionsScreen(
                             fxResult = fxResult,
                             splitParts = splitsByEvent[event.eventId].orEmpty(),
                             dateGrouped = false,
+                            searchQuery = filters.search,
                         )
                     }
                 }
@@ -1207,6 +1213,7 @@ private fun TransactionRow(
     /** v0.13.2：金额守恒的拆分项；非空时行内显示多个分类标签。 */
     splitParts: List<AmountSplitPart> = emptyList(),
     dateGrouped: Boolean = true,
+    searchQuery: String = "",
 ) {
     // 有拆分时，分类图标也跟随第一个拆分项，避免「待分类」图标 + 「宠物 / 餐饮」标签自相矛盾。
     val categoryId = splitParts.firstOrNull()?.categoryId ?: event.effectiveCategory
@@ -1239,13 +1246,16 @@ private fun TransactionRow(
                         else -> "≈ " + TransactionPresentation.currencyAmount(equivalent, fxResult.targetCurrency)
                     }
                     val dim = MaterialTheme.colorScheme.onSurfaceVariant
+                    val highlightBg = MaterialTheme.colorScheme.primaryContainer
+                    val highlightFg = MaterialTheme.colorScheme.onPrimaryContainer
+                    val titleText = TransactionPresentation.title(event)
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
                         Text(
-                            TransactionPresentation.title(event),
+                            highlightSearchMatches(titleText, searchQuery, highlightBg, highlightFg),
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -1288,7 +1298,7 @@ private fun TransactionRow(
                     LedgerPair(minimumStart = 88.dp, start = {
                         if (subtitleText.isNotBlank()) {
                             Text(
-                                subtitleText,
+                                highlightSearchMatches(subtitleText, searchQuery, highlightBg, highlightFg),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = dim,
                                 maxLines = 1,
@@ -2531,5 +2541,37 @@ internal fun TransactionSplitSheet(
                 TextButton(onClick = { discardConfirm = false }) { Text("继续编辑") }
             },
         )
+    }
+}
+
+/** 大小写不敏感高亮搜索关键词；未搜索或无命中时零额外样式，保持语义文本完全不变。 */
+internal fun highlightSearchMatches(
+    text: String,
+    query: String,
+    highlightBackground: Color,
+    highlightForeground: Color,
+): AnnotatedString {
+    val needle = query.trim()
+    if (needle.isEmpty() || text.isEmpty()) return AnnotatedString(text)
+    val first = text.indexOf(needle, ignoreCase = true)
+    if (first < 0) return AnnotatedString(text)
+    return buildAnnotatedString {
+        var cursor = 0
+        var match = first
+        while (match >= 0) {
+            if (match > cursor) append(text.substring(cursor, match))
+            withStyle(
+                SpanStyle(
+                    background = highlightBackground,
+                    color = highlightForeground,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            ) {
+                append(text.substring(match, match + needle.length))
+            }
+            cursor = match + needle.length
+            match = text.indexOf(needle, startIndex = cursor, ignoreCase = true)
+        }
+        if (cursor < text.length) append(text.substring(cursor))
     }
 }

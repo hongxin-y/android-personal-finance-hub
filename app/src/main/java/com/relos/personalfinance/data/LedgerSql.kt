@@ -100,12 +100,7 @@ private const val LEDGER_EVENT_FILTER_BEFORE_SEARCH: String = """
                           AND SUM(CAST(ROUND(CAST(sv.amountDecimal AS REAL) * 100) AS INTEGER))
                               = CAST(ROUND(CAST(e.amountDecimal AS REAL) * 100) AS INTEGER))))
           AND (:month IS NULL OR :month = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 7)
-               END = :month)
+               (e.occurredDateIso >= :month || '-01' AND e.occurredDateIso <= :month || '-31'))
 """
 
 private const val LEDGER_EVENT_SEARCH_CLAUSE: String = """
@@ -125,20 +120,8 @@ private const val LEDGER_EVENT_FILTER_AFTER_SEARCH: String = """
           AND (:merchant IS NULL OR :merchant = '' OR
                instr(lower(COALESCE(e.merchant, '')), lower(:merchant)) > 0)
           AND (:direction IS NULL OR :direction = '' OR e.direction = :direction)
-          AND (:dateFrom IS NULL OR :dateFrom = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
-               END >= :dateFrom)
-          AND (:dateTo IS NULL OR :dateTo = '' OR
-               CASE
-                   WHEN e.occurredAtText GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*'
-                        AND substr(e.occurredAtText, 5, 1) <> '-'
-                   THEN substr(e.occurredAtText, 1, 4) || '-' || substr(e.occurredAtText, 5, 2) || '-' || substr(e.occurredAtText, 7, 2)
-                   ELSE substr(replace(replace(replace(e.occurredAtText, '/', '-'), '年', '-'), '月', '-'), 1, 10)
-               END <= :dateTo)
+          AND (:dateFrom IS NULL OR :dateFrom = '' OR e.occurredDateIso >= :dateFrom)
+          AND (:dateTo IS NULL OR :dateTo = '' OR (e.occurredDateIso <> '' AND e.occurredDateIso <= :dateTo))
           AND (
                :refundVisibility = 0 OR (
                    :refundVisibility = 1 AND NOT EXISTS (

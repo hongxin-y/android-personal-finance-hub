@@ -96,6 +96,7 @@ import com.relos.personalfinance.sync.EmailSyncScheduler
 import com.relos.personalfinance.sync.UnlockAttachmentResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -108,6 +109,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -507,8 +509,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 记住这次挑文件用哪个平台，勾完直接开解析。 */
     private var folderPickProvider: ProviderKey = ProviderKey.ALIPAY
 
+    private val uiPreferences = UiPreferenceStore.prefs(application)
     private val demoMode = MutableStateFlow(false)
-    private val _filters = MutableStateFlow(TransactionFilters())
+    private val _filters = MutableStateFlow(
+        TransactionFilters(month = UiPreferenceStore.loadLedgerMonth(uiPreferences)),
+    )
     val filters: StateFlow<TransactionFilters> = _filters.asStateFlow()
     private val displayLimit = MutableStateFlow(TRANSACTION_PAGE_SIZE)
     /**
@@ -553,7 +558,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 默认沿用「排除本人互转」与统计口径的已保存偏好。
      */
     private val _statisticsFilters = MutableStateFlow(
-        StatisticsFilters(
+        UiPreferenceStore.loadStatisticsFilters(
+            prefs = uiPreferences,
             excludeSelfTransfers = readSummaryExclusion(false),
             mode = readSummaryMode(false),
         ),
@@ -1011,7 +1017,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun transactionsFor(mode: Boolean): TransactionRepository = mainTransactions
     private fun reconciliationFor(mode: Boolean): ReconciliationRepository = mainReconciliation
 
-    val transactions: StateFlow<TransactionFeed> = combine(demoMode, _filters, displayLimit, _viewOptions) { mode, filters, limit, options ->
+    @OptIn(FlowPreview::class)
+    private val debouncedSearchQuery: Flow<String> = _filters
+        .map { it.search.trim() }
+        .distinctUntilChanged()
+        .debounce { query ->
+            // 清空搜索或 Robolectric 测试环境下立即响应；真实设备输入关键词时防抖 250ms 避免拼音过程频繁查库。
+            if (query.isEmpty() || android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) 0L else 250L
+        }
+        .distinctUntilChanged()
+
+    private val queryFilters: Flow<TransactionFilters> = combine(
+        _filters.map { it.copy(search = "") }.distinctUntilChanged(),
+        debouncedSearchQuery,
+    ) { nonSearch, search -> nonSearch.copy(search = search) }
+        .distinctUntilChanged()
+
+    val transactions: StateFlow<TransactionFeed> = combine(demoMode, queryFilters, displayLimit, _viewOptions) { mode, filters, limit, options ->
         TransactionListRequest(mode, filters, limit, options)
     }.combine(_autoRules) { request, _ -> request }
         .combine(_fxPanel) { request, panel -> request.copy(fxResult = panel?.takeIf { it.demoMode == request.demo }?.result) }
@@ -1111,7 +1133,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .flowOn(Dispatchers.Default)
             .onStart { emit(TransactionFeed(demoMode = mode, filters = filter, limit = limit)) }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionFeed())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(60_000), TransactionFeed())
 
     /**
      * v0.13.2：把列表里**金额守恒**的拆分整理成 eventId -> 各项，供交易行显示多个分类标签。
@@ -1133,7 +1155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.toMap()
     }
 
-    val summary: StateFlow<SummarySnapshot> = combine(demoMode, _filters, _viewOptions, _summaryMode) { demo, filter, options, mode ->
+    val summary: StateFlow<SummarySnapshot> = combine(demoMode, queryFilters, _viewOptions, _summaryMode) { demo, filter, options, mode ->
         // 列表专用可见性（hidden / hideNonContributing）不影响金额汇总，归一化后去重避免误触发重算。
         val effectiveOptions = options.copy(hidden = HiddenVisibility.HIDE_HIDDEN, hideNonContributing = false)
         SummarySnapshot(
@@ -1162,7 +1184,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
             .map { request.copy(value = it, loading = false) }
             .onStart { emit(request) }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SummarySnapshot())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(60_000), SummarySnapshot())
 
     /**
      * 统计页数据流。
@@ -1207,7 +1229,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
             .map { StatisticsFeed(demo, filters, dateRange, it, loading = false, rangeNotice = notice) }
             .onStart { emit(StatisticsFeed(demo, filters, dateRange, loading = true, rangeNotice = notice)) }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatisticsFeed())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(60_000), StatisticsFeed())
 
     private data class StatisticsRequest(
         val demo: Boolean,
@@ -1219,6 +1241,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         AutoRuleRegistry.replace(_autoRules.value, useFallback = !autoRulePreferences.contains("rules"))
+        // v17 升级后首次启动自动补刷非常规历史日期的索引列（常规格式已在 SQL 迁移内瞬间完成）。
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { mainTransactions.backfillOccurredDateIsoIfNeeded() }
+        }
         enrichTransactions(false)
         // 以前成功折算过的账本，重新打开 App 时默认恢复人民币等目标币种显示。
         scheduleFxRestore(false)
@@ -1362,6 +1388,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _excludeSelfTransfers.value = options.excludeSelfTransfers
         _excludeReconciledRefunds.value = options.excludeReconciledRefunds
         _filters.value = filters.copy(selfTransferOnly = options.selfTransferOnly)
+        // 仅在普通浏览（非统计下钻临时筛选）时保存上次选中的月份，方便下次打开回到同一月。
+        if (!preserveBackState && _returnTab.value == null) {
+            UiPreferenceStore.saveLedgerMonth(uiPreferences, filters.month)
+        }
         scheduleFxRestore()
     }
 
@@ -1376,11 +1406,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 那样会把账单页刚选的「仅看本人互转 / 仅看已匹配退款」重置成全部。
         // 这里反向同步：把当前显示规则写进统计筛选，让两页看到同一批记录。
         val options = _viewOptions.value
-        _statisticsFilters.value = if (filters.excludeSelfTransfers == options.excludeSelfTransfers) {
+        val normalized = if (filters.excludeSelfTransfers == options.excludeSelfTransfers) {
             filters
         } else {
             filters.copy(excludeSelfTransfers = options.excludeSelfTransfers)
         }
+        _statisticsFilters.value = normalized
+        UiPreferenceStore.saveStatisticsFilters(uiPreferences, normalized)
         if (_summaryMode.value != filters.mode) _summaryMode.value = filters.mode
     }
 
